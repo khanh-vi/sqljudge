@@ -18,6 +18,8 @@ sqljudge/
 ├── submissions/           # App bài nộp: model, Celery task chấm, API nộp/xem trạng thái
 ├── classrooms/            # App lớp học: lớp, thành viên, bài tập có hạn nộp, bảng điểm
 │   └── scoring.py         #   Tính điểm (điểm cao nhất, trừ điểm nộp muộn)
+├── contests/              # App kỳ thi: đăng ký, đề A/B/C, bảng xếp hạng, đóng băng
+│   └── scoreboard.py      #   Bảng xếp hạng ICPC / IOI
 ├── accounts/              # Đăng ký
 ├── config/                # settings, urls, celery
 ├── templates/, static/    # Giao diện (Monaco editor qua CDN, có fallback textarea)
@@ -90,6 +92,28 @@ Luồng sử dụng:
 
 Bài nộp ở trang Luyện tập không được tính vào điểm bài tập.
 
+## Kỳ thi
+
+Tạo kỳ thi trong `/admin` → *Kỳ thi* (giáo viên trong nhóm "Giáo viên" + Staff status làm được;
+mỗi giáo viên chỉ thấy kỳ thi của mình). Chọn đề, ký hiệu A, B, C... được đặt tự động.
+
+- **Công khai** hoặc **chỉ dành cho một lớp** (trường "Chỉ dành cho lớp").
+  Giáo viên của lớp đó là ban tổ chức.
+- Thí sinh **đăng ký** trước hoặc trong giờ thi. Đề chỉ hiện khi kỳ thi bắt đầu.
+- Hết giờ: ai xem được kỳ thi đều làm lại được, nhưng không tính vào bảng xếp hạng.
+- Ban tổ chức không đăng ký được, bài nộp của họ không lên bảng.
+
+**Thể thức ICPC:** xếp theo số bài đúng, rồi penalty = phút AC + `penalty_minutes` × số lần sai
+trước đó. Lỗi SQL (RE) giống lỗi biên dịch nên **không bị phạt**. Nộp lại sau khi AC không ảnh hưởng.
+Ô tô đậm là người giải đầu tiên.
+
+**Thể thức IOI:** mỗi đề lấy điểm cao nhất (điểm tính theo số test đúng), xếp theo tổng điểm.
+
+**Đóng băng:** đặt `freeze_minutes` > 0. Trong N phút cuối, bài nộp mới hiện là `?` với thí sinh
+(ban tổ chức vẫn thấy bảng thật). Sau khi kết thúc, ban tổ chức bấm **Mở băng** trên bảng xếp hạng.
+
+Bảng xếp hạng tự làm mới mỗi 10 giây (chỉ khi tab đang mở và kỳ thi chưa xong).
+
 ## Viết đề tốt
 
 Test ẩn phải "bẫy" được các lỗi hay gặp, nếu không lời giải sai vẫn AC:
@@ -105,7 +129,9 @@ Trong admin, chọn đề → action **"Kiểm tra lời giải mẫu"** để c
 - [ ] Giới hạn tần suất nộp bài (rate limit)
 - [x] Lớp học + bài tập có hạn nộp + xuất bảng điểm
 - [ ] Phát hiện bài làm giống nhau trong cùng bài tập
-- [ ] Contest + bảng xếp hạng realtime
+- [x] Contest + bảng xếp hạng (ICPC/IOI, đóng băng, tự làm mới)
+- [ ] Bảng xếp hạng qua WebSocket khi số thí sinh lớn (hiện tại: polling 10 giây)
+- [ ] Cache bảng xếp hạng vài giây để giảm tải khi nhiều người cùng xem
 - [ ] Hiển thị sơ đồ ERD từ schema
 - [ ] Hỗ trợ PostgreSQL/MySQL làm dialect chấm bài
 - [ ] Cache kết quả lời giải mẫu thay vì chạy lại mỗi lần chấm

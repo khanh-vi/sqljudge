@@ -16,6 +16,9 @@ class Submission(models.Model):
     # Nộp trong khuôn khổ một bài tập của lớp; null = luyện tập tự do.
     assignment = models.ForeignKey("classrooms.Assignment", on_delete=models.SET_NULL,
                                    null=True, blank=True, related_name="submissions")
+    # Nộp trong một kỳ thi (chỉ tính điểm nếu nộp trong giờ thi).
+    contest = models.ForeignKey("contests.Contest", on_delete=models.SET_NULL,
+                                null=True, blank=True, related_name="submissions")
     code = models.TextField("Mã SQL")
     mode = models.CharField(max_length=10, choices=Mode.choices, default=Mode.SUBMIT)
 
@@ -46,5 +49,7 @@ class Submission(models.Model):
 
     def can_view(self, user):
         if user.id == self.user_id or user.is_staff:
+            return True
+        if self.contest_id and self.contest.is_organizer(user):
             return True
         return bool(self.assignment_id) and self.assignment.classroom.is_teacher(user)

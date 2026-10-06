@@ -1,0 +1,50 @@
+{% if board.frozen %}
+  <div class="frozen-banner">❄ Bảng xếp hạng đang đóng băng từ {{ contest.freeze_at|date:"H:i" }} – kết quả sau thời điểm này sẽ được công bố khi mở băng.</div>
+{% elif real_frozen %}
+  <div class="frozen-banner organizer">❄ Thí sinh đang thấy bảng đóng băng. Bạn (ban tổ chức) đang xem bảng thật.</div>
+{% endif %}
+<div class="table-wrap tall">
+<table class="grid scores scoreboard">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th class="who">Thí sinh</th>
+      {% if is_icpc %}<th>Đúng</th><th>Penalty</th>{% else %}<th>Tổng</th>{% endif %}
+      {% for it in board.items %}
+        <th title="{{ it.problem.title }}"><a href="{% url 'contest_problem' contest.code it.label %}">{{ it.label }}</a></th>
+      {% endfor %}
+    </tr>
+  </thead>
+  <tbody>
+  {% for row in board.rows %}
+    <tr{% if row.user == user %} class="me"{% endif %}>
+      <td>{{ row.rank }}</td>
+      <td class="who">{{ row.user.username }}{% if row.user.get_full_name %} <span class="muted">({{ row.user.get_full_name }})</span>{% endif %}</td>
+      {% if is_icpc %}
+        <td><strong>{{ row.solved }}</strong></td><td>{{ row.penalty }}</td>
+      {% else %}
+        <td><strong>{{ row.total|floatformat:"-2" }}</strong></td>
+      {% endif %}
+      {% for c in row.cells %}
+        {% if is_icpc %}
+          {% if c.solved %}
+            <td class="cell-ac{% if c.first %} cell-first{% endif %}">+{% if c.wrong %}{{ c.wrong }}{% endif %}<small>{{ c.time }}</small></td>
+          {% elif c.pending %}
+            <td class="cell-pending">{% if c.wrong %}−{{ c.wrong }} {% endif %}?{{ c.pending }}</td>
+          {% elif c.wrong %}
+            <td class="cell-wa">−{{ c.wrong }}</td>
+          {% else %}<td></td>{% endif %}
+        {% else %}
+          {% if c.score is not None %}
+            <td class="{% if c.full %}cell-ac{% else %}cell-score{% endif %}">{{ c.score|floatformat:"-2" }}{% if c.pending %} <span class="cell-pending">?</span>{% endif %}</td>
+          {% elif c.pending %}<td class="cell-pending">?</td>
+          {% else %}<td></td>{% endif %}
+        {% endif %}
+      {% endfor %}
+    </tr>
+  {% empty %}
+    <tr><td colspan="{{ board.items|length|add:4 }}" class="muted">Chưa có thí sinh.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

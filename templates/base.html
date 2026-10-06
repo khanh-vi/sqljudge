@@ -12,6 +12,7 @@
   <a class="brand" href="{% url 'problem_list' %}">SQL Judge</a>
   <nav>
     <a href="{% url 'problem_list' %}">Luyện tập</a>
+    <a href="{% url 'contest_list' %}">Kỳ thi</a>
     {% if user.is_authenticated %}
       <a href="{% url 'classroom_list' %}">Lớp học</a>
       <a href="{% url 'submission_list' %}">Bài nộp</a>
@@ -35,5 +36,6 @@
   {% block content %}{% endblock %}
 </main>
 {% block scripts %}{% endblock %}
+<script src="{% static 'js/countdown.js' %}" defer></script>
 </body>
 </html>

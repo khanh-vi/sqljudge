@@ -10,6 +10,10 @@ TEACHER_PERMISSIONS = [
     ("problems", "add_testcase"), ("problems", "change_testcase"),
     ("problems", "delete_testcase"), ("problems", "view_testcase"),
     ("problems", "add_tag"), ("problems", "view_tag"),
+    ("contests", "add_contest"), ("contests", "change_contest"), ("contests", "view_contest"),
+    ("contests", "add_contestproblem"), ("contests", "change_contestproblem"),
+    ("contests", "delete_contestproblem"), ("contests", "view_contestproblem"),
+    ("contests", "view_participant"), ("contests", "change_participant"),
 ]
 
 
@@ -28,4 +32,6 @@ class ClassroomsConfig(AppConfig):
     verbose_name = "Lớp học"
 
     def ready(self):
-        post_migrate.connect(ensure_teacher_group, sender=self)
+        # Không gắn sender: quyền của mỗi app được tạo trong post_migrate của chính app đó,
+        # nên chạy lại sau mỗi app để nhóm luôn đủ quyền (thao tác idempotent).
+        post_migrate.connect(ensure_teacher_group, dispatch_uid="ensure_teacher_group")

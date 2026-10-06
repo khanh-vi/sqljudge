@@ -7,6 +7,7 @@
   const submitUrl = root.dataset.submitUrl;
   const draftKey = root.dataset.draftKey;
   const assignmentId = root.dataset.assignment;
+  const contestId = root.dataset.contest;
   const csrf = root.querySelector("input[name=csrfmiddlewaretoken]").value;
   const fallback = document.getElementById("code-fallback");
   const resultEl = document.getElementById("result");
@@ -65,6 +66,7 @@
     try {
       const body = new URLSearchParams({ code, mode });
       if (assignmentId) body.set("assignment", assignmentId);
+      if (contestId) body.set("contest", contestId);
       const res = await fetch(submitUrl, {
         method: "POST",
         headers: { "X-CSRFToken": csrf },

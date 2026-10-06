@@ -8,6 +8,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from classrooms.models import Assignment, Membership
+from contests.models import Contest
 from judge import verdicts as V
 from problems.models import Problem
 
@@ -17,18 +18,42 @@ from .tasks import judge_submission
 
 def _get_own_submission(request, pk):
     sub = get_object_or_404(
-        Submission.objects.select_related("problem", "user", "assignment__classroom"), pk=pk)
+        Submission.objects.select_related("problem", "user", "assignment__classroom",
+                                          "contest__classroom"), pk=pk)
     if not sub.can_view(request.user):
         raise Http404
     return sub
 
 
+def _resolve_context(request, problem):
+    """Bài nộp thuộc đâu: luyện tập, bài tập của lớp hay kỳ thi.
+
+    Trả về (các field gắn vào Submission, lỗi hoặc None).
+    """
+    if request.POST.get("contest"):
+        contest, error = _resolve_contest(request, problem)
+        return {"contest": contest}, error
+    if request.POST.get("assignment"):
+        assignment, error = _resolve_assignment(request, problem)
+        return {"assignment": assignment}, error
+    return {}, (None if problem.is_public else "Không tìm thấy đề bài")
+
+
+def _resolve_contest(request, problem):
+    contest = Contest.objects.select_related("classroom").filter(
+        pk=request.POST["contest"]).first()
+    if contest is None or not contest.items.filter(problem=problem).exists():
+        return None, "Không tìm thấy kỳ thi"
+    if not contest.can_see_problems(request.user):
+        if contest.has_started() and contest.can_view(request.user):
+            return None, "Bạn chưa đăng ký kỳ thi này"
+        return None, "Kỳ thi chưa bắt đầu"
+    return contest, None
+
+
 def _resolve_assignment(request, problem):
-    """Trả về (assignment hoặc None, lỗi hoặc None) cho một lần nộp."""
-    assignment_id = request.POST.get("assignment")
-    if not assignment_id:
-        return None, (None if problem.is_public else "Không tìm thấy đề bài")
-    assignment = Assignment.objects.select_related("classroom").filter(pk=assignment_id).first()
+    assignment = Assignment.objects.select_related("classroom").filter(
+        pk=request.POST["assignment"]).first()
     if assignment is None or not assignment.items.filter(problem=problem).exists():
         return None, "Không tìm thấy bài tập"
     role = assignment.classroom.role_of(request.user)
@@ -46,7 +71,7 @@ def _resolve_assignment(request, problem):
 @require_POST
 def create(request, code):
     problem = get_object_or_404(Problem, code=code)
-    assignment, error = _resolve_assignment(request, problem)
+    context, error = _resolve_context(request, problem)
     if error:
         return JsonResponse({"error": error}, status=403)
     sql = request.POST.get("code", "")
@@ -59,7 +84,7 @@ def create(request, code):
         return JsonResponse({"error": "Bài nộp quá dài"}, status=400)
 
     sub = Submission.objects.create(user=request.user, problem=problem, code=sql, mode=mode,
-                                    assignment=assignment)
+                                    **context)
     transaction.on_commit(lambda: judge_submission.delay(sub.pk))
     return JsonResponse({"id": sub.pk, "status_url": reverse("submission_status", args=[sub.pk])})
 

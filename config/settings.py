@@ -25,7 +25,8 @@ INSTALLED_APPS = [
     "accounts",
     "problems",
     "submissions",
-    "classrooms",  # đặt sau "problems" để quyền của problems có sẵn khi tạo nhóm Giáo viên
+    "classrooms",
+    "contests",
 ]
 
 MIDDLEWARE = [

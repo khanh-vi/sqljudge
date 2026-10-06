@@ -10,7 +10,13 @@
     <a href="{% url 'assignment_detail' assignment.classroom.code assignment.pk %}">{{ assignment.title }}</a>
   </p>
   {% endif %}
-  <h1>{{ problem.title }}</h1>
+  {% if contest %}
+  <p class="breadcrumb">
+    <a href="{% url 'contest_detail' contest.code %}">{{ contest.title }}</a> ›
+    <a href="{% url 'contest_scoreboard' contest.code %}">Bảng xếp hạng</a>
+  </p>
+  {% endif %}
+  <h1>{% if contest_label %}{{ contest_label }}. {% endif %}{{ problem.title }}</h1>
   <p class="meta">
     <span class="diff diff-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span>
     <span>{{ problem.get_kind_display }}</span>
@@ -47,8 +53,18 @@
          id="judge"
          data-submit-url="{% url 'submission_create' problem.code %}"
          data-assignment="{{ assignment.pk|default:'' }}"
-         data-draft-key="draft:{% if assignment %}a{{ assignment.pk }}:{% endif %}{{ problem.code }}">
+         data-contest="{{ contest.pk|default:'' }}"
+         data-draft-key="draft:{% if assignment %}a{{ assignment.pk }}:{% endif %}{% if contest %}c{{ contest.pk }}:{% endif %}{{ problem.code }}">
   {% csrf_token %}
+  {% if contest %}
+  <p class="deadline">
+    {% if contest.is_running %}
+      Còn lại <strong data-countdown="{{ contest.end_at|date:'c' }}">…</strong>
+    {% else %}
+      Kỳ thi đã kết thúc – bài nộp bây giờ không tính vào bảng xếp hạng.
+    {% endif %}
+  </p>
+  {% endif %}
   {% if assignment %}
   <p class="deadline {% if assignment.is_past_due %}late{% endif %}">
     Hạn nộp: {{ assignment.due_at|date:"H:i d/m/Y" }}
