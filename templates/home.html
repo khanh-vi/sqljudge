@@ -1,0 +1,171 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}SQL Judge – Luyện SQL, chấm tự động{% endblock %}
+
+{% block before_content %}
+<section class="hero">
+  {% if contests %}
+    {% with c=contests.0 %}
+    <a class="pill" href="{% url 'contest_detail' c.code %}">
+      <b>{% if c.status == "running" %}Đang thi{% else %}Sắp thi{% endif %}</b>{{ c.title }} {% icon 'arrow-right' %}
+    </a>
+    {% endwith %}
+  {% else %}
+    <a class="pill" href="{% url 'problem_list' %}"><b>Mới</b>Sơ đồ CSDL &amp; so sánh bảng kết quả {% icon 'arrow-right' %}</a>
+  {% endif %}
+
+  <h1>Viết SQL. Chấm ngay.<br><span class="grad-text">Biết chính xác sai ở đâu.</span></h1>
+  <p class="lead">
+    Nền tảng luyện và thi SQL cho học sinh, sinh viên: đề có test ẩn, bài tập của lớp,
+    kỳ thi với bảng xếp hạng trực tiếp. Mỗi bài nộp chạy trên dữ liệu thật trong chưa đầy một giây.
+  </p>
+  <div class="hero-actions">
+    <a class="btn btn-glow btn-lg" href="{% url 'problem_list' %}">Bắt đầu luyện tập {% icon 'arrow-right' %}</a>
+    {% if user.is_authenticated %}
+      <a class="btn btn-lg" href="{% url 'contest_list' %}">{% icon 'trophy' %} Vào kỳ thi</a>
+    {% else %}
+      <a class="btn btn-lg" href="{% url 'signup' %}">Tạo tài khoản miễn phí</a>
+    {% endif %}
+  </div>
+  <p class="hero-note">Miễn phí · Không cần cài đặt · Chạy ngay trên trình duyệt</p>
+
+  {# Cửa sổ ứng dụng mô phỏng: home.js tự gõ câu SQL, chấm và hiện kết quả #}
+  <div class="mockup-stage" aria-hidden="true">
+    <div class="mockup">
+      <div class="mockup-bar"><i></i><i></i><i></i><span class="url">sqljudge / problems / so-nhan-vien-moi-phong</span></div>
+      <div class="mockup-body">
+        <div class="mockup-left">
+          <div class="tagrow"><span>Trung bình</span><span>JOIN</span><span>GROUP BY</span></div>
+          <h4>Số nhân viên mỗi phòng ban</h4>
+          <p>Với <b>mỗi phòng ban</b>, cho biết tên và số nhân viên. Phòng ban không có ai vẫn phải xuất hiện với số <b>0</b>.</p>
+          <div class="mini-schema">
+            <div><b>departments</b><span><em>PK</em>id</span><span>name</span></div>
+            <div><b>employees</b><span><em>PK</em>id</span><span>name</span><span><em class="fk">FK</em>department_id</span><span>salary</span></div>
+          </div>
+        </div>
+        <div class="mockup-right">
+          <div class="mockup-editor" id="mock-editor"></div>
+          <div class="mockup-actions"><span>▶ Chạy thử</span><span class="go" id="mock-submit">Nộp bài</span></div>
+          <div class="mockup-result">
+            <div class="mockup-judging" id="mock-judging"><span class="spinner"></span>Đang chấm trên 4 bộ test…</div>
+            <div class="mockup-verdict" id="mock-verdict"></div>
+            <table class="mockup-table" id="mock-table"></table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="stats-band">
+  <div class="stats">
+    <div class="stat"><div class="value grad-text">{{ stats.problems }}</div><div class="label">Đề luyện tập</div></div>
+    <div class="stat"><div class="value">{{ stats.submissions }}</div><div class="label">Lượt nộp bài</div></div>
+    <div class="stat"><div class="value">{{ stats.accepted }}</div><div class="label">Bài được chấp nhận</div></div>
+    <div class="stat">
+      {% if user.is_authenticated %}
+        <div class="value">{{ my_solved }}<span class="muted" style="font-size:1.1rem">/{{ stats.problems }}</span></div><div class="label">Đề bạn đã giải</div>
+      {% else %}
+        <div class="value">{{ stats.users }}</div><div class="label">Người dùng</div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block content %}
+<section class="section" style="padding-top:56px">
+  <div class="section-head">
+    <span class="kicker">// tính năng</span>
+    <h2>Mọi thứ để học SQL <span class="grad-text">thật sự hiểu</span></h2>
+    <p>Không chỉ báo đúng hay sai. SQL Judge cho bạn thấy bảng kết quả, dòng thiếu, dòng thừa, và vì sao.</p>
+  </div>
+
+  <div class="bento">
+    <div class="card glow-border b-4"><div class="card-body">
+      <div class="ico">{% icon 'table' %}</div>
+      <h3>So sánh bảng kết quả từng dòng</h3>
+      <p>Sai ở test mẫu? Bạn thấy ngay dòng nào bị thiếu, dòng nào thừa, sai thứ tự hay sai số cột.</p>
+      <div class="visual diff-demo">
+        <div><div class="cap">Kết quả của bạn</div>
+          <table><tr><th>name</th><th>so_nv</th></tr><tr><td>IT</td><td>2</td></tr><tr><td>Kế toán</td><td>1</td></tr></table></div>
+        <div><div class="cap">Mong đợi</div>
+          <table><tr><th>name</th><th>so_nv</th></tr><tr><td>IT</td><td>2</td></tr><tr><td>Kế toán</td><td>1</td></tr><tr class="bad"><td>Marketing</td><td>0</td></tr></table></div>
+      </div>
+    </div></div>
+
+    <div class="card glow-border b-2"><div class="card-body">
+      <div class="ico violet">{% icon 'shield' %}</div>
+      <h3>Test ẩn bắt lỗi kinh điển</h3>
+      <p>NULL, bảng rỗng, giá trị trùng, JOIN thay vì LEFT JOIN, viết cứng id…</p>
+      <div class="visual test-row"><span>#1 AC</span><span class="x">#2 WA</span><span>#3 AC</span><span class="x">#4 WA</span></div>
+    </div></div>
+
+    <div class="card glow-border b-2"><div class="card-body">
+      <div class="ico amber">{% icon 'users' %}</div>
+      <h3>Lớp học &amp; bài tập</h3>
+      <p>Giáo viên tạo lớp, giao bài có hạn nộp, xuất bảng điểm ra Excel.</p>
+      <div class="visual join-demo grad-text">K7M2XQ9P</div>
+    </div></div>
+
+    <div class="card glow-border b-4"><div class="card-body">
+      <div class="ico">{% icon 'trophy' %}</div>
+      <h3>Kỳ thi với bảng xếp hạng trực tiếp</h3>
+      <p>Thể thức ICPC hoặc IOI, penalty, người giải đầu tiên, đóng băng phút cuối, mở băng khi trao giải.</p>
+      <div class="visual mini-board">
+        <div><span class="r">1</span><span>thisinh_a</span><span class="c first">+</span><span class="c ac">+1</span><span class="c q">?1</span></div>
+        <div><span class="r">2</span><span>thisinh_b</span><span class="c ac">+</span><span class="c first">+2</span><span></span></div>
+        <div><span class="r">3</span><span>hocsinh</span><span class="c ac">+</span><span class="c wa">−3</span><span></span></div>
+      </div>
+    </div></div>
+
+    <div class="card glow-border b-3"><div class="card-body">
+      <div class="ico violet">{% icon 'database' %}</div>
+      <h3>Sơ đồ CSDL ngay trên đề</h3>
+      <p>Bảng, cột, kiểu dữ liệu, khoá chính và khoá ngoại hiển thị trực quan. Không cần đọc CREATE TABLE.</p>
+      <div class="visual schema" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div class="schema-table"><header>{% icon 'table' %}departments</header><ul>
+          <li><span><span class="key key-pk">PK</span></span><span>id</span><span class="type">integer</span></li>
+          <li><span></span><span>name</span><span class="type">text</span></li></ul></div>
+        <div class="schema-table"><header>{% icon 'table' %}employees</header><ul>
+          <li><span><span class="key key-pk">PK</span></span><span>id</span><span class="type">integer</span></li>
+          <li><span><span class="key key-fk">FK</span></span><span>department_id</span><span class="type">integer</span><span class="fk-ref">→ departments.id</span></li></ul></div>
+      </div>
+    </div></div>
+
+    <div class="card glow-border b-3"><div class="card-body">
+      <div class="ico amber">{% icon 'zap' %}</div>
+      <h3>An toàn &amp; nhanh</h3>
+      <p>Mỗi bài nộp chạy trong một CSDL riêng trong bộ nhớ, có giới hạn thời gian, chặn lệnh nguy hiểm.</p>
+      <div class="visual" style="display:grid;gap:.5rem">
+        <div class="test-detail" style="margin:0;display:flex;justify-content:space-between;align-items:center"><span class="mono small">WITH RECURSIVE c(x) AS (… vô hạn …)</span><span class="verdict v-TLE">TLE</span></div>
+        <div class="test-detail" style="margin:0;display:flex;justify-content:space-between;align-items:center"><span class="mono small">ATTACH DATABASE '/etc/passwd' …</span><span class="verdict v-RE">Bị chặn</span></div>
+        <div class="test-detail" style="margin:0;display:flex;justify-content:space-between;align-items:center"><span class="mono small">DROP TABLE employees;</span><span class="verdict v-AC">Chỉ CSDL tạm</span></div>
+      </div>
+    </div></div>
+  </div>
+</section>
+
+{% if contests %}
+<section class="section">
+  <div class="page-head">
+    <div><span class="kicker">// kỳ thi</span><h2 style="margin:.3rem 0 0;font-size:1.6rem;font-weight:800">Đang và sắp diễn ra</h2></div>
+    <a href="{% url 'contest_list' %}">Xem tất cả {% icon 'arrow-right' %}</a>
+  </div>
+  <div class="cards">
+    {% for c in contests %}{% include "contests/_card.html" with c=c %}{% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<div class="cta">
+  <h2>Sẵn sàng viết câu <span class="grad-text">SELECT</span> đầu tiên?</h2>
+  <p>Chọn một đề dễ, viết truy vấn và bấm Nộp bài. Mất chưa tới một phút để biết bạn đúng hay sai.</p>
+  <div class="hero-actions">
+    <a class="btn btn-glow btn-lg" href="{% url 'problem_list' %}">Vào trang luyện tập {% icon 'arrow-right' %}</a>
+    {% if not user.is_authenticated %}<a class="btn btn-lg" href="{% url 'signup' %}">Đăng ký</a>{% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}<script src="{% static 'js/home.js' %}" defer></script>{% endblock %}

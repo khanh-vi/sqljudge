@@ -1,48 +1,65 @@
 {% extends "base.html" %}
 {% block title %}{{ assignment.title }} – SQL Judge{% endblock %}
 {% block content %}
-<p class="breadcrumb">
-  <a href="{% url 'classroom_list' %}">Lớp học</a> ›
+<nav class="breadcrumb">
+  <a href="{% url 'classroom_list' %}">Lớp học</a><span class="sep">/</span>
   <a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a>
-</p>
+</nav>
 <div class="page-head">
-  <h1>{{ assignment.title }}</h1>
+  <div>
+    <h1>{{ assignment.title }}</h1>
+    {% if assignment.description %}<p class="subtitle">{{ assignment.description|linebreaksbr }}</p>{% endif %}
+  </div>
   {% if is_teacher %}
-    <div class="actions">
-      <a class="btn" href="{% url 'assignment_edit' classroom.code assignment.pk %}">Sửa</a>
-      <a class="btn primary" href="{% url 'assignment_scores' classroom.code assignment.pk %}">Bảng điểm</a>
-    </div>
+  <div class="page-actions">
+    <a class="btn" href="{% url 'assignment_edit' classroom.code assignment.pk %}">{% icon 'edit' %}Sửa</a>
+    <a class="btn btn-primary" href="{% url 'assignment_scores' classroom.code assignment.pk %}">{% icon 'table' %}Bảng điểm</a>
+  </div>
   {% endif %}
 </div>
 
-<p class="meta">
-  <span>Mở từ {{ assignment.start_at|date:"H:i d/m/Y" }}</span>
-  <span class="{% if assignment.is_past_due %}v-WA{% endif %}">Hạn nộp {{ assignment.due_at|date:"H:i d/m/Y" }}</span>
-  {% if assignment.allow_late %}<span>Cho nộp muộn, trừ {{ assignment.late_penalty }}%</span>{% endif %}
-</p>
-{% if assignment.description %}<p>{{ assignment.description|linebreaksbr }}</p>{% endif %}
+<div class="two-col">
+  <div class="table-card">
+    <div class="table-scroll">
+    <table class="table">
+      <thead><tr><th style="width:44px"></th><th>Đề</th><th>Độ khó</th><th>Kết quả</th><th class="num">Điểm</th><th class="num hide-sm">Lần nộp</th></tr></thead>
+      <tbody>
+      {% for problem, cell in items %}
+        <tr>
+          <td>
+            {% if cell.verdict == "AC" %}<span class="status-icon solved">{% icon 'check' %}</span>
+            {% elif cell.verdict %}<span class="status-icon tried">{% icon 'clock' %}</span>{% endif %}
+          </td>
+          <td class="title-cell"><a href="{% url 'assignment_problem' classroom.code assignment.pk problem.code %}">{{ problem.title }}</a></td>
+          <td><span class="badge badge-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span></td>
+          <td>
+            {% if cell.verdict %}
+              <a class="verdict v-{{ cell.verdict }}" href="{% url 'submission_detail' cell.submission_id %}">{{ cell.verdict }}</a>
+              {% if cell.late %}<span class="badge badge-warn">muộn</span>{% endif %}
+            {% else %}<span class="muted small">Chưa nộp</span>{% endif %}
+          </td>
+          <td class="num nowrap">{% if cell.score is not None %}<strong>{{ cell.score|floatformat:"-2" }}</strong>{% else %}<span class="muted">–</span>{% endif %}<span class="muted"> / {{ problem.points }}</span></td>
+          <td class="num hide-sm">{{ cell.attempts }}</td>
+        </tr>
+      {% empty %}
+        <tr class="empty-row"><td colspan="6">Bài tập chưa có đề.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
 
-<table class="grid">
-  <thead><tr><th>#</th><th>Đề</th><th>Độ khó</th><th>Kết quả của bạn</th><th>Điểm</th><th>Số lần nộp</th></tr></thead>
-  <tbody>
-  {% for problem, cell in items %}
-    <tr>
-      <td>{{ forloop.counter }}</td>
-      <td><a href="{% url 'assignment_problem' classroom.code assignment.pk problem.code %}">{{ problem.title }}</a></td>
-      <td><span class="diff diff-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span></td>
-      <td>
-        {% if cell.verdict %}
-          <a class="verdict v-{{ cell.verdict }}" href="{% url 'submission_detail' cell.submission_id %}">{{ cell.verdict }}</a>
-          {% if cell.late %}<span class="tag">muộn</span>{% endif %}
-        {% else %}<span class="muted">Chưa nộp</span>{% endif %}
-      </td>
-      <td>{% if cell.score is not None %}{{ cell.score|floatformat:"-2" }}{% else %}–{% endif %} / {{ problem.points }}</td>
-      <td>{{ cell.attempts }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="6" class="muted">Bài tập chưa có đề.</td></tr>
-  {% endfor %}
-  </tbody>
-  <tfoot><tr><th colspan="4">Tổng</th><th>{{ my_total|floatformat:"-2" }} / {{ total_points }}</th><th></th></tr></tfoot>
-</table>
+  <aside class="card side"><div class="card-body">
+    <div class="eyebrow">Điểm của bạn</div>
+    <div class="progress-label"><strong>{{ my_total|floatformat:"-2" }}<span class="muted" style="font-size:1rem;font-weight:500">/{{ total_points }}</span></strong></div>
+    <div class="progress"><span style="width: {% widthratio my_total total_points|default:1 100 %}%"></span></div>
+    <hr>
+    <dl class="facts-list">
+      <div><dt>Mở từ</dt><dd>{{ assignment.start_at|date:"H:i d/m/Y" }}</dd></div>
+      <div><dt>Hạn nộp</dt><dd class="{% if assignment.is_past_due %}text-bad{% endif %}">{{ assignment.due_at|date:"H:i d/m/Y" }}</dd></div>
+      {% if not assignment.is_past_due %}<div><dt>Còn lại</dt><dd class="countdown" data-countdown="{{ assignment.due_at|date:'c' }}">…</dd></div>{% endif %}
+      <div><dt>Nộp muộn</dt><dd>{% if assignment.allow_late %}Được, trừ {{ assignment.late_penalty }}%{% else %}Không{% endif %}</dd></div>
+    </dl>
+  </div></aside>
+</div>
 {% endblock %}

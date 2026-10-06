@@ -1,46 +1,52 @@
 {% extends "base.html" %}
 {% block title %}Bảng điểm – {{ assignment.title }}{% endblock %}
-{% block main_class %}container wide{% endblock %}
+{% block container_class %}container wide{% endblock %}
 {% block content %}
-<p class="breadcrumb">
-  <a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a> ›
+<nav class="breadcrumb">
+  <a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a><span class="sep">/</span>
   <a href="{% url 'assignment_detail' classroom.code assignment.pk %}">{{ assignment.title }}</a>
-</p>
+</nav>
 <div class="page-head">
-  <h1>Bảng điểm</h1>
-  <a class="btn" href="?format=csv">Tải CSV (mở bằng Excel)</a>
+  <div>
+    <h1>Bảng điểm</h1>
+    <p class="subtitle">Điểm cao nhất của mỗi học sinh cho từng đề{% if assignment.allow_late %}, bài nộp muộn đã trừ {{ assignment.late_penalty }}%{% endif %}. Bấm vào ô để xem bài nộp.</p>
+  </div>
+  <a class="btn" href="?format=csv">{% icon 'download' %}Tải CSV (Excel)</a>
 </div>
-<p class="muted">Mỗi ô là điểm cao nhất của học sinh cho đề đó{% if assignment.allow_late %}, bài nộp muộn đã trừ {{ assignment.late_penalty }}%{% endif %}. Bấm vào điểm để xem bài nộp.</p>
 
-<div class="table-wrap tall">
-<table class="grid scores">
-  <thead>
-    <tr>
-      <th>Học sinh</th>
-      {% for p in problems %}<th title="{{ p.title }}">{{ forloop.counter }}. {{ p.code }}</th>{% endfor %}
-      <th>Tổng / {{ total_points }}</th>
-      <th>Số đề đúng</th>
-    </tr>
-  </thead>
-  <tbody>
-  {% for row in rows %}
-    <tr>
-      <td>{{ row.user.username }}{% if row.user.get_full_name %} <span class="muted">({{ row.user.get_full_name }})</span>{% endif %}</td>
-      {% for c in row.cells %}
-        <td class="score-cell {% if c.verdict == 'AC' %}ok{% elif c.verdict %}bad{% endif %}">
-          {% if c.submission_id %}
-            <a href="{% url 'submission_detail' c.submission_id %}">{{ c.score|floatformat:"-2" }}</a>{% if c.late %}<sup title="Nộp muộn">*</sup>{% endif %}
-            <span class="attempts">({{ c.attempts }})</span>
-          {% else %}<span class="muted">–</span>{% endif %}
-        </td>
-      {% endfor %}
-      <td><strong>{{ row.total|floatformat:"-2" }}</strong></td>
-      <td>{{ row.solved }}/{{ problems|length }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="{{ problems|length|add:3 }}" class="muted">Lớp chưa có học sinh.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+<div class="table-card">
+  <div class="table-scroll">
+  <table class="table scoreboard">
+    <thead>
+      <tr>
+        <th class="who">Học sinh</th>
+        {% for p in problems %}<th title="{{ p.title }}">{{ forloop.counter }}. <span class="mono">{{ p.code|truncatechars:18 }}</span></th>{% endfor %}
+        <th>Tổng / {{ total_points }}</th>
+        <th>Đúng</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in rows %}
+      <tr>
+        <td class="who"><div class="user-cell"><span class="avatar">{{ row.user|initials }}</span><div>{{ row.user.username }}{% if row.user.get_full_name %}<div class="muted small">{{ row.user.get_full_name }}</div>{% endif %}</div></div></td>
+        {% for c in row.cells %}
+          <td>
+            {% if c.submission_id %}
+              <a class="sb-cell {% if c.verdict == 'AC' %}sb-ac{% else %}sb-wa{% endif %}" href="{% url 'submission_detail' c.submission_id %}" title="{{ c.attempts }} lần nộp{% if c.late %} · nộp muộn{% endif %}">
+                {{ c.score|floatformat:"-2" }}{% if c.late %}*{% endif %}<small>{{ c.attempts }} lần</small>
+              </a>
+            {% else %}<span class="muted">–</span>{% endif %}
+          </td>
+        {% endfor %}
+        <td><strong>{{ row.total|floatformat:"-2" }}</strong></td>
+        <td>{{ row.solved }}/{{ problems|length }}</td>
+      </tr>
+    {% empty %}
+      <tr class="empty-row"><td colspan="{{ problems|length|add:3 }}">Lớp chưa có học sinh.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
 </div>
+<div class="legend"><span><span class="sb-cell sb-ac">100</span> đúng</span><span><span class="sb-cell sb-wa">50</span> chưa đúng hết</span><span>* nộp muộn</span></div>
 {% endblock %}

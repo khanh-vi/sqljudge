@@ -2,31 +2,41 @@
 {% block title %}Lớp học – SQL Judge{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Lớp học của tôi</h1>
-  {% if can_create %}<a class="btn primary" href="{% url 'classroom_create' %}">+ Tạo lớp</a>{% endif %}
+  <div>
+    <h1>Lớp học của tôi</h1>
+    <p class="subtitle">Làm bài tập giáo viên giao và xem điểm của bạn.</p>
+  </div>
+  {% if can_create %}<a class="btn btn-primary" href="{% url 'classroom_create' %}">{% icon 'plus' %}Tạo lớp</a>{% endif %}
 </div>
 
-<form method="post" action="{% url 'classroom_join' %}" class="join-form">
-  {% csrf_token %}
-  <label for="id_join_code">Tham gia lớp bằng mã:</label>
-  <input id="id_join_code" name="join_code" maxlength="16" required placeholder="VD: K7M2XQ9P"
-         autocomplete="off">
-  <button type="submit" class="btn">Tham gia</button>
-</form>
+<div class="card" style="margin-bottom:1.4rem"><div class="card-body">
+  <form method="post" action="{% url 'classroom_join' %}" class="join-box">
+    {% csrf_token %}
+    <label for="id_join_code" style="font-weight:600;margin-right:.3rem">Tham gia lớp bằng mã</label>
+    <input id="id_join_code" name="join_code" maxlength="16" required placeholder="K7M2XQ9P" autocomplete="off">
+    <button type="submit" class="btn btn-primary">Tham gia</button>
+    <span class="muted small">Xin giáo viên mã 8 ký tự của lớp.</span>
+  </form>
+</div></div>
 
-<table class="grid">
-  <thead><tr><th>Lớp</th><th>Mã lớp</th><th>Vai trò</th><th>Tham gia lúc</th></tr></thead>
-  <tbody>
+{% if memberships %}
+<div class="cards">
   {% for m in memberships %}
-    <tr>
-      <td><a href="{% url 'classroom_detail' m.classroom.code %}">{{ m.classroom.name }}</a></td>
-      <td><code>{{ m.classroom.code }}</code></td>
-      <td>{{ m.get_role_display }}</td>
-      <td>{{ m.joined_at|date:"d/m/Y" }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="4" class="muted">Bạn chưa tham gia lớp nào. Hãy xin giáo viên mã tham gia.</td></tr>
+  <a class="card class-card" href="{% url 'classroom_detail' m.classroom.code %}"><div class="card-body">
+    <div class="meta" style="margin:0">
+      {% if m.role == "teacher" %}<span class="badge badge-accent">Giáo viên</span>{% else %}<span class="badge">Học sinh</span>{% endif %}
+    </div>
+    <h3>{{ m.classroom.name }}</h3>
+    {% if m.classroom.description %}<p class="muted small" style="margin:0">{{ m.classroom.description|truncatechars:90 }}</p>{% endif %}
+    <div class="foot"><span class="mono">{{ m.classroom.code }}</span><span>Tham gia {{ m.joined_at|date:"d/m/Y" }}</span></div>
+  </div></a>
   {% endfor %}
-  </tbody>
-</table>
+</div>
+{% else %}
+<div class="card"><div class="empty">
+  {% icon 'users' %}
+  <h3>Bạn chưa tham gia lớp nào</h3>
+  <p>Nhập mã tham gia mà giáo viên gửi cho bạn ở ô phía trên.</p>
+</div></div>
+{% endif %}
 {% endblock %}

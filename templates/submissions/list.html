@@ -1,31 +1,45 @@
 {% extends "base.html" %}
-{% block title %}Bài nộp – SQL Judge{% endblock %}
+{% block title %}Bài nộp của tôi – SQL Judge{% endblock %}
 {% block content %}
-<h1>Bài nộp của tôi</h1>
-<table class="grid">
-  <thead>
-    <tr><th>#</th><th>Bài</th><th>Kết quả</th><th>Điểm</th><th>Thời gian</th><th>Lúc nộp</th></tr>
-  </thead>
-  <tbody>
-  {% for s in page %}
-    <tr>
-      <td><a href="{% url 'submission_detail' s.pk %}">{{ s.pk }}</a></td>
-      <td><a href="{% url 'problem_detail' s.problem.code %}">{{ s.problem.title }}</a></td>
-      <td><span class="verdict v-{{ s.verdict }}">{{ s.get_verdict_display }}</span></td>
-      <td>{{ s.score|floatformat:"-2" }}</td>
-      <td>{% if s.time_ms is not None %}{{ s.time_ms }} ms{% endif %}</td>
-      <td>{{ s.created_at|date:"d/m/Y H:i:s" }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="6" class="muted">Bạn chưa nộp bài nào.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+<div class="page-head">
+  <div>
+    <h1>Bài nộp của tôi</h1>
+    <p class="subtitle">Lịch sử nộp bài (không gồm các lần chạy thử).</p>
+  </div>
+</div>
+
+<div class="table-card">
+  <div class="table-scroll">
+  <table class="table">
+    <thead>
+      <tr><th>#</th><th>Đề bài</th><th>Kết quả</th><th class="num">Điểm</th><th class="num hide-sm">Thời gian</th><th class="hide-sm">Nộp lúc</th></tr>
+    </thead>
+    <tbody>
+    {% for s in page %}
+      <tr>
+        <td><a class="mono" href="{% url 'submission_detail' s.pk %}">#{{ s.pk }}</a></td>
+        <td class="title-cell">
+          <a href="{% if s.contest %}{% url 'contest_detail' s.contest.code %}{% elif s.assignment %}{% url 'assignment_detail' s.assignment.classroom.code s.assignment.pk %}{% else %}{% url 'problem_detail' s.problem.code %}{% endif %}">{{ s.problem.title }}</a>
+          {% if s.contest %}<div class="muted small">{% icon 'trophy' %} {{ s.contest.title }}</div>
+          {% elif s.assignment %}<div class="muted small">{% icon 'users' %} {{ s.assignment.classroom.name }} · {{ s.assignment.title }}</div>{% endif %}
+        </td>
+        <td><span class="verdict v-{{ s.verdict }}">{{ s.verdict }}</span> <span class="muted small hide-sm">{{ s.get_verdict_display }}</span></td>
+        <td class="num">{{ s.score|floatformat:"-2" }}</td>
+        <td class="num hide-sm">{% if s.time_ms is not None %}{{ s.time_ms }} ms{% endif %}</td>
+        <td class="hide-sm muted nowrap">{{ s.created_at|date:"H:i:s d/m/Y" }}</td>
+      </tr>
+    {% empty %}
+      <tr class="empty-row"><td colspan="6">Bạn chưa nộp bài nào. <a href="{% url 'problem_list' %}">Chọn một đề để bắt đầu →</a></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
 {% if page.has_other_pages %}
-<p class="pager">
-  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">← Trước</a>{% endif %}
-  Trang {{ page.number }}/{{ page.paginator.num_pages }}
-  {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Sau →</a>{% endif %}
-</p>
+<div class="page-actions" style="justify-content:center;margin-top:1rem">
+  {% if page.has_previous %}<a class="btn btn-sm" href="?page={{ page.previous_page_number }}">← Trước</a>{% endif %}
+  <span class="muted small">Trang {{ page.number }}/{{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn btn-sm" href="?page={{ page.next_page_number }}">Sau →</a>{% endif %}
+</div>
 {% endif %}
 {% endblock %}

@@ -1,43 +1,28 @@
 {% extends "base.html" %}
-{% load contest_tags %}
 {% block title %}Kỳ thi – SQL Judge{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Kỳ thi</h1>
-  {% if can_create %}<a class="btn primary" href="{% url 'admin:contests_contest_add' %}">+ Tạo kỳ thi</a>{% endif %}
+  <div>
+    <h1>Kỳ thi</h1>
+    <p class="subtitle">Thi đấu theo thể thức ICPC hoặc IOI với bảng xếp hạng trực tiếp.</p>
+  </div>
+  {% if can_create %}<a class="btn btn-primary" href="{% url 'admin:contests_contest_add' %}">{% icon 'plus' %}Tạo kỳ thi</a>{% endif %}
 </div>
 
 {% for heading, contests in groups %}
   {% if contests %}
-  <h2>{{ heading }}</h2>
-  <table class="grid">
-    <thead><tr><th>Kỳ thi</th><th>Thể thức</th><th>Bắt đầu</th><th>Thời lượng</th><th></th></tr></thead>
-    <tbody>
-    {% for c in contests %}
-      <tr>
-        <td>
-          <a href="{% url 'contest_detail' c.code %}">{{ c.title }}</a>
-          {% if c.classroom %}<span class="tag">{{ c.classroom.name }}</span>{% endif %}
-          {% if not c.is_published %}<span class="tag">Ẩn</span>{% endif %}
-        </td>
-        <td>{{ c.format|upper }}</td>
-        <td>{{ c.start_at|date:"H:i d/m/Y" }}</td>
-        <td>{{ c.duration|duration_hm }}</td>
-        <td>
-          {% if c.pk in registered %}<span class="v-AC">Đã đăng ký</span>{% endif %}
-          {% if c.status == "running" %}
-            <span class="muted">còn <span data-countdown="{{ c.end_at|date:'c' }}">…</span></span>
-          {% elif c.status == "upcoming" %}
-            <span class="muted">bắt đầu sau <span data-countdown="{{ c.start_at|date:'c' }}">…</span></span>
-          {% endif %}
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+  <h2>{{ heading }} <span class="muted" style="font-weight:400">· {{ contests|length }}</span></h2>
+  <div class="cards">
+    {% for c in contests %}{% include "contests/_card.html" with c=c %}{% endfor %}
+  </div>
   {% endif %}
 {% endfor %}
+
 {% if not groups.0.1 and not groups.1.1 and not groups.2.1 %}
-  <p class="muted">Chưa có kỳ thi nào.</p>
+<div class="card"><div class="empty">
+  {% icon 'trophy' %}
+  <h3>Chưa có kỳ thi nào</h3>
+  <p>Khi có kỳ thi mới, nó sẽ xuất hiện ở đây.</p>
+</div></div>
 {% endif %}
 {% endblock %}

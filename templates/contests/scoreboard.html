@@ -1,22 +1,25 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}Bảng xếp hạng – {{ contest.title }}{% endblock %}
-{% block main_class %}container wide{% endblock %}
+{% block container_class %}container wide{% endblock %}
 {% block content %}
-<p class="breadcrumb">
-  <a href="{% url 'contest_list' %}">Kỳ thi</a> ›
+<nav class="breadcrumb">
+  <a href="{% url 'contest_list' %}">Kỳ thi</a><span class="sep">/</span>
   <a href="{% url 'contest_detail' contest.code %}">{{ contest.title }}</a>
-</p>
+</nav>
 <div class="page-head">
-  <h1>Bảng xếp hạng</h1>
-  <div class="actions">
+  <div>
+    <h1>Bảng xếp hạng</h1>
+    <p class="subtitle">{{ contest.title }} · {{ contest.format|upper }}{% if contest.status != "ended" %} · tự cập nhật mỗi 10 giây{% endif %}</p>
+  </div>
+  <div class="page-actions">
     {% if contest.is_running %}
-      <span class="muted">Còn lại <strong data-countdown="{{ contest.end_at|date:'c' }}">…</strong></span>
+      <span class="badge badge-ok badge-dot live-dot" style="height:38px;padding:0 .9rem">Còn <span class="countdown" data-countdown="{{ contest.end_at|date:'c' }}">…</span></span>
     {% endif %}
     {% if is_organizer and contest.status == "ended" and contest.freeze_minutes and not contest.is_unfrozen %}
       <form method="post" action="{% url 'contest_unfreeze' contest.code %}" class="inline"
             onsubmit="return confirm('Mở băng: mọi người sẽ thấy kết quả cuối cùng.')">
-        {% csrf_token %}<button type="submit" class="btn primary">Mở băng</button>
+        {% csrf_token %}<button type="submit" class="btn btn-primary">{% icon 'snowflake' %}Mở băng</button>
       </form>
     {% endif %}
   </div>
@@ -26,14 +29,17 @@
      {% if contest.status != "ended" or board.frozen %}data-refresh-url="{% url 'contest_scoreboard' contest.code %}?partial=1"{% endif %}>
   {% include "contests/_scoreboard_table.html" %}
 </div>
-<p class="muted small">
+
+<div class="legend">
   {% if is_icpc %}
-    <span class="cell-ac">+2 / 45</span> = đúng sau 2 lần sai, ở phút 45 ·
-    <span class="cell-first">ô đậm</span> = giải đầu tiên ·
-    <span class="cell-wa">−3</span> = sai 3 lần ·
+    <span><span class="sb-cell sb-ac">+2<small>45</small></span> đúng ở phút 45, sau 2 lần sai</span>
+    <span><span class="sb-cell sb-first">+<small>8</small></span> giải đầu tiên</span>
+    <span><span class="sb-cell sb-wa">−3</span> sai 3 lần</span>
+  {% else %}
+    <span><span class="sb-cell sb-ac">100</span> điểm tối đa</span>
+    <span><span class="sb-cell sb-partial">50</span> một phần</span>
   {% endif %}
-  <span class="cell-pending">?</span> = đang chấm / bị ẩn do đóng băng.
-  Bảng tự cập nhật mỗi 10 giây.
-</p>
+  <span><span class="sb-cell sb-pending">?</span> đang chấm / ẩn do đóng băng</span>
+</div>
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/scoreboard.js' %}" defer></script>{% endblock %}

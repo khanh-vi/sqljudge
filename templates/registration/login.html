@@ -1,14 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Đăng nhập – SQL Judge{% endblock %}
+{% block container_class %}auth-wrap{% endblock %}
 {% block content %}
-<div class="auth">
-  <h1>Đăng nhập</h1>
-  <form method="post">
+<div class="card auth-card"><div class="card-body" style="padding:2rem">
+  <h1>Chào mừng trở lại</h1>
+  <p class="subtitle">Đăng nhập để nộp bài và theo dõi tiến độ.</p>
+  <form method="post" class="form">
     {% csrf_token %}
-    {{ form.as_p }}
+    {% include "_form_fields.html" %}
     <input type="hidden" name="next" value="{{ next }}">
-    <button type="submit" class="btn primary">Đăng nhập</button>
+    <button type="submit" class="btn btn-primary">Đăng nhập</button>
   </form>
-  <p>Chưa có tài khoản? <a href="{% url 'signup' %}">Đăng ký</a></p>
-</div>
+  <p class="auth-foot">Chưa có tài khoản? <a href="{% url 'signup' %}">Đăng ký</a></p>
+</div></div>
 {% endblock %}

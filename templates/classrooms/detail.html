@@ -1,77 +1,108 @@
 {% extends "base.html" %}
 {% block title %}{{ classroom.name }} – SQL Judge{% endblock %}
 {% block content %}
-<p class="breadcrumb"><a href="{% url 'classroom_list' %}">Lớp học</a></p>
+<nav class="breadcrumb"><a href="{% url 'classroom_list' %}">Lớp học</a><span class="sep">/</span><span class="mono">{{ classroom.code }}</span></nav>
 <div class="page-head">
-  <h1>{{ classroom.name }}</h1>
+  <div>
+    <h1>{{ classroom.name }}</h1>
+    {% if classroom.description %}<p class="subtitle">{{ classroom.description|linebreaksbr }}</p>{% endif %}
+  </div>
   {% if is_teacher %}
-    <div class="actions">
-      <a class="btn" href="{% url 'classroom_edit' classroom.code %}">Sửa lớp</a>
-      <a class="btn primary" href="{% url 'assignment_create' classroom.code %}">+ Tạo bài tập</a>
-    </div>
+  <div class="page-actions">
+    <a class="btn" href="{% url 'classroom_edit' classroom.code %}">{% icon 'edit' %}Sửa lớp</a>
+    <a class="btn btn-primary" href="{% url 'assignment_create' classroom.code %}">{% icon 'plus' %}Tạo bài tập</a>
+  </div>
   {% endif %}
 </div>
-{% if classroom.description %}<p>{{ classroom.description|linebreaksbr }}</p>{% endif %}
 
-{% if is_teacher %}
-<div class="callout">
-  Mã tham gia: <strong class="join-code">{{ classroom.join_code }}</strong>
-  {% if not classroom.is_open %}<span class="muted">(đang khoá, học sinh không tham gia được)</span>{% endif %}
-  <form method="post" action="{% url 'classroom_reset_code' classroom.code %}" class="inline"
-        onsubmit="return confirm('Đổi mã tham gia? Mã cũ sẽ không dùng được nữa.')">
-    {% csrf_token %}<button type="submit" class="link">Đổi mã</button>
-  </form>
+<div class="{% if is_teacher %}two-col{% endif %}">
+  <div>
+    <div class="table-card">
+      <div class="card-head"><h2>Bài tập</h2><span class="muted small">{{ assignments|length }} bài</span></div>
+      <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th>Tên</th><th class="hide-sm">Mở từ</th><th>Hạn nộp</th><th>Trạng thái</th></tr></thead>
+        <tbody>
+        {% for a in assignments %}
+          <tr>
+            <td class="title-cell">
+              {% if is_teacher or a.has_started %}
+                <a href="{% url 'assignment_detail' classroom.code a.pk %}">{{ a.title }}</a>
+              {% else %}<span class="muted">{{ a.title }}</span>{% endif %}
+              {% if is_teacher and not a.is_published %}<span class="badge badge-warn">Ẩn</span>{% endif %}
+            </td>
+            <td class="hide-sm muted nowrap">{{ a.start_at|date:"H:i d/m" }}</td>
+            <td class="nowrap">{{ a.due_at|date:"H:i d/m/Y" }}</td>
+            <td>
+              {% if not a.has_started %}<span class="badge">Chưa mở</span>
+              {% elif a.is_past_due %}
+                {% if a.allow_late %}<span class="badge badge-warn">Quá hạn · −{{ a.late_penalty }}%</span>{% else %}<span class="badge badge-bad">Đã đóng</span>{% endif %}
+              {% else %}<span class="badge badge-ok badge-dot">Đang mở</span>{% endif %}
+            </td>
+          </tr>
+        {% empty %}
+          <tr class="empty-row"><td colspan="4">Chưa có bài tập.{% if is_teacher %} <a href="{% url 'assignment_create' classroom.code %}">Tạo bài tập đầu tiên →</a>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+
+    {% if is_teacher %}
+    <div class="table-card" style="margin-top:1.4rem">
+      <div class="card-head"><h2>Thành viên</h2><span class="muted small">{{ memberships|length }} người</span></div>
+      <div class="table-scroll">
+      <table class="table">
+        <thead><tr><th>Người dùng</th><th>Vai trò</th><th class="hide-sm">Tham gia</th><th></th></tr></thead>
+        <tbody>
+        {% for m in memberships %}
+          <tr>
+            <td><div class="user-cell"><span class="avatar">{{ m.user|initials }}</span><div>{{ m.user.username }}{% if m.user.get_full_name %}<div class="muted small">{{ m.user.get_full_name }}</div>{% endif %}</div></div></td>
+            <td>{% if m.role == "teacher" %}<span class="badge badge-accent">Giáo viên</span>{% else %}<span class="badge">Học sinh</span>{% endif %}</td>
+            <td class="hide-sm muted">{{ m.joined_at|date:"d/m/Y" }}</td>
+            <td class="num">
+              {% if m.role == "student" %}
+              <form method="post" action="{% url 'member_remove' classroom.code m.user_id %}" class="inline"
+                    onsubmit="return confirm('Xoá {{ m.user.username|escapejs }} khỏi lớp?')">
+                {% csrf_token %}<button type="submit" class="link danger small">Xoá khỏi lớp</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if is_teacher %}
+  <aside class="card side"><div class="card-body">
+    <div class="eyebrow">Mã tham gia</div>
+    <div class="join-code">{{ classroom.join_code }}</div>
+    <p class="muted small" style="margin:.5rem 0 1rem">
+      {% if classroom.is_open %}Gửi mã này cho học sinh để các em tự vào lớp.{% else %}Lớp đang khoá – học sinh không tham gia được bằng mã.{% endif %}
+    </p>
+    <div class="page-actions">
+      <button type="button" class="btn btn-sm" data-copy-text="{{ classroom.join_code }}">{% icon 'copy' %}Sao chép</button>
+      <form method="post" action="{% url 'classroom_reset_code' classroom.code %}" class="inline"
+            onsubmit="return confirm('Đổi mã tham gia? Mã cũ sẽ không dùng được nữa.')">
+        {% csrf_token %}<button type="submit" class="btn btn-sm btn-ghost">{% icon 'refresh' %}Đổi mã</button>
+      </form>
+    </div>
+  </div></aside>
+  {% endif %}
 </div>
-{% endif %}
-
-<h2>Bài tập</h2>
-<table class="grid">
-  <thead><tr><th>Tên</th><th>Mở từ</th><th>Hạn nộp</th><th>Trạng thái</th></tr></thead>
-  <tbody>
-  {% for a in assignments %}
-    <tr>
-      <td>
-        {% if is_teacher or a.has_started %}
-          <a href="{% url 'assignment_detail' classroom.code a.pk %}">{{ a.title }}</a>
-        {% else %}{{ a.title }}{% endif %}
-        {% if is_teacher and not a.is_published %}<span class="tag">Ẩn</span>{% endif %}
-      </td>
-      <td>{{ a.start_at|date:"H:i d/m/Y" }}</td>
-      <td>{{ a.due_at|date:"H:i d/m/Y" }}</td>
-      <td>
-        {% if not a.has_started %}<span class="muted">Chưa mở</span>
-        {% elif a.is_past_due %}<span class="v-WA">{% if a.allow_late %}Quá hạn (nộp muộn bị trừ {{ a.late_penalty }}%){% else %}Đã đóng{% endif %}</span>
-        {% else %}<span class="v-AC">Đang mở</span>{% endif %}
-      </td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="4" class="muted">Chưa có bài tập.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
-
-{% if is_teacher %}
-<h2>Thành viên ({{ memberships|length }})</h2>
-<table class="grid">
-  <thead><tr><th>Tài khoản</th><th>Họ tên</th><th>Vai trò</th><th>Tham gia</th><th></th></tr></thead>
-  <tbody>
-  {% for m in memberships %}
-    <tr>
-      <td>{{ m.user.username }}</td>
-      <td>{{ m.user.get_full_name }}</td>
-      <td>{{ m.get_role_display }}</td>
-      <td>{{ m.joined_at|date:"d/m/Y" }}</td>
-      <td>
-        {% if m.role == "student" %}
-        <form method="post" action="{% url 'member_remove' classroom.code m.user_id %}" class="inline"
-              onsubmit="return confirm('Xoá {{ m.user.username|escapejs }} khỏi lớp?')">
-          {% csrf_token %}<button type="submit" class="link danger">Xoá khỏi lớp</button>
-        </form>
-        {% endif %}
-      </td>
-    </tr>
-  {% endfor %}
-  </tbody>
-</table>
-{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelectorAll("[data-copy-text]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(btn.dataset.copyText);
+      btn.lastChild.textContent = "Đã chép";
+      setTimeout(() => { btn.lastChild.textContent = "Sao chép"; }, 1500);
+    } catch (e) { /* không truy cập được clipboard */ }
+  }));
+</script>
 {% endblock %}

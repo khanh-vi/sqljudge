@@ -1,0 +1,22 @@
+{% load contest_tags %}
+<a class="card contest-card {{ c.status }}" href="{% url 'contest_detail' c.code %}"><div class="card-body">
+  <div class="meta" style="margin:0">
+    {% if c.status == "running" %}<span class="badge badge-ok badge-dot live-dot">Đang diễn ra</span>
+    {% elif c.status == "upcoming" %}<span class="badge badge-accent badge-dot">Sắp diễn ra</span>
+    {% else %}<span class="badge">Đã kết thúc</span>{% endif %}
+    <span class="badge">{{ c.format|upper }}</span>
+    {% if c.classroom %}<span class="badge badge-info">{{ c.classroom.name }}</span>{% endif %}
+    {% if not c.is_published %}<span class="badge badge-warn">Ẩn</span>{% endif %}
+    {% if c.pk in registered %}<span class="badge badge-ok">✓ Đã đăng ký</span>{% endif %}
+  </div>
+  <h3>{{ c.title }}</h3>
+  <div class="when">
+    <span>{% icon 'calendar' %} {{ c.start_at|date:"H:i, d/m/Y" }}</span>
+    <span>{% icon 'clock' %} {{ c.duration|duration_hm }}</span>
+  </div>
+  {% if c.status == "running" %}
+    <div class="small">Còn lại <span class="countdown text-ok" data-countdown="{{ c.end_at|date:'c' }}">…</span></div>
+  {% elif c.status == "upcoming" %}
+    <div class="small">Bắt đầu sau <span class="countdown" data-countdown="{{ c.start_at|date:'c' }}">…</span></div>
+  {% endif %}
+</div></a>

@@ -1,94 +1,147 @@
 {% extends "base.html" %}
 {% load static %}
-{% block title %}{{ problem.title }} – SQL Judge{% endblock %}
-{% block main_class %}workspace{% endblock %}
-{% block content %}
-<section class="pane statement">
-  {% if assignment %}
-  <p class="breadcrumb">
-    <a href="{% url 'classroom_detail' assignment.classroom.code %}">{{ assignment.classroom.name }}</a> ›
-    <a href="{% url 'assignment_detail' assignment.classroom.code assignment.pk %}">{{ assignment.title }}</a>
-  </p>
-  {% endif %}
-  {% if contest %}
-  <p class="breadcrumb">
-    <a href="{% url 'contest_detail' contest.code %}">{{ contest.title }}</a> ›
-    <a href="{% url 'contest_scoreboard' contest.code %}">Bảng xếp hạng</a>
-  </p>
-  {% endif %}
-  <h1>{% if contest_label %}{{ contest_label }}. {% endif %}{{ problem.title }}</h1>
-  <p class="meta">
-    <span class="diff diff-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span>
-    <span>{{ problem.get_kind_display }}</span>
-    <span>{{ problem.get_dialect_display }}</span>
-    <span>{{ problem.time_limit_ms }} ms</span>
-    {% if problem.order_matters %}<span>Có xét thứ tự dòng</span>{% endif %}
-  </p>
-  <div class="prose">{{ statement_html }}</div>
+{% block title %}{% if contest_label %}{{ contest_label }}. {% endif %}{{ problem.title }} – SQL Judge{% endblock %}
+{% block footer %}{% endblock %}
 
-  <h2>Schema</h2>
-  <pre class="schema">{{ problem.schema_sql }}</pre>
-
-  {% if sample_tables %}
-  <h2>Dữ liệu mẫu</h2>
-  {% for name, rs in sample_tables %}
-    <h3><code>{{ name }}</code></h3>
-    <div class="table-wrap">
-      <table class="grid result">
-        <thead><tr>{% for c in rs.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
-        <tbody>
-        {% for row in rs.rows %}
-          <tr>{% for v in row %}<td>{% if v is None %}<span class="null">NULL</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
-        {% empty %}
-          <tr><td colspan="{{ rs.columns|length }}" class="muted">(bảng rỗng)</td></tr>
-        {% endfor %}
-        </tbody>
-      </table>
+{% block container %}
+<div class="workspace">
+  {# ---------------- Bên trái: đề bài ---------------- #}
+  <section class="pane" aria-label="Đề bài">
+    <div class="pane-head">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" role="tab" data-tab="statement" aria-selected="true">{% icon 'file' %}Đề bài</button>
+        <button type="button" class="tab" role="tab" data-tab="samples" aria-selected="false">{% icon 'table' %}Dữ liệu mẫu</button>
+      </div>
     </div>
-  {% endfor %}
-  {% endif %}
-</section>
 
-<section class="pane editor-pane"
-         id="judge"
-         data-submit-url="{% url 'submission_create' problem.code %}"
-         data-assignment="{{ assignment.pk|default:'' }}"
-         data-contest="{{ contest.pk|default:'' }}"
-         data-draft-key="draft:{% if assignment %}a{{ assignment.pk }}:{% endif %}{% if contest %}c{{ contest.pk }}:{% endif %}{{ problem.code }}">
-  {% csrf_token %}
-  {% if contest %}
-  <p class="deadline">
-    {% if contest.is_running %}
-      Còn lại <strong data-countdown="{{ contest.end_at|date:'c' }}">…</strong>
-    {% else %}
-      Kỳ thi đã kết thúc – bài nộp bây giờ không tính vào bảng xếp hạng.
-    {% endif %}
-  </p>
-  {% endif %}
-  {% if assignment %}
-  <p class="deadline {% if assignment.is_past_due %}late{% endif %}">
-    Hạn nộp: {{ assignment.due_at|date:"H:i d/m/Y" }}
-    {% if assignment.is_past_due %}
-      {% if assignment.allow_late %}– đã quá hạn, bài nộp bị trừ {{ assignment.late_penalty }}% điểm{% else %}– đã hết hạn{% endif %}
-    {% endif %}
-  </p>
-  {% endif %}
-  <div id="editor" class="editor"></div>
-  <textarea id="code-fallback" class="editor-fallback" spellcheck="false"
-            placeholder="-- Viết câu SQL của bạn ở đây"></textarea>
-  <div class="actions">
-    {% if not user.is_authenticated %}
-      <a class="btn primary" href="{% url 'login' %}?next={{ request.path }}">Đăng nhập để nộp bài</a>
-    {% elif can_submit %}
-      <button type="button" class="btn" data-mode="run">Chạy thử</button>
-      <button type="button" class="btn primary" data-mode="submit">Nộp bài</button>
-      <span class="hint">Ctrl+Enter để chạy thử</span>
-    {% else %}
-      <span class="muted">Bài tập đã đóng, không thể nộp thêm.</span>
-    {% endif %}
-  </div>
-  <div id="result" class="result-panel" aria-live="polite"></div>
-</section>
+    <div class="pane-body">
+      {% include "_messages.html" %}
+      {% if assignment %}
+        <nav class="breadcrumb">
+          <a href="{% url 'classroom_detail' assignment.classroom.code %}">{{ assignment.classroom.name }}</a><span class="sep">/</span>
+          <a href="{% url 'assignment_detail' assignment.classroom.code assignment.pk %}">{{ assignment.title }}</a>
+        </nav>
+      {% elif contest %}
+        <nav class="breadcrumb">
+          <a href="{% url 'contest_detail' contest.code %}">{{ contest.title }}</a><span class="sep">/</span>
+          <a href="{% url 'contest_scoreboard' contest.code %}">Bảng xếp hạng</a>
+        </nav>
+      {% else %}
+        <nav class="breadcrumb"><a href="{% url 'problem_list' %}">Luyện tập</a><span class="sep">/</span><span class="mono">{{ problem.code }}</span></nav>
+      {% endif %}
+
+      <h1 class="problem-title">{% if contest_label %}<span class="label">{{ contest_label }}.</span>{% endif %}{{ problem.title }}</h1>
+      <div class="meta">
+        <span class="badge badge-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span>
+        <span class="badge">{{ problem.get_kind_display }}</span>
+        <span class="badge">{% icon 'database' %} {{ problem.get_dialect_display }}</span>
+        <span class="badge">{% icon 'clock' %} {{ problem.time_limit_ms }} ms</span>
+        {% if problem.order_matters %}<span class="badge badge-warn">Xét thứ tự dòng</span>{% endif %}
+        {% for t in problem.tags.all %}<span class="tag">{{ t.name }}</span>{% endfor %}
+      </div>
+
+      <div class="tab-panel" data-panel="statement">
+        <div class="prose">{{ statement_html }}</div>
+
+        <div class="section-title">Cấu trúc CSDL</div>
+        <div class="schema">
+          {% for name, columns in schema %}
+          <div class="schema-table">
+            <header>{% icon 'table' %}{{ name }}</header>
+            <ul>
+              {% for col in columns %}
+              <li>
+                <span>{% if col.pk %}<span class="key key-pk" title="Khoá chính">PK</span>{% elif col.fk %}<span class="key key-fk" title="Khoá ngoại">FK</span>{% endif %}</span>
+                <span>{{ col.name }}</span>
+                <span class="type">{{ col.type|lower }}{% if col.not_null and not col.pk %} · not null{% endif %}</span>
+                {% if col.fk %}<span class="fk-ref">→ {{ col.fk }}</span>{% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+          </div>
+          {% endfor %}
+        </div>
+        <details class="raw-sql">
+          <summary>Xem câu lệnh CREATE TABLE</summary>
+          <pre>{{ problem.schema_sql }}</pre>
+        </details>
+      </div>
+
+      <div class="tab-panel" data-panel="samples" hidden>
+        <p class="muted small">Dữ liệu của test mẫu. Nút <strong>Chạy thử</strong> chạy câu SQL của bạn trên đúng dữ liệu này. Khi <strong>Nộp bài</strong>, hệ thống chấm thêm trên các bộ dữ liệu ẩn.</p>
+        {% for name, rs in sample_tables %}
+          <div class="sample-table">
+            <h4>{% icon 'table' %}{{ name }} <span class="muted">· {{ rs.rows|length }} dòng</span></h4>
+            <div class="data-wrap">
+              <table class="data-table">
+                <thead><tr>{% for c in rs.columns %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+                <tbody>
+                {% for row in rs.rows %}
+                  <tr>{% for v in row %}<td>{% if v is None %}<span class="null">NULL</span>{% else %}{{ v }}{% endif %}</td>{% endfor %}</tr>
+                {% empty %}
+                  <tr><td colspan="{{ rs.columns|length }}" class="muted">(bảng rỗng)</td></tr>
+                {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        {% empty %}
+          <p class="muted">Đề chưa có test mẫu.</p>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+
+  {# ---------------- Bên phải: editor + kết quả ---------------- #}
+  <section class="pane editor-pane" id="judge"
+           data-submit-url="{% url 'submission_create' problem.code %}"
+           data-assignment="{{ assignment.pk|default:'' }}"
+           data-contest="{{ contest.pk|default:'' }}"
+           data-draft-key="draft:{% if assignment %}a{{ assignment.pk }}:{% endif %}{% if contest %}c{{ contest.pk }}:{% endif %}{{ problem.code }}">
+    {% csrf_token %}
+    <div class="pane-head">
+      <div class="editor-title">{% icon 'code' %}SQL <span class="badge">{{ problem.get_dialect_display }}</span></div>
+      {% if contest %}
+        <div class="deadline-bar">
+          {% if contest.is_running %}{% icon 'clock' %} Còn lại <strong data-countdown="{{ contest.end_at|date:'c' }}">…</strong>
+          {% else %}Kỳ thi đã kết thúc · không tính điểm{% endif %}
+        </div>
+      {% elif assignment %}
+        <div class="deadline-bar{% if assignment.is_past_due %} late{% endif %}">
+          {% icon 'calendar' %} Hạn {{ assignment.due_at|date:"H:i d/m" }}
+          {% if assignment.is_past_due %}{% if assignment.allow_late %}· muộn −{{ assignment.late_penalty }}%{% else %}· đã đóng{% endif %}{% endif %}
+        </div>
+      {% else %}
+        <button type="button" class="btn btn-ghost btn-sm" data-reset title="Xoá nội dung editor">{% icon 'refresh' %}Làm lại</button>
+      {% endif %}
+    </div>
+
+    <div class="editor-wrap">
+      <div id="editor" class="editor"></div>
+      <textarea id="code-fallback" class="editor-fallback" spellcheck="false"
+                placeholder="-- Viết câu SQL của bạn ở đây"></textarea>
+    </div>
+
+    <div class="action-bar">
+      {% if not user.is_authenticated %}
+        <span class="muted small">Đăng nhập để chạy và nộp bài.</span>
+        <span class="spacer"></span>
+        <a class="btn btn-primary" href="{% url 'login' %}?next={{ request.path|urlencode }}">Đăng nhập</a>
+      {% elif can_submit %}
+        <span class="muted small hide-sm"><span class="kbd">Ctrl</span> + <span class="kbd">Enter</span> chạy thử</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-mode="run">{% icon 'play' %}Chạy thử</button>
+        <button type="button" class="btn btn-success" data-mode="submit">{% icon 'send' %}Nộp bài</button>
+      {% else %}
+        <span class="muted">Bài tập đã đóng, không thể nộp thêm.</span>
+      {% endif %}
+    </div>
+
+    <div id="result" class="result-panel" aria-live="polite">
+      <div class="result-empty"><div>{% icon 'play' %}Chạy thử để xem bảng kết quả trên dữ liệu mẫu,<br>hoặc nộp bài để chấm trên toàn bộ test.</div></div>
+    </div>
+  </section>
+</div>
 {% endblock %}
 
 {% block scripts %}

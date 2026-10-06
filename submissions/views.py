@@ -108,7 +108,7 @@ def status(request, pk):
 @login_required
 def submission_list(request):
     qs = Submission.objects.filter(user=request.user, mode=Submission.Mode.SUBMIT) \
-        .select_related("problem", "assignment__classroom")
+        .select_related("problem", "assignment__classroom", "contest")
     page = Paginator(qs, 50).get_page(request.GET.get("page"))
     return render(request, "submissions/list.html", {"page": page})
 

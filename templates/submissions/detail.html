@@ -1,30 +1,79 @@
 {% extends "base.html" %}
 {% block title %}Bài nộp #{{ sub.pk }} – SQL Judge{% endblock %}
 {% block content %}
-<h1>Bài nộp #{{ sub.pk }}</h1>
-<p class="meta">
-  <a href="{% url 'problem_detail' sub.problem.code %}">{{ sub.problem.title }}</a>
-  <span>{{ sub.user.username }}</span>
-  <span>{{ sub.created_at|date:"d/m/Y H:i:s" }}</span>
-  <span class="verdict v-{{ sub.verdict }}">{{ sub.get_verdict_display }}</span>
-  {% if sub.mode == "submit" %}<span>{{ sub.score|floatformat:"-2" }} điểm</span>{% endif %}
-</p>
-<pre class="schema">{{ sub.code }}</pre>
+<nav class="breadcrumb">
+  <a href="{% url 'submission_list' %}">Bài nộp</a><span class="sep">/</span><span class="mono">#{{ sub.pk }}</span>
+</nav>
+<div class="page-head">
+  <div>
+    <h1>{{ sub.problem.title }}</h1>
+    <div class="meta" style="margin:0">
+      <span class="verdict v-{{ sub.verdict }}">{{ sub.verdict }}</span>
+      <span class="badge">{{ sub.get_verdict_display }}</span>
+      <span class="badge">{{ sub.get_mode_display }}</span>
+      {% if sub.mode == "submit" %}<span class="badge badge-accent">{{ sub.score|floatformat:"-2" }} điểm</span>{% endif %}
+      {% if sub.time_ms is not None %}<span class="badge">{% icon 'clock' %} {{ sub.time_ms }} ms</span>{% endif %}
+      {% if sub.is_late %}<span class="badge badge-warn">Nộp muộn</span>{% endif %}
+    </div>
+  </div>
+  <div class="page-actions">
+    {% if sub.contest %}
+      <a class="btn" href="{% url 'contest_detail' sub.contest.code %}">{% icon 'trophy' %} {{ sub.contest.title }}</a>
+    {% elif sub.assignment %}
+      <a class="btn" href="{% url 'assignment_detail' sub.assignment.classroom.code sub.assignment.pk %}">{% icon 'users' %} {{ sub.assignment.title }}</a>
+    {% elif sub.problem.is_public %}
+      <a class="btn" href="{% url 'problem_detail' sub.problem.code %}">{% icon 'code' %} Làm lại đề này</a>
+    {% endif %}
+  </div>
+</div>
 
-<h2>Chi tiết từng test</h2>
-<table class="grid">
-  <thead><tr><th>Test</th><th>Kết quả</th><th>Thời gian</th><th>Ghi chú</th></tr></thead>
-  <tbody>
-  {% for t in sub.detail.tests %}
-    <tr>
-      <td>{{ forloop.counter }}{% if t.is_sample %} (mẫu){% endif %}</td>
-      <td><span class="verdict v-{{ t.verdict }}">{{ t.verdict }}</span></td>
-      <td>{{ t.time_ms }} ms</td>
-      <td>{{ t.message }}</td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="4" class="muted">{% if sub.is_done %}Không có dữ liệu.{% else %}Đang chấm, tải lại trang sau giây lát.{% endif %}</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+<div class="two-col">
+  <div>
+    <div class="code-view">
+      <button type="button" class="btn btn-sm copy" data-copy>{% icon 'copy' %}Sao chép</button>
+      <pre id="code">{{ sub.code }}</pre>
+    </div>
+
+    <h2>Kết quả từng test</h2>
+    <div class="table-card">
+      <table class="table">
+        <thead><tr><th>Test</th><th>Kết quả</th><th class="num">Thời gian</th><th>Ghi chú</th></tr></thead>
+        <tbody>
+        {% for t in sub.detail.tests %}
+          <tr>
+            <td class="nowrap">Test {{ forloop.counter }}{% if t.is_sample %} <span class="badge">mẫu</span>{% endif %}</td>
+            <td><span class="verdict v-{{ t.verdict }}">{{ t.verdict }}</span></td>
+            <td class="num">{{ t.time_ms }} ms</td>
+            <td class="{% if t.verdict != 'AC' %}text-bad{% else %}muted{% endif %} small">{{ t.message }}</td>
+          </tr>
+        {% empty %}
+          <tr class="empty-row"><td colspan="4">{% if sub.is_done %}Không có dữ liệu.{% else %}Đang chấm, tải lại trang sau giây lát.{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <aside class="card"><div class="card-body">
+    <dl class="facts-list">
+      <div><dt>Người nộp</dt><dd>{{ sub.user.username }}</dd></div>
+      <div><dt>Đề</dt><dd class="mono small">{{ sub.problem.code }}</dd></div>
+      <div><dt>Nộp lúc</dt><dd>{{ sub.created_at|date:"H:i:s d/m/Y" }}</dd></div>
+      {% if sub.judged_at %}<div><dt>Chấm xong</dt><dd>{{ sub.judged_at|date:"H:i:s" }}</dd></div>{% endif %}
+      {% if sub.detail.total %}<div><dt>Số test đúng</dt><dd>{{ sub.detail.passed }}/{{ sub.detail.total }}</dd></div>{% endif %}
+    </dl>
+  </div></aside>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.querySelector("[data-copy]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(document.getElementById("code").textContent);
+      btn.lastChild.textContent = "Đã chép";
+      setTimeout(() => { btn.lastChild.textContent = "Sao chép"; }, 1500);
+    } catch (err) { /* trình duyệt không cho phép truy cập clipboard */ }
+  });
+</script>
 {% endblock %}

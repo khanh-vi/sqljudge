@@ -1,25 +1,20 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} – SQL Judge{% endblock %}
+{% block container_class %}container narrow{% endblock %}
 {% block content %}
-{% if classroom %}
-<p class="breadcrumb"><a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a></p>
-{% endif %}
-<h1>{{ title }}</h1>
-<form method="post" class="stacked-form">
-  {% csrf_token %}
-  {{ form.non_field_errors }}
-  {% for field in form %}
-    <div class="field{% if field.errors %} has-error{% endif %}">
-      {% if field.widget_type == "checkbox" %}
-        <label>{{ field }} {{ field.label }}</label>
-      {% else %}
-        {{ field.label_tag }}
-        {{ field }}
-      {% endif %}
-      {% if field.help_text %}<div class="helptext">{{ field.help_text }}</div>{% endif %}
-      {{ field.errors }}
+<nav class="breadcrumb">
+  <a href="{% url 'classroom_list' %}">Lớp học</a>
+  {% if classroom %}<span class="sep">/</span><a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a>{% endif %}
+</nav>
+<div class="page-head"><h1>{{ title }}</h1></div>
+<div class="card"><div class="card-body">
+  <form method="post" class="form">
+    {% csrf_token %}
+    {% include "_form_fields.html" %}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Lưu</button>
+      <a class="btn btn-ghost" href="{% if classroom %}{% url 'classroom_detail' classroom.code %}{% else %}{% url 'classroom_list' %}{% endif %}">Huỷ</a>
     </div>
-  {% endfor %}
-  <button type="submit" class="btn primary">Lưu</button>
-</form>
+  </form>
+</div></div>
 {% endblock %}

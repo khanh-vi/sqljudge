@@ -53,6 +53,8 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
             ],
+            # {% icon %}, |initials, {% nav_active %} dùng được ở mọi template, không cần {% load %}.
+            "builtins": ["problems.templatetags.ui"],
         },
     },
 ]
@@ -89,8 +91,8 @@ if not DEBUG:
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 LOGIN_URL = "login"
-LOGIN_REDIRECT_URL = "problem_list"
-LOGOUT_REDIRECT_URL = "problem_list"
+LOGIN_REDIRECT_URL = "home"
+LOGOUT_REDIRECT_URL = "home"
 
 # --- Celery (hàng đợi chấm bài) ---
 CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", "redis://localhost:6379/0")

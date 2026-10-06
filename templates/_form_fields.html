@@ -1,0 +1,18 @@
+{# Hiển thị các field của một Django form theo hệ thiết kế. Dùng: {% include "_form_fields.html" %} #}
+{% if form.non_field_errors %}<div class="msg msg-error">{{ form.non_field_errors|join:" " }}</div>{% endif %}
+{% for field in form.hidden_fields %}{{ field }}{% endfor %}
+{% for field in form.visible_fields %}
+  <div class="field{% if field.errors %} has-error{% endif %}{% if field.widget_type == 'checkbox' %} field-check{% endif %}">
+    {% if field.widget_type == "checkbox" %}
+      <label>{{ field }} {{ field.label }}</label>
+    {% elif field.widget_type == "checkboxselectmultiple" %}
+      <span class="label">{{ field.label }}</span>
+      <div class="choices">{{ field }}</div>
+    {% else %}
+      <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+    {% endif %}
+    {% if field.help_text %}<span class="helptext">{{ field.help_text|safe }}</span>{% endif %}
+    {{ field.errors }}
+  </div>
+{% endfor %}

@@ -4,7 +4,7 @@ import unittest
 
 from . import verdicts as V
 from .grader import MODIFY, ProblemSpec, TestSpec, grade
-from .runner import dump_tables
+from .runner import describe_schema, dump_tables
 
 SCHEMA = """
 CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -149,6 +149,17 @@ class ModifyProblemTests(unittest.TestCase):
 
     def test_dropping_table_is_runtime_error(self):
         self.assertEqual(grade(self.p, TESTS, "DROP TABLE employees").verdict, V.RUNTIME_ERROR)
+
+
+class DescribeSchemaTests(unittest.TestCase):
+    def test_columns_keys_and_foreign_keys(self):
+        tables = dict(describe_schema(SCHEMA))
+        self.assertEqual(list(tables), ["departments", "employees"])
+        emp = {c.name: c for c in tables["employees"]}
+        self.assertTrue(emp["id"].pk)
+        self.assertEqual(emp["department_id"].fk, "departments.id")
+        self.assertEqual(emp["salary"].type, "REAL")
+        self.assertTrue(emp["name"].not_null)
 
 
 class DumpTablesTests(unittest.TestCase):

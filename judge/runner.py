@@ -139,3 +139,37 @@ def dump_tables(setup_sql: str, limit: int = 50) -> list[tuple[str, ResultSet]]:
             cur = sb.conn.execute(f'SELECT * FROM "{name}" LIMIT {int(limit)}')
             tables.append((name, ResultSet([d[0] for d in cur.description], cur.fetchall())))
         return tables
+
+
+@dataclass
+class Column:
+    name: str
+    type: str
+    pk: bool
+    not_null: bool
+    fk: str | None  # "bang.cot" nếu là khoá ngoại
+
+
+def describe_schema(schema_sql: str) -> list[tuple[str, list[Column]]]:
+    """Cấu trúc các bảng (tên, cột, kiểu, PK, FK) để vẽ sơ đồ trên trang đề.
+
+    Chỉ chạy schema do người ra đề viết (tin cậy) nên dùng kết nối thường, không qua Sandbox
+    (Sandbox chặn PRAGMA).
+    """
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(schema_sql)
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY rowid")]
+        result = []
+        for name in names:
+            fks = {row[3]: f"{row[2]}.{row[4] or 'id'}"
+                   for row in conn.execute(f'PRAGMA foreign_key_list("{name}")')}
+            cols = [Column(name=r[1], type=(r[2] or "").upper(), pk=bool(r[5]),
+                           not_null=bool(r[3]) or bool(r[5]), fk=fks.get(r[1]))
+                    for r in conn.execute(f'PRAGMA table_info("{name}")')]
+            result.append((name, cols))
+        return result
+    finally:
+        conn.close()

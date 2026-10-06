@@ -2,76 +2,102 @@
 {% load contest_tags %}
 {% block title %}{{ contest.title }} – SQL Judge{% endblock %}
 {% block content %}
-<p class="breadcrumb"><a href="{% url 'contest_list' %}">Kỳ thi</a></p>
-<div class="page-head">
-  <h1>{{ contest.title }}</h1>
-  <div class="actions">
-    {% if is_organizer %}<a class="btn" href="{% url 'admin:contests_contest_change' contest.pk %}">Sửa</a>{% endif %}
+<nav class="breadcrumb"><a href="{% url 'contest_list' %}">Kỳ thi</a><span class="sep">/</span><span class="mono">{{ contest.code }}</span></nav>
+
+<div class="contest-hero {{ status }}">
+  <div class="row">
+    <div>
+      <div class="meta" style="margin-bottom:.5rem">
+        {% if status == "running" %}<span class="badge badge-ok badge-dot live-dot">Đang diễn ra</span>
+        {% elif status == "upcoming" %}<span class="badge badge-accent badge-dot">Sắp diễn ra</span>
+        {% else %}<span class="badge">Đã kết thúc</span>{% endif %}
+        <span class="badge">{{ contest.format|upper }}</span>
+        {% if contest.classroom %}<span class="badge badge-info">{{ contest.classroom.name }}</span>{% endif %}
+      </div>
+      <h1 style="margin:0">{{ contest.title }}</h1>
+    </div>
+    <div style="text-align:right">
+      {% if status == "upcoming" %}
+        <div class="muted small">Bắt đầu sau</div>
+        <div class="big-clock" data-countdown="{{ contest.start_at|date:'c' }}">…</div>
+      {% elif status == "running" %}
+        <div class="muted small">Thời gian còn lại</div>
+        <div class="big-clock text-ok" data-countdown="{{ contest.end_at|date:'c' }}">…</div>
+      {% else %}
+        <div class="muted small">Đã kết thúc lúc {{ contest.end_at|date:"H:i d/m/Y" }}</div>
+      {% endif %}
+    </div>
+  </div>
+  <div class="page-actions" style="margin-top:1.1rem">
+    {% if is_participant %}
+      <span class="badge badge-ok" style="height:38px;padding:0 .9rem">{% icon 'check' %} Bạn đã đăng ký</span>
+    {% elif can_register %}
+      <form method="post" action="{% url 'contest_register' contest.code %}" class="inline">
+        {% csrf_token %}<button type="submit" class="btn btn-primary">{% icon 'check' %}Đăng ký tham gia</button>
+      </form>
+    {% elif not user.is_authenticated and status != "ended" %}
+      <a class="btn btn-primary" href="{% url 'login' %}?next={{ request.path|urlencode }}">Đăng nhập để đăng ký</a>
+    {% endif %}
     {% if status != "upcoming" or is_organizer %}
-      <a class="btn primary" href="{% url 'contest_scoreboard' contest.code %}">Bảng xếp hạng</a>
+      <a class="btn" href="{% url 'contest_scoreboard' contest.code %}">{% icon 'trophy' %}Bảng xếp hạng</a>
+    {% endif %}
+    {% if is_organizer %}<a class="btn btn-ghost" href="{% url 'admin:contests_contest_change' contest.pk %}">{% icon 'settings' %}Quản lý</a>{% endif %}
+  </div>
+  {% if is_organizer %}<p class="muted small" style="margin:.8rem 0 0">Bạn là ban tổ chức: được xem đề trước, bài nộp không tính vào bảng xếp hạng.</p>{% endif %}
+  {% if status == "ended" %}<p class="muted small" style="margin:.8rem 0 0">Bạn vẫn có thể làm lại các đề. Bài nộp sau giờ thi không tính vào bảng xếp hạng.</p>{% endif %}
+</div>
+
+<div class="two-col">
+  <div>
+    <div class="table-card">
+      <div class="card-head"><h2>Đề thi</h2><span class="muted small">{{ items|length }} đề</span></div>
+      {% if can_see_problems %}
+      <table class="table">
+        <tbody>
+        {% for it in items %}
+          <tr>
+            <td style="width:56px"><span class="problem-label">{{ it.label }}</span></td>
+            <td class="title-cell"><a href="{% url 'contest_problem' contest.code it.label %}">{{ it.problem.title }}</a></td>
+            <td><span class="badge badge-{{ it.problem.difficulty }}">{{ it.problem.get_difficulty_display }}</span></td>
+            {% if contest.format == "ioi" %}<td class="num muted">{{ it.problem.points }} điểm</td>{% endif %}
+            <td class="num" style="width:44px">
+              {% if it.problem_id in solved %}<span class="status-icon solved">{% icon 'check' %}</span>
+              {% elif it.problem_id in tried %}<span class="status-icon tried">{% icon 'x' %}</span>{% endif %}
+            </td>
+          </tr>
+        {% empty %}
+          <tr class="empty-row"><td>Chưa có đề.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="empty">
+        {% icon 'file' %}
+        {% if status == "upcoming" %}
+          <h3>Đề sẽ hiện khi kỳ thi bắt đầu</h3>
+          <p>{% if is_participant %}Bạn đã sẵn sàng. Quay lại đúng giờ nhé!{% else %}Hãy đăng ký trước để không bỏ lỡ.{% endif %}</p>
+        {% else %}
+          <h3>Bạn cần đăng ký để xem đề</h3>
+        {% endif %}
+      </div>
+      {% endif %}
+    </div>
+    {% if contest.description %}
+      <h2>Thể lệ</h2>
+      <div class="card"><div class="card-body prose">{{ contest.description|linebreaks }}</div></div>
     {% endif %}
   </div>
+
+  <aside class="card side"><div class="card-body">
+    <dl class="facts-list">
+      <div><dt>Bắt đầu</dt><dd>{{ contest.start_at|date:"H:i d/m/Y" }}</dd></div>
+      <div><dt>Kết thúc</dt><dd>{{ contest.end_at|date:"H:i d/m/Y" }}</dd></div>
+      <div><dt>Thời lượng</dt><dd>{{ contest.duration|duration_hm }}</dd></div>
+      <div><dt>Thể thức</dt><dd>{{ contest.format|upper }}</dd></div>
+      {% if contest.format == "icpc" %}<div><dt>Phạt mỗi lần sai</dt><dd>{{ contest.penalty_minutes }} phút</dd></div>{% endif %}
+      {% if contest.freeze_minutes %}<div><dt>Đóng băng</dt><dd>{{ contest.freeze_minutes }} phút cuối</dd></div>{% endif %}
+      <div><dt>Thí sinh</dt><dd>{{ participant_count }}</dd></div>
+    </dl>
+  </div></aside>
 </div>
-
-<div class="contest-status status-{{ status }}">
-  {% if status == "upcoming" %}
-    Bắt đầu sau <strong data-countdown="{{ contest.start_at|date:'c' }}">…</strong>
-  {% elif status == "running" %}
-    Đang diễn ra – còn lại <strong data-countdown="{{ contest.end_at|date:'c' }}">…</strong>
-  {% else %}
-    Đã kết thúc. Bạn vẫn có thể làm lại các đề (không tính vào bảng xếp hạng).
-  {% endif %}
-</div>
-
-<p class="meta">
-  <span>{{ contest.get_format_display }}</span>
-  <span>{{ contest.start_at|date:"H:i d/m/Y" }} → {{ contest.end_at|date:"H:i d/m/Y" }}</span>
-  <span>{{ contest.duration|duration_hm }}</span>
-  {% if contest.format == "icpc" %}<span>Phạt {{ contest.penalty_minutes }} phút/lần sai</span>{% endif %}
-  {% if contest.freeze_minutes %}<span>Đóng băng {{ contest.freeze_minutes }} phút cuối</span>{% endif %}
-  <span>{{ participant_count }} thí sinh</span>
-  {% if contest.classroom %}<span>Lớp {{ contest.classroom.name }}</span>{% endif %}
-</p>
-{% if contest.description %}<p>{{ contest.description|linebreaksbr }}</p>{% endif %}
-
-{% if is_participant %}
-  <p class="v-AC">✓ Bạn đã đăng ký kỳ thi này.</p>
-{% elif can_register %}
-  {% if user.is_authenticated %}
-  <form method="post" action="{% url 'contest_register' contest.code %}">
-    {% csrf_token %}<button type="submit" class="btn primary">Đăng ký tham gia</button>
-  </form>
-  {% endif %}
-{% elif not user.is_authenticated and status != "ended" %}
-  <p><a class="btn primary" href="{% url 'login' %}?next={{ request.path }}">Đăng nhập để đăng ký</a></p>
-{% elif is_organizer %}
-  <p class="muted">Bạn là ban tổ chức – bài nộp của bạn không tính vào bảng xếp hạng.</p>
-{% endif %}
-
-<h2>Đề thi</h2>
-{% if can_see_problems %}
-<table class="grid">
-  <thead><tr><th></th><th>Đề</th><th>Độ khó</th>{% if contest.format == "ioi" %}<th>Điểm</th>{% endif %}<th></th></tr></thead>
-  <tbody>
-  {% for it in items %}
-    <tr>
-      <td><strong>{{ it.label }}</strong></td>
-      <td><a href="{% url 'contest_problem' contest.code it.label %}">{{ it.problem.title }}</a></td>
-      <td><span class="diff diff-{{ it.problem.difficulty }}">{{ it.problem.get_difficulty_display }}</span></td>
-      {% if contest.format == "ioi" %}<td>{{ it.problem.points }}</td>{% endif %}
-      <td>
-        {% if it.problem_id in solved %}<span class="solved">✓</span>
-        {% elif it.problem_id in tried %}<span class="v-WA">✗</span>{% endif %}
-      </td>
-    </tr>
-  {% empty %}
-    <tr><td colspan="5" class="muted">Chưa có đề.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
-{% elif status == "upcoming" %}
-  <p class="muted">Đề thi sẽ hiện khi kỳ thi bắt đầu ({{ items|length }} đề).</p>
-{% else %}
-  <p class="muted">Bạn cần đăng ký để xem đề.</p>
-{% endif %}
 {% endblock %}
