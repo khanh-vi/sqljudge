@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Luyện tập – SQL Judge{% endblock %}
+{% block content %}
+<h1>Luyện tập</h1>
+<table class="grid">
+  <thead>
+    <tr><th></th><th>Mã</th><th>Tên bài</th><th>Chủ đề</th><th>Độ khó</th></tr>
+  </thead>
+  <tbody>
+  {% for p in problems %}
+    <tr>
+      <td>{% if p.id in solved %}<span class="solved" title="Đã giải">✓</span>{% endif %}</td>
+      <td><code>{{ p.code }}</code></td>
+      <td><a href="{% url 'problem_detail' p.code %}">{{ p.title }}</a></td>
+      <td>{% for t in p.tags.all %}<span class="tag">{{ t.name }}</span>{% endfor %}</td>
+      <td><span class="diff diff-{{ p.difficulty }}">{{ p.get_difficulty_display }}</span></td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="5" class="muted">Chưa có bài tập. Chạy <code>python manage.py seed_problems</code> để nạp đề mẫu.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

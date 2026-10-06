@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Lớp học – SQL Judge{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Lớp học của tôi</h1>
+  {% if can_create %}<a class="btn primary" href="{% url 'classroom_create' %}">+ Tạo lớp</a>{% endif %}
+</div>
+
+<form method="post" action="{% url 'classroom_join' %}" class="join-form">
+  {% csrf_token %}
+  <label for="id_join_code">Tham gia lớp bằng mã:</label>
+  <input id="id_join_code" name="join_code" maxlength="16" required placeholder="VD: K7M2XQ9P"
+         autocomplete="off">
+  <button type="submit" class="btn">Tham gia</button>
+</form>
+
+<table class="grid">
+  <thead><tr><th>Lớp</th><th>Mã lớp</th><th>Vai trò</th><th>Tham gia lúc</th></tr></thead>
+  <tbody>
+  {% for m in memberships %}
+    <tr>
+      <td><a href="{% url 'classroom_detail' m.classroom.code %}">{{ m.classroom.name }}</a></td>
+      <td><code>{{ m.classroom.code }}</code></td>
+      <td>{{ m.get_role_display }}</td>
+      <td>{{ m.joined_at|date:"d/m/Y" }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="4" class="muted">Bạn chưa tham gia lớp nào. Hãy xin giáo viên mã tham gia.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

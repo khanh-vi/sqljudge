@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ classroom.name }} – SQL Judge{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{% url 'classroom_list' %}">Lớp học</a></p>
+<div class="page-head">
+  <h1>{{ classroom.name }}</h1>
+  {% if is_teacher %}
+    <div class="actions">
+      <a class="btn" href="{% url 'classroom_edit' classroom.code %}">Sửa lớp</a>
+      <a class="btn primary" href="{% url 'assignment_create' classroom.code %}">+ Tạo bài tập</a>
+    </div>
+  {% endif %}
+</div>
+{% if classroom.description %}<p>{{ classroom.description|linebreaksbr }}</p>{% endif %}
+
+{% if is_teacher %}
+<div class="callout">
+  Mã tham gia: <strong class="join-code">{{ classroom.join_code }}</strong>
+  {% if not classroom.is_open %}<span class="muted">(đang khoá, học sinh không tham gia được)</span>{% endif %}
+  <form method="post" action="{% url 'classroom_reset_code' classroom.code %}" class="inline"
+        onsubmit="return confirm('Đổi mã tham gia? Mã cũ sẽ không dùng được nữa.')">
+    {% csrf_token %}<button type="submit" class="link">Đổi mã</button>
+  </form>
+</div>
+{% endif %}
+
+<h2>Bài tập</h2>
+<table class="grid">
+  <thead><tr><th>Tên</th><th>Mở từ</th><th>Hạn nộp</th><th>Trạng thái</th></tr></thead>
+  <tbody>
+  {% for a in assignments %}
+    <tr>
+      <td>
+        {% if is_teacher or a.has_started %}
+          <a href="{% url 'assignment_detail' classroom.code a.pk %}">{{ a.title }}</a>
+        {% else %}{{ a.title }}{% endif %}
+        {% if is_teacher and not a.is_published %}<span class="tag">Ẩn</span>{% endif %}
+      </td>
+      <td>{{ a.start_at|date:"H:i d/m/Y" }}</td>
+      <td>{{ a.due_at|date:"H:i d/m/Y" }}</td>
+      <td>
+        {% if not a.has_started %}<span class="muted">Chưa mở</span>
+        {% elif a.is_past_due %}<span class="v-WA">{% if a.allow_late %}Quá hạn (nộp muộn bị trừ {{ a.late_penalty }}%){% else %}Đã đóng{% endif %}</span>
+        {% else %}<span class="v-AC">Đang mở</span>{% endif %}
+      </td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="4" class="muted">Chưa có bài tập.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+{% if is_teacher %}
+<h2>Thành viên ({{ memberships|length }})</h2>
+<table class="grid">
+  <thead><tr><th>Tài khoản</th><th>Họ tên</th><th>Vai trò</th><th>Tham gia</th><th></th></tr></thead>
+  <tbody>
+  {% for m in memberships %}
+    <tr>
+      <td>{{ m.user.username }}</td>
+      <td>{{ m.user.get_full_name }}</td>
+      <td>{{ m.get_role_display }}</td>
+      <td>{{ m.joined_at|date:"d/m/Y" }}</td>
+      <td>
+        {% if m.role == "student" %}
+        <form method="post" action="{% url 'member_remove' classroom.code m.user_id %}" class="inline"
+              onsubmit="return confirm('Xoá {{ m.user.username|escapejs }} khỏi lớp?')">
+          {% csrf_token %}<button type="submit" class="link danger">Xoá khỏi lớp</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,39 @@
+{% load static %}<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}SQL Judge{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/style.css' %}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{% url 'problem_list' %}">SQL Judge</a>
+  <nav>
+    <a href="{% url 'problem_list' %}">Luyện tập</a>
+    {% if user.is_authenticated %}
+      <a href="{% url 'classroom_list' %}">Lớp học</a>
+      <a href="{% url 'submission_list' %}">Bài nộp</a>
+      {% if user.is_staff %}<a href="{% url 'admin:index' %}">Quản trị</a>{% endif %}
+      <form method="post" action="{% url 'logout' %}" class="inline">
+        {% csrf_token %}
+        <button type="submit" class="link">Đăng xuất ({{ user.username }})</button>
+      </form>
+    {% else %}
+      <a href="{% url 'login' %}">Đăng nhập</a>
+      <a href="{% url 'signup' %}">Đăng ký</a>
+    {% endif %}
+  </nav>
+</header>
+<main class="{% block main_class %}container{% endblock %}">
+  {% if messages %}
+  <ul class="messages">
+    {% for m in messages %}<li class="msg msg-{{ m.tags }}">{{ m }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% block content %}{% endblock %}
+</main>
+{% block scripts %}{% endblock %}
+</body>
+</html>

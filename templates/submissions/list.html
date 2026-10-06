@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Bài nộp – SQL Judge{% endblock %}
+{% block content %}
+<h1>Bài nộp của tôi</h1>
+<table class="grid">
+  <thead>
+    <tr><th>#</th><th>Bài</th><th>Kết quả</th><th>Điểm</th><th>Thời gian</th><th>Lúc nộp</th></tr>
+  </thead>
+  <tbody>
+  {% for s in page %}
+    <tr>
+      <td><a href="{% url 'submission_detail' s.pk %}">{{ s.pk }}</a></td>
+      <td><a href="{% url 'problem_detail' s.problem.code %}">{{ s.problem.title }}</a></td>
+      <td><span class="verdict v-{{ s.verdict }}">{{ s.get_verdict_display }}</span></td>
+      <td>{{ s.score|floatformat:"-2" }}</td>
+      <td>{% if s.time_ms is not None %}{{ s.time_ms }} ms{% endif %}</td>
+      <td>{{ s.created_at|date:"d/m/Y H:i:s" }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6" class="muted">Bạn chưa nộp bài nào.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% if page.has_other_pages %}
+<p class="pager">
+  {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">← Trước</a>{% endif %}
+  Trang {{ page.number }}/{{ page.paginator.num_pages }}
+  {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Sau →</a>{% endif %}
+</p>
+{% endif %}
+{% endblock %}

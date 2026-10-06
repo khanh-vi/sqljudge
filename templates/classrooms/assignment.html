@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ assignment.title }} – SQL Judge{% endblock %}
+{% block content %}
+<p class="breadcrumb">
+  <a href="{% url 'classroom_list' %}">Lớp học</a> ›
+  <a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a>
+</p>
+<div class="page-head">
+  <h1>{{ assignment.title }}</h1>
+  {% if is_teacher %}
+    <div class="actions">
+      <a class="btn" href="{% url 'assignment_edit' classroom.code assignment.pk %}">Sửa</a>
+      <a class="btn primary" href="{% url 'assignment_scores' classroom.code assignment.pk %}">Bảng điểm</a>
+    </div>
+  {% endif %}
+</div>
+
+<p class="meta">
+  <span>Mở từ {{ assignment.start_at|date:"H:i d/m/Y" }}</span>
+  <span class="{% if assignment.is_past_due %}v-WA{% endif %}">Hạn nộp {{ assignment.due_at|date:"H:i d/m/Y" }}</span>
+  {% if assignment.allow_late %}<span>Cho nộp muộn, trừ {{ assignment.late_penalty }}%</span>{% endif %}
+</p>
+{% if assignment.description %}<p>{{ assignment.description|linebreaksbr }}</p>{% endif %}
+
+<table class="grid">
+  <thead><tr><th>#</th><th>Đề</th><th>Độ khó</th><th>Kết quả của bạn</th><th>Điểm</th><th>Số lần nộp</th></tr></thead>
+  <tbody>
+  {% for problem, cell in items %}
+    <tr>
+      <td>{{ forloop.counter }}</td>
+      <td><a href="{% url 'assignment_problem' classroom.code assignment.pk problem.code %}">{{ problem.title }}</a></td>
+      <td><span class="diff diff-{{ problem.difficulty }}">{{ problem.get_difficulty_display }}</span></td>
+      <td>
+        {% if cell.verdict %}
+          <a class="verdict v-{{ cell.verdict }}" href="{% url 'submission_detail' cell.submission_id %}">{{ cell.verdict }}</a>
+          {% if cell.late %}<span class="tag">muộn</span>{% endif %}
+        {% else %}<span class="muted">Chưa nộp</span>{% endif %}
+      </td>
+      <td>{% if cell.score is not None %}{{ cell.score|floatformat:"-2" }}{% else %}–{% endif %} / {{ problem.points }}</td>
+      <td>{{ cell.attempts }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6" class="muted">Bài tập chưa có đề.</td></tr>
+  {% endfor %}
+  </tbody>
+  <tfoot><tr><th colspan="4">Tổng</th><th>{{ my_total|floatformat:"-2" }} / {{ total_points }}</th><th></th></tr></tfoot>
+</table>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Đăng ký – SQL Judge{% endblock %}
+{% block content %}
+<div class="auth">
+  <h1>Đăng ký</h1>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="btn primary">Tạo tài khoản</button>
+  </form>
+  <p>Đã có tài khoản? <a href="{% url 'login' %}">Đăng nhập</a></p>
+</div>
+{% endblock %}

@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Bài nộp #{{ sub.pk }} – SQL Judge{% endblock %}
+{% block content %}
+<h1>Bài nộp #{{ sub.pk }}</h1>
+<p class="meta">
+  <a href="{% url 'problem_detail' sub.problem.code %}">{{ sub.problem.title }}</a>
+  <span>{{ sub.user.username }}</span>
+  <span>{{ sub.created_at|date:"d/m/Y H:i:s" }}</span>
+  <span class="verdict v-{{ sub.verdict }}">{{ sub.get_verdict_display }}</span>
+  {% if sub.mode == "submit" %}<span>{{ sub.score|floatformat:"-2" }} điểm</span>{% endif %}
+</p>
+<pre class="schema">{{ sub.code }}</pre>
+
+<h2>Chi tiết từng test</h2>
+<table class="grid">
+  <thead><tr><th>Test</th><th>Kết quả</th><th>Thời gian</th><th>Ghi chú</th></tr></thead>
+  <tbody>
+  {% for t in sub.detail.tests %}
+    <tr>
+      <td>{{ forloop.counter }}{% if t.is_sample %} (mẫu){% endif %}</td>
+      <td><span class="verdict v-{{ t.verdict }}">{{ t.verdict }}</span></td>
+      <td>{{ t.time_ms }} ms</td>
+      <td>{{ t.message }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="4" class="muted">{% if sub.is_done %}Không có dữ liệu.{% else %}Đang chấm, tải lại trang sau giây lát.{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

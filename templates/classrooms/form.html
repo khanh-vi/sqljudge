@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} – SQL Judge{% endblock %}
+{% block content %}
+{% if classroom %}
+<p class="breadcrumb"><a href="{% url 'classroom_detail' classroom.code %}">{{ classroom.name }}</a></p>
+{% endif %}
+<h1>{{ title }}</h1>
+<form method="post" class="stacked-form">
+  {% csrf_token %}
+  {{ form.non_field_errors }}
+  {% for field in form %}
+    <div class="field{% if field.errors %} has-error{% endif %}">
+      {% if field.widget_type == "checkbox" %}
+        <label>{{ field }} {{ field.label }}</label>
+      {% else %}
+        {{ field.label_tag }}
+        {{ field }}
+      {% endif %}
+      {% if field.help_text %}<div class="helptext">{{ field.help_text }}</div>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% endfor %}
+  <button type="submit" class="btn primary">Lưu</button>
+</form>
+{% endblock %}
