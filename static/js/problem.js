@@ -114,9 +114,10 @@
   // ---------- Gửi bài và theo dõi kết quả ----------
   buttons.forEach((b) => b.addEventListener("click", () => send(b.dataset.mode)));
   let busy = false;
+  let waiting = false; // đang chờ hết giới hạn tần suất gửi bài
 
   async function send(mode) {
-    if (busy || !buttons.length) return;
+    if (busy || waiting || !buttons.length) return;
     const code = getCode();
     if (!code.trim()) { showError("Bạn chưa viết câu SQL nào."); return; }
     setBusy(true);
@@ -128,6 +129,7 @@
       if (contestId) body.set("contest", contestId);
       const res = await fetch(submitUrl, { method: "POST", headers: { "X-CSRFToken": csrf }, body });
       const data = await res.json();
+      if (res.status === 429) waitBeforeRetry(data.retry_after);
       if (!res.ok) throw new Error(data.error || "Gửi bài thất bại");
       await poll(data.status_url);
     } catch (err) {
@@ -149,7 +151,15 @@
 
   function setBusy(on) {
     busy = on;
-    buttons.forEach((b) => { b.disabled = on; });
+    buttons.forEach((b) => { b.disabled = on || waiting; });
+  }
+
+  function waitBeforeRetry(seconds) {
+    waiting = true;
+    setTimeout(() => {
+      waiting = false;
+      setBusy(busy);
+    }, seconds * 1000);
   }
 
   // ---------- Hiển thị ----------

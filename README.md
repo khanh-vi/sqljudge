@@ -130,7 +130,7 @@ Trong admin, chọn đề → action **"Kiểm tra lời giải mẫu"** để c
 
 ## Việc tiếp theo (roadmap)
 
-- [ ] Giới hạn tần suất nộp bài (rate limit)
+- [x] Giới hạn tần suất nộp bài (rate limit)
 - [x] Lớp học + bài tập có hạn nộp + xuất bảng điểm
 - [ ] Phát hiện bài làm giống nhau trong cùng bài tập
 - [x] Contest + bảng xếp hạng (ICPC/IOI, đóng băng, tự làm mới)
