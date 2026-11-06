@@ -1,5 +1,7 @@
 # SQL Judge
 
+[![CI](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml/badge.svg)](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml)
+
 Hệ thống chấm bài SQL trực tuyến (kiểu LQDOJ/VNOJ/wecode nhưng dành cho SQL).
 Stack: **Django** + **Celery/Redis** (hàng đợi chấm) + **PostgreSQL** (DB chính) + **judge core**
 chạy bài nộp trên **SQLite in-memory**.
@@ -49,6 +51,8 @@ Mở http://localhost:8000 (trang làm bài) và http://localhost:8000/admin (t�
 python -m unittest judge.test_judge   # chỉ judge core, không cần cài gì
 python manage.py test                 # toàn bộ (judge + luồng nộp bài)
 ```
+
+CI (GitHub Actions) tự chạy `check`, kiểm tra migration và toàn bộ test khi push lên `main` và trên mọi PR vào `main`.
 
 ## Chạy bằng Docker (gần với production)
 
