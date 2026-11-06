@@ -9,25 +9,25 @@ Cập nhật: 06/11/2026 · Nhóm trưởng: KVi
 Tình trạng hiện tại ([repo](https://github.com/khanh-vi/sqljudge)):
 
 - **Ôn tập:** đã có danh sách đề, bộ lọc, tiến độ theo độ khó. Mới có 3 đề mẫu, chưa có gợi ý và lời giải cho người học.
-- **Chấm bài:** đã có sandbox SQLite, Chạy thử, Nộp bài, chấm lại trong admin. Mới có 6 test cho luồng nộp bài, chưa có giới hạn bộ nhớ trong sandbox, bài nộp có thể kẹt khi worker chết.
+- **Chấm bài:** đã có sandbox SQLite, Chạy thử, Nộp bài, chấm lại trong admin. Mới có 10 test cho luồng nộp bài, chưa có giới hạn bộ nhớ trong sandbox, bài nộp có thể kẹt khi worker chết.
 - **Lớp học:** đã có lớp, bài tập có hạn nộp, bảng điểm, xuất CSV. Giáo viên vẫn phải soạn đề trong `/admin`.
 - **Kỳ thi:** đã có ICPC/IOI, đóng băng, bảng xếp hạng tự làm mới mỗi 10 giây. Giáo viên vẫn phải tạo kỳ thi trong `/admin`.
-- 68 test đều chạy qua (`python manage.py test`), CI bằng GitHub Actions đã có trên `main`.
+- 72 test đều chạy qua (`python manage.py test`), CI bằng GitHub Actions đã có trên `main`.
 
 ## Phân công
 
-Mỗi người phụ trách một tính năng chính từ server đến giao diện, gồm cả kiểm thử. Tên B, C, D là tạm, điền tên thật của các bạn trong nhóm vào.
+Mỗi người phụ trách một tính năng chính từ server đến giao diện, gồm cả kiểm thử. Tên B, C, D là tạm.
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
 | --- | --- | --- | --- | --- |
-| KVi | Ôn tập | Rate limit nộp bài và thông báo khi nộp quá nhanh; ngân hàng ít nhất 20 đề chia theo chủ đề (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE), có test bẫy lỗi; gợi ý và lời giải hiện sau khi AC; review và merge mọi PR; tổng hợp báo cáo | Lời giải mẫu của mọi đề chạy đúng trên mọi test; rà giao diện trên điện thoại và độ tương phản | `.github/`, `submissions/views.py`, `config/settings.py`, `problems/models.py`, `problems/sample_data.py`, `templates/base.html`, `static/css/style.css` |
+| KVi | Ôn tập | Ngân hàng ít nhất 20 đề chia theo chủ đề (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE), có test bẫy lỗi; gợi ý và lời giải hiện sau khi AC; review và merge mọi PR; tổng hợp báo cáo | Lời giải mẫu của mọi đề chạy đúng trên mọi test; rà giao diện trên điện thoại và độ tương phản | `.github/`, `submissions/views.py`, `config/settings.py`, `problems/models.py`, `problems/sample_data.py`, `templates/base.html`, `static/css/style.css` |
 | B | Chấm bài | Cache kết quả lời giải mẫu thay vì chạy lại mỗi lần chấm; đặt giới hạn độ dài và bộ nhớ trong sandbox; xử lý bài nộp bị kẹt ở trạng thái đang chấm khi worker chết; tô màu ngay trong bảng kết quả khi Chạy thử | Thêm test cho luồng nộp bài và các bài nộp phá hoại; thử nhiều bài nộp cùng lúc | `judge/`, `submissions/tasks.py`, `submissions/models.py`, `submissions/tests.py`, `templates/submissions/` |
 | C | Kỳ thi | Trang tạo và sửa kỳ thi cho giáo viên ngoài `/admin`; cache bảng xếp hạng vài giây; Docker, dữ liệu demo và bản demo cuối đợt | Thử bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `contests/`, `templates/contests/`, `static/js/scoreboard.js`, `Dockerfile`, `docker-compose.yml` |
 | D | Lớp học | Trang soạn đề và testcase cho giáo viên ngoài `/admin`; phát hiện bài làm giống nhau trong cùng bài tập và trang báo cáo cho giáo viên | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm | `classrooms/`, `templates/classrooms/`, `problems/views.py`, `problems/forms.py` (mới), `templates/problems/`, `static/js/problem.js` |
 
 Chỗ có thể đụng nhau:
 
-- Rate limit của KVi và cache bảng xếp hạng của C dùng chung cấu hình cache trong `config/settings.py`: hai người thống nhất từ đầu, KVi duyệt phần sửa file này.
+- C thêm cấu hình cache cho bảng xếp hạng vào `config/settings.py`: KVi duyệt phần sửa file này. Rate limit đếm trong database nên không phụ thuộc cache.
 - KVi thêm trường gợi ý và lời giải vào model `Problem`: merge trước 23/11 rồi D mới thêm hai trường đó vào trang soạn đề.
 - Nếu D trễ, phát hiện bài làm giống nhau là việc cắt đầu tiên, vì đây không phải luồng chính của lớp học.
 
@@ -48,7 +48,7 @@ Các việc sau không phục vụ trực tiếp 4 tính năng chính, để l�
 | Thời gian | Người | Việc |
 | --- | --- | --- |
 | 6/11 – 9/11 | KVi | CI (đã xong) |
-| 9/11 – 13/11 | KVi | Rate limit |
+| 9/11 – 13/11 | KVi | Rate limit (đã xong) |
 | 9/11 – 16/11 | B | Cache lời giải mẫu |
 | 9/11 – 19/11 | D | Phát hiện bài làm giống nhau |
 | 9/11 – 21/11 | C | Trang tạo kỳ thi |
@@ -80,6 +80,4 @@ Mọi thay đổi vào `main` đều qua PR có người review, không ai push 
 
 Còn chưa chốt:
 
-- [ ] Điền tên thật cho B, C, D và hỏi xem mỗi bạn thích mảng nào để đổi chỗ nếu cần.
-- [ ] Thêm 3 bạn vào repo GitHub với quyền Write.
-- [ ] Chốt hạn nộp cuối cùng (nếu là đồ án môn học) để chỉnh lịch trình.
+- [ ] Chốt hạn nộp cuối cùng để chỉnh lịch trình.
