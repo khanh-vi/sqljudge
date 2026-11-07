@@ -1,0 +1,180 @@
+//! In-process in-memory SQLite sandbox runner.
+
+use fulgor_ast::VerifiedSql;
+use fulgor_core::{DatasetSpec, FulgorError, ProblemSpec, VerificationOutput};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::types::ValueRef;
+use rusqlite::Connection;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::diff::{verify_hashes, RowHasher};
+
+/// Executes a verified query inside an isolated in-memory SQLite sandbox.
+///
+/// Dispatches the synchronous SQLite engine onto a dedicated blocking thread pool
+/// (`tokio::task::spawn_blocking`) to prevent blocking Tokio reactor threads.
+pub async fn run_sqlite_sandbox(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+) -> Result<VerificationOutput, FulgorError> {
+    tokio::task::spawn_blocking(move || execute_sqlite_sync(&verified_sql, &problem, &dataset))
+        .await
+        .map_err(|e| FulgorError::InternalError(format!("Task spawn failure: {e}")))?
+}
+
+fn execute_sqlite_sync(
+    verified_sql: &VerifiedSql,
+    problem: &ProblemSpec,
+    dataset: &DatasetSpec,
+) -> Result<VerificationOutput, FulgorError> {
+    let start_time = Instant::now();
+    let conn = Connection::open_in_memory()
+        .map_err(|e| FulgorError::RuntimeError(format!("Failed to open SQLite memory DB: {e}")))?;
+
+    // 2. Initialize schema & seed datasets (trusted code, before authorizer)
+    conn.execute_batch(&dataset.ddl_script)
+        .map_err(|e| FulgorError::RuntimeError(format!("DDL execution error: {e}")))?;
+    conn.execute_batch(&dataset.seed_script)
+        .map_err(|e| FulgorError::RuntimeError(format!("Seed data execution error: {e}")))?;
+
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Pragma { .. } | AuthAction::Detach { .. } => {
+            Authorization::Deny
+        }
+        _ => Authorization::Allow,
+    }));
+
+    // 4. Progress Handler for Hard Timeout Cancellation (< 1ms interrupt)
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_out_clone = Arc::clone(&timed_out);
+    let deadline = start_time + Duration::from_millis(problem.time_limit_ms);
+
+    conn.progress_handler(
+        1000,
+        Some(move || {
+            if Instant::now() >= deadline {
+                timed_out_clone.store(true, Ordering::Relaxed);
+                true // Non-zero returns interrupt to SQLite VDBE
+            } else {
+                false
+            }
+        }),
+    );
+
+    // 5. Execute verified statement
+    let sql_text = verified_sql.as_str();
+    let mut stmt = match conn.prepare(sql_text) {
+        Ok(s) => s,
+        Err(e) => {
+            if timed_out.load(Ordering::Relaxed) {
+                return Err(FulgorError::Timeout(problem.time_limit_ms));
+            }
+            return Err(FulgorError::RuntimeError(format!(
+                "Query preparation error: {e}"
+            )));
+        }
+    };
+
+    let actual_columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+
+    let mut actual_hashes = Vec::new();
+    let mut actual_preview = if dataset.is_public {
+        Some(Vec::new())
+    } else {
+        None
+    };
+
+    let mut rows = match stmt.query([]) {
+        Ok(r) => r,
+        Err(e) => {
+            if timed_out.load(Ordering::Relaxed) {
+                return Err(FulgorError::Timeout(problem.time_limit_ms));
+            }
+            return Err(FulgorError::RuntimeError(format!(
+                "Query execution error: {e}"
+            )));
+        }
+    };
+
+    while let Some(row) = rows.next().map_err(|e| {
+        if timed_out.load(Ordering::Relaxed) {
+            FulgorError::Timeout(problem.time_limit_ms)
+        } else {
+            FulgorError::RuntimeError(format!("Row fetch error: {e}"))
+        }
+    })? {
+        // Guard against memory exhaustion
+        if actual_hashes.len() >= problem.max_rows_limit {
+            return Err(FulgorError::OutputLimitExceeded(format!(
+                "Output exceeded limit of {} rows",
+                problem.max_rows_limit
+            )));
+        }
+
+        let mut hasher = RowHasher::new();
+        let mut row_preview = Vec::new();
+
+        for i in 0..actual_columns.len() {
+            let val = row
+                .get_ref(i)
+                .map_err(|e| FulgorError::RuntimeError(format!("Column retrieval error: {e}")))?;
+
+            if let Some(preview) = &mut actual_preview {
+                if preview.len() < 20 {
+                    let display_val = match val {
+                        ValueRef::Null => "NULL".to_string(),
+                        ValueRef::Integer(v) => v.to_string(),
+                        ValueRef::Real(v) => format!("{:.4}", v),
+                        ValueRef::Text(v) => String::from_utf8_lossy(v).to_string(),
+                        ValueRef::Blob(b) => hex::encode(b),
+                    };
+                    row_preview.push(display_val);
+                }
+            }
+
+            match val {
+                ValueRef::Null => hasher.feed_null(),
+                ValueRef::Integer(v) => hasher.feed_integer(v as i128),
+                ValueRef::Real(v) => hasher.feed_float(v, problem.float_epsilon),
+                ValueRef::Text(v) => {
+                    let s = std::str::from_utf8(v).unwrap_or("");
+                    hasher.feed_str(s, problem.trim_trailing_space);
+                }
+                ValueRef::Blob(b) => {
+                    hasher.feed_str(&hex::encode(b), false);
+                }
+            }
+        }
+
+        if let Some(preview) = &mut actual_preview {
+            if preview.len() < 20 {
+                preview.push(row_preview);
+            }
+        }
+        actual_hashes.push(hasher.finish());
+    }
+
+    let elapsed = start_time.elapsed().as_millis() as u64;
+
+    Ok(verify_hashes(
+        problem,
+        dataset,
+        actual_columns,
+        actual_hashes,
+        actual_preview,
+        elapsed,
+    ))
+}
+
+mod hex {
+    pub fn encode(data: &[u8]) -> String {
+        let mut s = String::with_capacity(data.len() * 2);
+        for b in data {
+            s.push_str(&format!("{:02x}", b));
+        }
+        s
+    }
+}

@@ -1,0 +1,68 @@
+version: "3.8"
+
+networks:
+  fulgor_public_net:
+    driver: bridge
+  judge_sandbox_net:
+    internal: true # Strict internal network isolation (zero Internet access)
+
+services:
+  # Central Metadata Database
+  postgres_system:
+    image: postgres:16-alpine
+    container_name: fulgor_postgres_system
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fulgor_db
+      POSTGRES_USER: fulgor_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-FulgorSecurePass2026!}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../migrations/fulgor_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
+    networks:
+      - fulgor_public_net
+    ports:
+      - "5432:5432"
+
+  # Sandboxed Microsoft SQL Server 2022
+  mssql_sandbox:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: fulgor_mssql_sandbox
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-FulgorMssqlPass2026!}
+      MSSQL_PID: "Developer"
+      MSSQL_MEMORY_LIMIT_MB: "3072"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 4096M
+    volumes:
+      - ./init-mssql.sql:/docker-entrypoint-initdb.d/init-mssql.sql:ro
+    networks:
+      - judge_sandbox_net
+    ports:
+      - "1433:1433"
+
+  # Sandboxed MySQL 8.4 LTS
+  mysql_sandbox:
+    image: mysql:8.4
+    container_name: fulgor_mysql_sandbox
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-FulgorMysqlPass2026!}
+      MYSQL_DATABASE: fulgor_sandbox
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2048M
+    networks:
+      - judge_sandbox_net
+    ports:
+      - "3306:3306"
+
+volumes:
+  pgdata:

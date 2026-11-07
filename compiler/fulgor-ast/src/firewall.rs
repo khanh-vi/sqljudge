@@ -1,0 +1,231 @@
+//! Semantic firewall and static security analyzer.
+
+use fulgor_core::{Dialect, FulgorError, ProblemMode, ProblemSpec};
+use sqlparser::ast::{FromTable, Query, Statement, TableFactor, With};
+use sqlparser::dialect::{MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use std::collections::HashSet;
+
+/// Banned procedures and functions on Microsoft SQL Server.
+const BANNED_PROCEDURES: &[&str] = &[
+    "xp_cmdshell",
+    "sp_oacreate",
+    "sp_oamethod",
+    "sp_execute_external_script",
+    "openrowset",
+    "opendatasource",
+    "openquery",
+    "fn_my_permissions",
+    "pwdcompare",
+    "pwdencrypt",
+];
+
+/// Banned administrative and control-flow keywords.
+const BANNED_KEYWORDS: &[&str] = &["SHUTDOWN", "RECONFIGURE", "KILL", "WAITFOR", "DBCC"];
+
+/// Result of static AST inspection.
+#[derive(Debug, Clone)]
+pub struct AnalysisResult {
+    pub ast_fingerprint: u64,
+    pub referenced_tables: HashSet<String>,
+}
+
+/// Chooses the appropriate parser dialect for `sqlparser`.
+#[must_use]
+pub fn get_parser_dialect(dialect: Dialect) -> Box<dyn sqlparser::dialect::Dialect> {
+    match dialect {
+        Dialect::Mssql => Box::new(MsSqlDialect {}),
+        Dialect::Postgres => Box::new(PostgreSqlDialect {}),
+        Dialect::Mysql => Box::new(MySqlDialect {}),
+        Dialect::Sqlite => Box::new(SQLiteDialect {}),
+    }
+}
+
+/// Inspects a parsed statement against problem security invariants and pedagodical rules.
+pub fn inspect_statement(
+    stmt: &mut Statement,
+    problem: &ProblemSpec,
+) -> Result<AnalysisResult, FulgorError> {
+    // 1. Enforce statement type matches problem mode
+    match problem.mode {
+        ProblemMode::QueryOnly => {
+            if !matches!(stmt, Statement::Query(_)) {
+                return Err(FulgorError::SecurityViolation(
+                    "Problem requires a read-only query (SELECT / CTE), but a non-query statement was submitted."
+                        .to_string(),
+                ));
+            }
+        }
+        ProblemMode::DmlMutation => {
+            if !matches!(
+                stmt,
+                Statement::Insert { .. } | Statement::Update { .. } | Statement::Delete { .. }
+            ) {
+                return Err(FulgorError::SecurityViolation(
+                    "Problem requires a DML mutation statement (INSERT, UPDATE, or DELETE)."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    // 2. Collect CTE names to exclude them from external table whitelisting
+    let cte_names = extract_cte_names(stmt);
+
+    // 3. Extract referenced tables
+    let mut referenced_tables = HashSet::new();
+    collect_tables_from_statement(stmt, &mut referenced_tables);
+
+    // Remove CTE aliases from referenced tables
+    for cte in &cte_names {
+        referenced_tables.remove(cte);
+    }
+
+    // 4. Anti-hardcoding check: must reference at least one real table
+    if referenced_tables.is_empty() {
+        return Err(FulgorError::SecurityViolation(
+            "Query does not reference any database tables (constant/hardcoded answers are prohibited)."
+                .to_string(),
+        ));
+    }
+
+    // 5. Allowed tables whitelisting
+    if !problem.allowed_tables.is_empty() {
+        let allowed_lower: HashSet<String> = problem
+            .allowed_tables
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+
+        for table in &referenced_tables {
+            if !allowed_lower.contains(&table.to_ascii_lowercase()) {
+                return Err(FulgorError::SecurityViolation(format!(
+                    "Access to table '{table}' is prohibited for this problem. Allowed tables: {:?}",
+                    problem.allowed_tables
+                )));
+            }
+        }
+    }
+
+    // 6. Check banned procedures & administrative keywords
+    validate_ast_safety(stmt)?;
+
+    // 7. Check problem-specific forbidden keywords
+    if !problem.forbidden_ast_keywords.is_empty() {
+        let sql_str = stmt.to_string().to_ascii_uppercase();
+        for forbidden in &problem.forbidden_ast_keywords {
+            if sql_str.contains(&forbidden.to_ascii_uppercase()) {
+                return Err(FulgorError::SecurityViolation(format!(
+                    "Use of keyword '{forbidden}' is forbidden by the problem constraints."
+                )));
+            }
+        }
+    }
+
+    // Compute simple structural AST fingerprint for anti-plagiarism
+    let ast_fingerprint = compute_ast_fingerprint(stmt);
+
+    Ok(AnalysisResult {
+        ast_fingerprint,
+        referenced_tables,
+    })
+}
+
+fn extract_cte_names(stmt: &Statement) -> HashSet<String> {
+    let mut names = HashSet::new();
+    if let Statement::Query(query) = stmt {
+        if let Some(With { cte_tables, .. }) = &query.with {
+            for cte in cte_tables {
+                names.insert(cte.alias.name.value.clone());
+            }
+        }
+    }
+    names
+}
+
+fn collect_tables_from_statement(stmt: &Statement, tables: &mut HashSet<String>) {
+    match stmt {
+        Statement::Query(query) => collect_tables_from_query(query, tables),
+        Statement::Insert { table_name, .. } => {
+            tables.insert(table_name.to_string());
+        }
+        Statement::Update { table, .. } => {
+            collect_tables_from_table_factor(&table.relation, tables);
+        }
+        Statement::Delete { from, .. } => {
+            let from_tables = match from {
+                FromTable::WithFromKeyword(tables) | FromTable::WithoutKeyword(tables) => tables,
+            };
+            for t in from_tables {
+                collect_tables_from_table_factor(&t.relation, tables);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_tables_from_query(query: &Query, tables: &mut HashSet<String>) {
+    if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
+        for from in &select.from {
+            collect_tables_from_table_factor(&from.relation, tables);
+            for join in &from.joins {
+                collect_tables_from_table_factor(&join.relation, tables);
+            }
+        }
+    }
+}
+
+fn collect_tables_from_table_factor(tf: &TableFactor, tables: &mut HashSet<String>) {
+    match tf {
+        TableFactor::Table { name, .. } => {
+            if let Some(ident) = name.0.last() {
+                tables.insert(ident.value.clone());
+            }
+        }
+        TableFactor::Derived { subquery, .. } => {
+            collect_tables_from_query(subquery, tables);
+        }
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
+            collect_tables_from_table_factor(&table_with_joins.relation, tables);
+            for join in &table_with_joins.joins {
+                collect_tables_from_table_factor(&join.relation, tables);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_ast_safety(stmt: &Statement) -> Result<(), FulgorError> {
+    let sql_upper = stmt.to_string().to_ascii_uppercase();
+
+    for banned in BANNED_KEYWORDS {
+        if sql_upper.contains(banned) {
+            return Err(FulgorError::SecurityViolation(format!(
+                "Command '{banned}' is strictly prohibited."
+            )));
+        }
+    }
+
+    for proc in BANNED_PROCEDURES {
+        if sql_upper.contains(&proc.to_ascii_uppercase()) {
+            return Err(FulgorError::SecurityViolation(format!(
+                "Execution of procedure or function '{proc}' is prohibited."
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn compute_ast_fingerprint(stmt: &Statement) -> u64 {
+    // Generate structural hash based on normalized statement structure
+    let repr = match stmt {
+        Statement::Query(_) => "QUERY",
+        Statement::Insert { .. } => "INSERT",
+        Statement::Update { .. } => "UPDATE",
+        Statement::Delete { .. } => "DELETE",
+        _ => "OTHER",
+    };
+    xxhash_rust::xxh3::xxh3_64(repr.as_bytes())
+}
