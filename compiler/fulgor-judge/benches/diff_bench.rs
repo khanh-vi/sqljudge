@@ -5,7 +5,7 @@ use fulgor_judge::diff::RowHasher;
 use std::collections::HashMap;
 use std::time::Instant;
 
-const ROW_COUNT: usize = 50_000;
+const ROW_COUNT: usize = 1_000_000;
 
 fn main() {
     println!("================================================================================");
