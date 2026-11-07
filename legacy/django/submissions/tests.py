@@ -1,9 +1,11 @@
+from datetime import timedelta
 from io import StringIO
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from judge import verdicts as V
 from problems.models import Problem
@@ -11,7 +13,7 @@ from problems.models import Problem
 from .models import Submission
 
 
-@override_settings(CELERY_TASK_ALWAYS_EAGER=True)
+@override_settings(CELERY_TASK_ALWAYS_EAGER=True, SUBMIT_RATE_LIMIT=1000)
 class SubmitFlowTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -66,3 +68,49 @@ class SubmitFlowTests(TestCase):
         res = self.client.post(reverse("submission_create", args=["nhan-vien-luong-cao"]),
                                {"code": "SELECT 1"})
         self.assertEqual(res.status_code, 302)
+
+
+@override_settings(CELERY_TASK_ALWAYS_EAGER=True, SUBMIT_RATE_LIMIT=3, SUBMIT_RATE_WINDOW=60)
+class RateLimitTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_problems", stdout=StringIO())
+        cls.user = User.objects.create_user("hs1", password="matkhau-123")
+        cls.url = reverse("submission_create", args=["nhan-vien-luong-cao"])
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def send(self, mode="submit"):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(self.url, {"code": "SELECT 1", "mode": mode})
+
+    def test_blocks_after_limit_and_counts_run_mode(self):
+        for mode in ["run", "submit", "run"]:
+            self.assertEqual(self.send(mode).status_code, 200)
+        res = self.send()
+        self.assertEqual(res.status_code, 429)
+        wait = res.json()["retry_after"]
+        self.assertTrue(1 <= wait <= 60)
+        self.assertEqual(res["Retry-After"], str(wait))
+        self.assertEqual(Submission.objects.count(), 3)
+
+    def test_allowed_again_after_window(self):
+        for _ in range(3):
+            self.send()
+        Submission.objects.update(created_at=timezone.now() - timedelta(seconds=61))
+        self.assertEqual(self.send().status_code, 200)
+
+    def test_retry_after_follows_oldest_submission_in_window(self):
+        for _ in range(3):
+            self.send()
+        oldest = Submission.objects.order_by("created_at").first()
+        Submission.objects.filter(pk=oldest.pk).update(
+            created_at=timezone.now() - timedelta(seconds=50))
+        self.assertLessEqual(self.send().json()["retry_after"], 10)
+
+    def test_limit_is_per_user(self):
+        for _ in range(3):
+            self.send()
+        self.client.force_login(User.objects.create_user("hs2", password="matkhau-456"))
+        self.assertEqual(self.send().status_code, 200)

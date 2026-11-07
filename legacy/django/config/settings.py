@@ -103,3 +103,6 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 
 # --- Giới hạn bài nộp ---
 MAX_CODE_LENGTH = 64 * 1024
+# Mỗi người chỉ được gửi tối đa SUBMIT_RATE_LIMIT lần (tính cả Chạy thử) trong SUBMIT_RATE_WINDOW giây.
+SUBMIT_RATE_LIMIT = 10
+SUBMIT_RATE_WINDOW = 60

@@ -1,3 +1,6 @@
+import math
+from datetime import timedelta
+
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
@@ -5,6 +8,7 @@ from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from classrooms.models import Assignment, Membership
@@ -67,6 +71,21 @@ def _resolve_assignment(request, problem):
     return assignment, None
 
 
+def _seconds_until_allowed(user):
+    """Số giây phải chờ trước lần gửi tiếp theo; 0 nếu chưa vượt giới hạn.
+
+    Đếm trong bảng Submission nên mọi tiến trình web đều thấy cùng một con số.
+    """
+    now = timezone.now()
+    window = timedelta(seconds=settings.SUBMIT_RATE_WINDOW)
+    recent = list(Submission.objects.filter(user=user, created_at__gt=now - window)
+                  .order_by("-created_at")
+                  .values_list("created_at", flat=True)[:settings.SUBMIT_RATE_LIMIT])
+    if len(recent) < settings.SUBMIT_RATE_LIMIT:
+        return 0
+    return max(1, math.ceil((recent[-1] + window - now).total_seconds()))
+
+
 @login_required
 @require_POST
 def create(request, code):
@@ -82,6 +101,11 @@ def create(request, code):
         return JsonResponse({"error": "Bài nộp trống"}, status=400)
     if len(sql) > settings.MAX_CODE_LENGTH:
         return JsonResponse({"error": "Bài nộp quá dài"}, status=400)
+    wait = _seconds_until_allowed(request.user)
+    if wait:
+        return JsonResponse({"error": f"Bạn gửi bài quá nhanh, hãy thử lại sau {wait} giây",
+                             "retry_after": wait},
+                            status=429, headers={"Retry-After": str(wait)})
 
     sub = Submission.objects.create(user=request.user, problem=problem, code=sql, mode=mode,
                                     **context)
