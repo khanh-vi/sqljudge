@@ -77,7 +77,7 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
       </div>
 
       {/* Classroom Details & Weekly Assignments (Linear Bento Island) */}
-      <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl space-y-3.5">
+      <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.07] bg-white dark:bg-[#121215] p-5 shadow-sm dark:shadow-xl space-y-3.5">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-white/[0.06]">
           <div>
             <h2 className="text-base font-bold text-zinc-100 font-mono">
@@ -105,11 +105,11 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
           <span className="text-[11px] font-mono font-bold text-zinc-400 uppercase tracking-wider block">
             Weekly Practical Assignments
           </span>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {currentClass.assignments.map((a) => (
               <div
                 key={a.id}
-                className="p-3 rounded-md border border-white/[0.06] bg-[#16161a]/60 flex items-center justify-between gap-2"
+                className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50 dark:bg-[#16161a]/60 flex items-center justify-between gap-2"
               >
                 <div className="space-y-0.5">
                   <h3 className="text-xs font-semibold text-zinc-200 font-mono">
@@ -139,7 +139,7 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
               placeholder="Search by student ID (MSSV) or name..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-md border border-white/[0.08] bg-[#121215] pl-9 pr-3 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-amber-500/50 font-mono transition-colors"
+              className="w-full rounded-md border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#121215] pl-9 pr-3 py-1 text-xs text-slate-900 dark:text-zinc-200 placeholder-slate-400 dark:placeholder-zinc-500 focus:outline-none focus:border-[#005baa] dark:focus:border-amber-500/50 font-mono transition-colors"
             />
           </div>
 
@@ -155,11 +155,11 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
         </div>
 
         {/* Gradebook Table */}
-        <div className="rounded-lg border border-white/[0.07] bg-[#121215] overflow-hidden shadow-2xl">
+        <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.07] bg-white dark:bg-[#121215] overflow-hidden shadow-sm dark:shadow-2xl">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse font-mono text-xs">
               <thead>
-                <tr className="bg-[#16161a] border-b border-white/[0.08] text-zinc-400 uppercase text-[11px]">
+                <tr className="bg-slate-50 dark:bg-[#16161a] border-b border-slate-200 dark:border-white/[0.08] text-slate-500 dark:text-zinc-400 uppercase text-[11px]">
                   <th className="p-2.5 w-10 text-center">#</th>
                   <th className="p-2.5 w-32">MSSV</th>
                   <th className="p-2.5">Full Name</th>
@@ -172,13 +172,13 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
                 {filteredGrades.map((g, idx) => (
                   <tr
                     key={g.student_code}
-                    className="hover:bg-zinc-800/30 transition-colors h-10"
+                    className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/30 transition-colors h-12"
                   >
-                    <td className="p-2.5 text-center text-zinc-600">{idx + 1}</td>
-                    <td className="p-2.5 font-bold text-amber-400">
+                    <td className="p-2.5 text-center text-slate-400 dark:text-zinc-600">{idx + 1}</td>
+                    <td className="p-2.5 font-bold text-[13.5px] text-[#005baa] dark:text-amber-400">
                       {g.student_code}
                     </td>
-                    <td className="p-2.5 font-semibold text-zinc-200">
+                    <td className="p-2.5 font-semibold text-[13.5px] text-slate-900 dark:text-zinc-200">
                       {g.full_name}
                     </td>
                     <td className="p-2.5 text-center text-zinc-300">

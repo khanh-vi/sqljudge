@@ -87,14 +87,14 @@ function parseMarkdownStatement(content: string) {
     } else if (line.startsWith('- ') || line.startsWith('* ')) {
       inList = true;
       listItems.push(
-        <li key={`li-${idx}`} className="leading-relaxed text-zinc-300 text-xs sm:text-sm">
+        <li key={`li-${idx}`} className="leading-relaxed text-zinc-300 text-[13.5px]">
           {parseInline(line.slice(2))}
         </li>
       );
     } else if (/^\d+\.\s/.test(line)) {
       flushList();
       elements.push(
-        <div key={`p-${idx}`} className="flex items-start gap-2 my-1 text-zinc-300 text-xs sm:text-sm leading-relaxed">
+        <div key={`p-${idx}`} className="flex items-start gap-2 my-1 text-zinc-300 text-[13.5px] leading-relaxed">
           <span className="font-mono text-xs text-amber-400 font-bold shrink-0">{line.match(/^\d+\./)?.[0]}</span>
           <div>{parseInline(line.replace(/^\d+\.\s*/, ''))}</div>
         </div>
@@ -102,7 +102,7 @@ function parseMarkdownStatement(content: string) {
     } else if (line.length > 0) {
       flushList();
       elements.push(
-        <p key={`p-${idx}`} className="leading-relaxed text-zinc-300 text-xs sm:text-sm my-1.5">
+        <p key={`p-${idx}`} className="leading-relaxed text-zinc-300 text-[13.5px] my-1.5">
           {parseInline(line)}
         </p>
       );
@@ -127,7 +127,7 @@ export function ProblemStatementTab({ problem, dialect }: ProblemStatementTabPro
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 space-y-4 text-zinc-300 text-sm font-sans">
+    <div className="h-full overflow-y-auto p-4 space-y-4 text-zinc-300 text-[13.5px] font-sans">
       {/* Title & Metadata Header */}
       <div className="space-y-2.5 pb-3 border-b border-white/[0.07]">
         <div className="flex items-start justify-between gap-2">

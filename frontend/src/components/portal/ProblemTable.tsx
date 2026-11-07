@@ -148,7 +148,7 @@ export function ProblemTable({ initialProblems, tags }: ProblemTableProps) {
                   <tr
                     key={p.id}
                     onClick={() => router.push(`/workspace/${p.slug}`)}
-                    className="h-11 hover:bg-blue-50/40 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer group"
+                    className="h-12 hover:bg-blue-50/40 dark:hover:bg-zinc-800/40 transition-colors cursor-pointer group"
                     title={`Click to solve ${p.title}`}
                   >
                     {/* Status Column */}
@@ -171,7 +171,7 @@ export function ProblemTable({ initialProblems, tags }: ProblemTableProps) {
                         <Link
                           href={`/workspace/${p.slug}`}
                           onClick={(e) => e.stopPropagation()}
-                          className="font-medium text-slate-800 dark:text-zinc-200 group-hover:text-[#005baa] dark:group-hover:text-amber-400 group-hover:underline transition-colors truncate max-w-sm"
+                          className="font-medium text-[13.5px] text-slate-800 dark:text-zinc-200 group-hover:text-[#005baa] dark:group-hover:text-amber-400 group-hover:underline transition-colors truncate max-w-sm"
                         >
                           {p.title}
                         </Link>

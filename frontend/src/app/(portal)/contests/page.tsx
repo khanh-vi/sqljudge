@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Contest } from '@/types/fulgor';
 import { mockContests } from '@/fixtures/contests.fixture';
 import { Button } from '@/components/ui/button';
-import { Trophy, Clock, ArrowRight, Calendar, History } from 'lucide-react';
+import { Trophy, Clock, ArrowRight, Calendar, History, PlusCircle } from 'lucide-react';
 
 function getContestStatus(contest: Contest): 'live' | 'upcoming' | 'ended' {
   if (contest.id === 101) return 'live';
@@ -147,28 +147,37 @@ export default function ContestsPage() {
           </p>
         </div>
 
-        {/* Section Tabs */}
-        <div className="flex items-center bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-white/10 p-0.5 rounded-lg text-xs font-mono">
-          <button
-            onClick={() => setActiveTab('active')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
-              activeTab === 'active'
-                ? 'bg-white dark:bg-zinc-800 text-[#005baa] dark:text-zinc-100 shadow-xs border border-slate-200/80 dark:border-white/5 font-bold'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            Active & Upcoming ({activeContests.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('archive')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
-              activeTab === 'archive'
-                ? 'bg-white dark:bg-zinc-800 text-[#005baa] dark:text-zinc-100 shadow-xs border border-slate-200/80 dark:border-white/5 font-bold'
-                : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-            }`}
-          >
-            Past Archive ({archiveContests.length})
-          </button>
+        {/* Section Tabs & Host Contest Action Button */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center bg-slate-100 dark:bg-zinc-900 border border-slate-200 dark:border-white/10 p-0.5 rounded-lg text-xs font-mono">
+            <button
+              onClick={() => setActiveTab('active')}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
+                activeTab === 'active'
+                  ? 'bg-white dark:bg-zinc-800 text-[#005baa] dark:text-zinc-100 shadow-xs border border-slate-200/80 dark:border-white/5 font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              Active & Upcoming ({activeContests.length})
+            </button>
+            <button
+              onClick={() => setActiveTab('archive')}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
+                activeTab === 'archive'
+                  ? 'bg-white dark:bg-zinc-800 text-[#005baa] dark:text-zinc-100 shadow-xs border border-slate-200/80 dark:border-white/5 font-bold'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+              }`}
+            >
+              Past Archive ({archiveContests.length})
+            </button>
+          </div>
+
+          <Link href="/contests/create">
+            <Button size="sm" className="h-8 gap-1.5 text-xs font-mono bg-[#005baa] hover:bg-[#0047b3] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-black font-bold">
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>Host Contest</span>
+            </Button>
+          </Link>
         </div>
       </div>
 

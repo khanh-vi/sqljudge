@@ -134,7 +134,7 @@ export default function UsersLeaderboardPage() {
                 return (
                   <tr
                     key={u.id}
-                    className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/40 transition-colors h-11"
+                    className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/40 transition-colors h-12"
                   >
                     {/* Rank */}
                     <td className="px-3 py-1 text-center font-bold font-mono">
@@ -164,7 +164,7 @@ export default function UsersLeaderboardPage() {
                         <div className="flex flex-col truncate">
                           <Link
                             href={`/users/${u.username}`}
-                            className={`font-mono font-bold hover:underline flex items-center gap-1 truncate ${colors.text}`}
+                            className={`font-mono font-bold text-[13.5px] hover:underline flex items-center gap-1 truncate ${colors.text}`}
                           >
                             <span>{u.username}</span>
                             {rank === 1 && <Flame className="h-3 w-3 fill-amber-500 text-amber-500" />}
@@ -177,7 +177,7 @@ export default function UsersLeaderboardPage() {
                     </td>
 
                     {/* Affiliation / School */}
-                    <td className="px-3 py-1 text-zinc-600 dark:text-zinc-400 text-xs truncate max-w-[220px]">
+                    <td className="px-3 py-1 text-slate-700 dark:text-zinc-300 text-[13.5px] font-medium truncate max-w-[260px]">
                       <span className="inline-flex items-center gap-1">
                         <School className="h-3 w-3 text-zinc-400 shrink-0" />
                         <span className="truncate">{u.organization}</span>

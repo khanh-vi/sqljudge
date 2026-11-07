@@ -144,7 +144,7 @@ export default function SubmissionsPage() {
       </div>
 
       {/* Submissions Feed Table */}
-      <div className="rounded-xl border border-white/[0.08] bg-zinc-900/40 backdrop-blur-sm overflow-hidden shadow-2xl">
+      <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm overflow-hidden shadow-sm dark:shadow-2xl">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse font-mono text-xs">
             <thead>
@@ -163,7 +163,7 @@ export default function SubmissionsPage() {
               {filteredSubmissions.map((s) => (
                 <tr
                   key={s.id}
-                  className="hover:bg-zinc-800/30 transition-colors h-10"
+                  className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/30 transition-colors h-12"
                 >
                   {/* ID */}
                   <td className="px-3 py-1 text-center text-zinc-500 font-bold">
@@ -171,7 +171,7 @@ export default function SubmissionsPage() {
                   </td>
 
                   {/* User */}
-                  <td className="px-3 py-1 font-semibold text-zinc-200">
+                  <td className="px-3 py-1 font-semibold text-[13.5px] text-slate-900 dark:text-zinc-200">
                     <span className={s.username === 'sql_ninja' ? 'text-amber-400 font-bold' : ''}>
                       {s.username}
                     </span>
@@ -186,7 +186,7 @@ export default function SubmissionsPage() {
                       <span className="font-bold text-amber-400/90 group-hover:text-amber-400">
                         {s.problem_code}
                       </span>
-                      <span className="text-zinc-300 group-hover:text-white truncate">
+                      <span className="text-slate-800 dark:text-zinc-300 group-hover:text-white truncate text-[13.5px] font-medium">
                         {s.problem_title}
                       </span>
                     </Link>

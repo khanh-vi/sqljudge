@@ -167,17 +167,17 @@ export function SqlMonacoEditor({
           onChange={(val) => onChange(val || '')}
           onMount={handleEditorDidMount}
           options={{
-            fontSize: 13,
+            fontSize: 14,
             fontFamily: "'JetBrains Mono', Consolas, 'Fira Code', monospace",
             minimap: { enabled: false },
             lineNumbers: 'on',
             scrollBeyondLastLine: false,
             automaticLayout: true,
             tabSize: 2,
-            lineHeight: 20,
+            lineHeight: 22,
             cursorBlinking: 'smooth',
             wordWrap: 'on',
-            padding: { top: 8, bottom: 8 },
+            padding: { top: 14, bottom: 14 },
             renderLineHighlight: 'all',
           }}
         />

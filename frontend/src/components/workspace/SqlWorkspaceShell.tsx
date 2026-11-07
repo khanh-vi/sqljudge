@@ -370,7 +370,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
         <PanelGroup direction="horizontal">
           {/* Left Bento Island: Problem Description & Schema Explorer */}
           <Panel
-            defaultSize={38}
+            defaultSize={34}
             minSize={25}
             className="rounded-lg bg-[#121215] border border-white/[0.07] flex flex-col overflow-hidden shadow-xl"
           >
@@ -426,7 +426,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
           <PanelResizeHandle className="resizable-handle-horizontal" />
 
           {/* Right Bento Column */}
-          <Panel defaultSize={62} minSize={35} className="flex flex-col">
+          <Panel defaultSize={66} minSize={35} className="flex flex-col">
             <PanelGroup direction="vertical">
               {/* Top-Right Bento Island: Monaco Editor */}
               <Panel

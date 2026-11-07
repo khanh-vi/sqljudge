@@ -26,7 +26,7 @@ interface ErdDiagramModalProps {
   schema: SchemaMetadata;
 }
 
-// Custom Supabase Studio-Style Database Table Node
+// Custom Supabase Studio-Style Database Table Node with Left-Right Handles
 function DatabaseTableNode({ data, selected }: { data: { table: TableMetadata }; selected?: boolean }) {
   const { table } = data;
   return (
@@ -37,12 +37,12 @@ function DatabaseTableNode({ data, selected }: { data: { table: TableMetadata };
     >
       <Handle
         type="target"
-        position={Position.Top}
+        position={Position.Left}
         className="!bg-sky-400 !border-2 !border-[#16161a] !w-2.5 !h-2.5"
       />
       <Handle
         type="source"
-        position={Position.Bottom}
+        position={Position.Right}
         className="!bg-amber-400 !border-2 !border-[#16161a] !w-2.5 !h-2.5"
       />
 
@@ -91,18 +91,19 @@ const nodeTypes = {
   tableNode: DatabaseTableNode,
 };
 
-// Compute Dagre automated graph layout
+// Compute Dagre automated graph layout in Widescreen Horizontal direction (LR)
 function getLayoutedElements(
   tables: TableMetadata[],
-  direction = 'TB'
+  direction = 'LR'
 ): { nodes: Node[]; edges: Edge[] } {
   const dagreGraph = new dagre.graphlib.Graph();
   dagreGraph.setDefaultEdgeLabel(() => ({}));
 
-  const nodeWidth = 280;
-  const nodeHeight = 220;
+  const nodeWidth = 260;
+  const nodeHeight = 200;
 
-  dagreGraph.setGraph({ rankdir: direction, nodesep: 50, ranksep: 75 });
+  // Horizontal widescreen layout: rankdir LR, ranksep 90, nodesep 40
+  dagreGraph.setGraph({ rankdir: direction, nodesep: 40, ranksep: 90 });
 
   const nodes: Node[] = [];
   const edges: Edge[] = [];
@@ -160,25 +161,25 @@ export function ErdDiagramModal({ open, onOpenChange, schema }: ErdDiagramModalP
 
   React.useEffect(() => {
     if (open && schema.tables.length > 0) {
-      const { nodes: lNodes, edges: lEdges } = getLayoutedElements(schema.tables);
+      const { nodes: lNodes, edges: lEdges } = getLayoutedElements(schema.tables, 'LR');
       setNodes(lNodes);
       setEdges(lEdges);
     }
   }, [open, schema.tables, setNodes, setEdges]);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} className="w-[95vw] max-w-[1680px] h-[88vh] flex flex-col p-4 sm:p-5">
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2 font-mono text-zinc-100">
           <Network className="h-5 w-5 text-amber-400" />
           <span>Interactive Entity-Relationship Diagram (ERD)</span>
         </DialogTitle>
         <DialogDescription className="font-mono text-xs text-zinc-400">
-          {schema.environment_name} • Automated PK → FK relational topology powered by Dagre.
+          {schema.environment_name} • Widescreen PK → FK relational topology (LR) powered by Dagre.
         </DialogDescription>
       </DialogHeader>
 
-      <div className="w-full h-[72vh] rounded-xl border border-white/10 bg-[#09090b] overflow-hidden relative shadow-2xl">
+      <div className="w-full flex-1 rounded-xl border border-white/10 bg-[#09090b] overflow-hidden relative shadow-2xl mt-2">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -186,7 +187,8 @@ export function ErdDiagramModal({ open, onOpenChange, schema }: ErdDiagramModalP
           onEdgesChange={onEdgesChange}
           nodeTypes={nodeTypes}
           fitView
-          minZoom={0.2}
+          fitViewOptions={{ padding: 0.12, minZoom: 0.55, maxZoom: 1.5 }}
+          minZoom={0.3}
           maxZoom={2}
           className="dark"
         >

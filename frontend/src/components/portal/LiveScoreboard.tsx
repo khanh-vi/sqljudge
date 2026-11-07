@@ -179,10 +179,10 @@ export function LiveScoreboard({
                   Penalty
                 </th>
                 {contest.problems.map((p) => (
-                  <th key={p.problem_id} className="p-2 text-center w-16 border-r border-slate-200 dark:border-white/[0.05] last:border-0">
+                  <th key={p.problem_id} className="p-2.5 text-center min-w-[92px] w-24 border-r border-slate-200 dark:border-white/[0.05] last:border-0">
                     <Link
                       href={`/workspace/${p.slug}`}
-                      className="hover:underline font-bold text-slate-800 dark:text-zinc-200 block"
+                      className="hover:underline font-bold text-slate-800 dark:text-zinc-200 block text-xs"
                       title={p.title}
                     >
                       {p.display_label}
@@ -200,7 +200,7 @@ export function LiveScoreboard({
                 return (
                   <tr
                     key={standing.user_id}
-                    className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/30 transition-colors"
+                    className="hover:bg-blue-50/40 dark:hover:bg-zinc-800/30 transition-colors h-12"
                   >
                     {/* Sticky Rank Column */}
                     <td className="sticky left-0 z-10 bg-white dark:bg-[#121215] p-2.5 text-center font-bold text-slate-700 dark:text-zinc-300 border-r border-slate-200 dark:border-white/[0.06]">
@@ -228,7 +228,7 @@ export function LiveScoreboard({
                           {standing.username.slice(0, 2).toUpperCase()}
                         </div>
                         <div className="flex flex-col truncate">
-                          <span className="font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1 truncate">
+                          <span className="font-bold text-[13.5px] text-slate-900 dark:text-zinc-100 flex items-center gap-1 truncate">
                             {standing.username}
                             {isRank1 && <Flame className="h-3 w-3 text-amber-500 fill-amber-500" />}
                           </span>
@@ -255,7 +255,7 @@ export function LiveScoreboard({
 
                       if (!cell || cell.status === 'unattempted') {
                         return (
-                          <td key={prob.problem_id} className="p-1 text-center w-16 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
+                          <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
                             <span className="text-slate-300 dark:text-zinc-700">-</span>
                           </td>
                         );
@@ -264,9 +264,9 @@ export function LiveScoreboard({
                       if (cell.status === 'accepted') {
                         const solvedMins = cell.solved_time_sec ? Math.floor(cell.solved_time_sec / 60) : 0;
                         return (
-                          <td key={prob.problem_id} className="p-1 text-center w-16 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
+                          <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
                             <div
-                              className={`w-full h-full rounded flex flex-col items-center justify-center transition-all ${
+                              className={`w-full h-10 rounded flex flex-col items-center justify-center transition-all ${
                                 cell.is_first_to_solve
                                   ? 'bg-emerald-600 text-white font-bold shadow-xs'
                                   : 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-400 dark:border-emerald-500/30 font-semibold'
@@ -285,9 +285,9 @@ export function LiveScoreboard({
 
                       if (cell.status === 'frozen') {
                         return (
-                          <td key={prob.problem_id} className="p-1 text-center w-16 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
+                          <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
                             <div
-                              className="w-full h-full rounded bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-400 flex flex-col items-center justify-center font-bold"
+                              className="w-full h-10 rounded bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/15 dark:border-blue-500/30 dark:text-blue-400 flex flex-col items-center justify-center font-bold"
                               title={`${cell.attempts} attempts pending review under freeze`}
                             >
                               <span className="flex items-center gap-0.5 text-xs">
@@ -301,9 +301,9 @@ export function LiveScoreboard({
 
                       // Rejected
                       return (
-                        <td key={prob.problem_id} className="p-1 text-center w-16 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
+                        <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
                           <div
-                            className="w-full h-full rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/20 flex flex-col items-center justify-center font-semibold"
+                            className="w-full h-10 rounded bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/20 flex flex-col items-center justify-center font-semibold"
                             title={`${cell.attempts} rejected attempts`}
                           >
                             <span className="text-xs">−{cell.attempts}</span>
