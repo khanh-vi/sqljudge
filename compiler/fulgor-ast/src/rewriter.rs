@@ -126,11 +126,14 @@ fn rewrite_object_name(
     if let Some(table_ident) = name.0.pop() {
         let table_str = table_ident.value.clone();
         match mode {
-            ProblemMode::QueryOnly => {
-                // In query_only mode: prefix with schema namespace
-                // e.g. [ds_namespace].[Table] or ds_namespace.Table
-                name.0 = vec![Ident::new(schema_namespace), Ident::new(table_str)];
-            }
+            ProblemMode::QueryOnly => match dialect {
+                Dialect::Sqlite => {
+                    name.0 = vec![Ident::new(table_str)];
+                }
+                Dialect::Mssql | Dialect::Postgres | Dialect::Mysql => {
+                    name.0 = vec![Ident::new(schema_namespace), Ident::new(table_str)];
+                }
+            },
             ProblemMode::DmlMutation => {
                 match dialect {
                     Dialect::Mssql => {

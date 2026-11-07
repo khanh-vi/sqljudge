@@ -1,5 +1,6 @@
 //! Sandbox execution dispatch and dialect runners.
 
+pub mod network;
 pub mod sqlite;
 
 use fulgor_ast::VerifiedSql;

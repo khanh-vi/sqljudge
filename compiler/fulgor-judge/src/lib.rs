@@ -8,3 +8,4 @@ pub mod sandbox;
 
 pub use diff::{verify_hashes, RowHasher};
 pub use sandbox::execute_sandbox;
+pub use sandbox::network::WireCancellationHandler;
