@@ -26,6 +26,87 @@ pub enum ScoringRule {
     Ioi,
 }
 
+/// 3-Tier Role-Based Access Control hierarchy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    Member,
+    Subadmin,
+    Admin,
+}
+
+impl UserRole {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Subadmin => "subadmin",
+            Self::Admin => "admin",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_admin(self) -> bool {
+        matches!(self, Self::Admin)
+    }
+
+    #[must_use]
+    pub const fn is_subadmin_or_higher(self) -> bool {
+        matches!(self, Self::Subadmin | Self::Admin)
+    }
+}
+
+/// Diff status indicating the exact discrepancy between actual and expected results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[allow(non_camel_case_types)]
+pub enum DiffStatus {
+    AC,
+    WA_ROW_COUNT_MISMATCH,
+    WA_COLUMN_MISMATCH,
+    WA_ORDER_MISMATCH,
+    WA_VALUE_MISMATCH,
+}
+
+/// Exact coordinate and rationale for a cell mismatch in public diffs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CellMismatch {
+    pub row_index: usize,
+    pub col_index: usize,
+    pub reason: String,
+    pub actual_value: Option<String>,
+    pub expected_value: Option<String>,
+}
+
+/// Table preview data for diff visualization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffTableData {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub total_rows: usize,
+}
+
+/// Summary breakdown of differences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffSummary {
+    pub status: DiffStatus,
+    pub mismatched_row_indices: Vec<usize>,
+    pub mismatched_cells: Vec<CellMismatch>,
+    pub missing_row_count: usize,
+    pub extra_row_count: usize,
+    pub hint_message: Option<String>,
+}
+
+/// Full result set diff structure matching frontend contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResultSetDiff {
+    pub dataset_name: String,
+    pub is_public: bool,
+    pub strict_order: bool,
+    pub actual: DiffTableData,
+    pub expected: DiffTableData,
+    pub diff_summary: DiffSummary,
+}
+
 /// Problem evaluation specification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProblemSpec {

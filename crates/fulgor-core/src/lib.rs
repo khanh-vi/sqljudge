@@ -10,7 +10,10 @@ pub mod models;
 pub mod verdict;
 
 pub use canonical::{canonicalize_f64, canonicalize_i128, canonicalize_str, normalize_iso_date};
-pub use dialect::Dialect;
+pub use dialect::{Dialect, Dialect as SqlDialect};
 pub use error::FulgorError;
-pub use models::{DatasetSpec, ProblemMode, ProblemSpec, ScoringRule, VerificationOutput};
-pub use verdict::Verdict;
+pub use models::{
+    CellMismatch, DatasetSpec, DiffStatus, DiffSummary, DiffTableData, ProblemMode, ProblemSpec,
+    ResultSetDiff, ScoringRule, UserRole, VerificationOutput,
+};
+pub use verdict::{Verdict, Verdict as SubmissionVerdict};

@@ -1,189 +1,61 @@
-//! # Fulgor Server
-//!
-//! Production Axum Web API layer, in-memory MPMC job queue, and
-//! real-time Server-Sent Events (SSE) broadcaster.
+//! # SQL Judge Server Binary
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use axum::{
-    extract::{Path, State},
-    response::sse::{Event, KeepAlive, Sse},
-    response::Json,
-    routing::{get, post},
-    Router,
-};
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemSpec, Verdict, VerificationOutput};
+use fulgor_core::Verdict;
 use fulgor_judge::execute_sandbox;
-use futures_util::stream::Stream;
-use serde::{Deserialize, Serialize};
-
-use std::convert::Infallible;
+use sqljudge_server::create_app;
+use sqljudge_server::security::RateLimiter;
+use sqljudge_server::state::{AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
-
-use std::time::Duration;
 use tokio::sync::broadcast;
-use tower_http::cors::CorsLayer;
-use tower_http::trace::TraceLayer;
 use tracing::info;
-
-/// Submission request payload.
-#[derive(Debug, Deserialize)]
-pub struct SubmitRequest {
-    pub problem_id: i64,
-    pub dialect: String,
-    pub source_code: String,
-}
-
-/// Submission response payload.
-#[derive(Debug, Serialize)]
-pub struct SubmitResponse {
-    pub submission_id: i64,
-    pub verdict: Verdict,
-    pub message: Option<String>,
-}
-
-/// Real-time submission event broadcast to clients via SSE.
-#[derive(Debug, Clone, Serialize)]
-pub struct SubmissionEvent {
-    pub submission_id: i64,
-    pub verdict: Verdict,
-    pub current_dataset: usize,
-    pub total_datasets: usize,
-    pub output: Option<VerificationOutput>,
-}
-
-/// Job descriptor queued to judge workers.
-#[derive(Debug)]
-pub struct SubmissionJob {
-    pub id: i64,
-    pub problem: ProblemSpec,
-    pub dialect: Dialect,
-    pub source_code: String,
-}
-
-/// Shared application state.
-#[derive(Clone, Debug)]
-pub struct AppState {
-    pub job_sender: flume::Sender<SubmissionJob>,
-    pub event_broadcaster: broadcast::Sender<SubmissionEvent>,
-}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
-    info!("Initializing Fulgor Server...");
+    info!("Initializing SQL Judge Server (Powered by Fulgor Engine v1.0)...");
 
     let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(10_000);
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(10_000);
 
-    let state = AppState {
-        job_sender: job_tx,
-        event_broadcaster: event_tx.clone(),
-    };
+    let state = AppState::new(job_tx, event_tx.clone());
 
     // Spawn 4 in-process judge workers
     for worker_id in 0..4 {
         let rx = job_rx.clone();
         let events = event_tx.clone();
+        let limiter = state.rate_limiter.clone();
         tokio::spawn(async move {
-            run_worker_loop(worker_id, rx, events).await;
+            run_worker_loop(worker_id, rx, events, limiter).await;
         });
     }
 
-    let app = Router::new()
-        .route("/health", get(health_check))
-        .route("/api/v1/submissions", post(submit_solution))
-        .route("/api/v1/submissions/:id/stream", get(stream_verdicts))
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
-        .with_state(state);
+    let app = create_app(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
-    info!("Fulgor listening on {}", addr);
+    info!("SQL Judge API listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
-}
-
-async fn health_check() -> &'static str {
-    "OK"
-}
-
-async fn submit_solution(
-    State(state): State<AppState>,
-    Json(payload): Json<SubmitRequest>,
-) -> Result<Json<SubmitResponse>, (axum::http::StatusCode, String)> {
-    let dialect = payload
-        .dialect
-        .parse::<Dialect>()
-        .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e.to_string()))?;
-
-    // Create problem spec (in production, loaded from database)
-    let problem = ProblemSpec {
-        id: payload.problem_id,
-        allowed_tables: vec!["Employees".to_string(), "Departments".to_string()],
-        ..Default::default()
-    };
-
-    // Pre-flight validation on HTTP thread (< 25 microseconds)
-    let (_, _) = verify_and_rewrite(&payload.source_code, &problem, dialect, "preview")
-        .map_err(|e| (axum::http::StatusCode::BAD_REQUEST, e.to_string()))?;
-
-    let submission_id = chrono::Utc::now().timestamp_millis();
-
-    let job = SubmissionJob {
-        id: submission_id,
-        problem,
-        dialect,
-        source_code: payload.source_code,
-    };
-
-    state
-        .job_sender
-        .send_async(job)
-        .await
-        .map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    Ok(Json(SubmitResponse {
-        submission_id,
-        verdict: Verdict::Pending,
-        message: None,
-    }))
-}
-
-async fn stream_verdicts(
-    Path(id): Path<i64>,
-    State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let mut rx = state.event_broadcaster.subscribe();
-
-    let stream = async_stream::stream! {
-        while let Ok(event) = rx.recv().await {
-            if event.submission_id == id {
-                let json = serde_json::to_string(&event).unwrap_or_default();
-                yield Ok(Event::default().data(json));
-
-                if event.verdict.is_final() {
-                    break;
-                }
-            }
-        }
-    };
-
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 async fn run_worker_loop(
     worker_id: usize,
     job_rx: flume::Receiver<SubmissionJob>,
     event_tx: broadcast::Sender<SubmissionEvent>,
+    rate_limiter: RateLimiter,
 ) {
-    info!("Worker #{} started", worker_id);
+    info!("Fulgor Judge Worker #{} started", worker_id);
 
     while let Ok(job) = job_rx.recv_async().await {
         let _ = event_tx.send(SubmissionEvent {
@@ -194,7 +66,7 @@ async fn run_worker_loop(
             output: None,
         });
 
-        // Execute against mock dataset
+        // Test dataset
         let dataset = fulgor_core::DatasetSpec {
             id: 1,
             problem_id: job.problem.id,
@@ -202,12 +74,24 @@ async fn run_worker_loop(
             schema_namespace: "sample".to_string(),
             is_public: true,
             weight_score: 100,
-            ddl_script: "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT);".to_string(),
-            seed_script: "INSERT INTO Employees VALUES (1, 'Alice');".to_string(),
-            expected_columns: vec!["id".to_string(), "name".to_string()],
+            ddl_script:
+                "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT, Department TEXT);"
+                    .to_string(),
+            seed_script:
+                "INSERT INTO Employees VALUES (1, 'Alice', 'Engineering'), (2, 'Bob', 'HR');"
+                    .to_string(),
+            expected_columns: vec![
+                "id".to_string(),
+                "name".to_string(),
+                "Department".to_string(),
+            ],
             expected_row_count: 1,
             expected_hashes: vec![],
-            expected_preview: None,
+            expected_preview: Some(vec![vec![
+                "1".to_string(),
+                "Alice".to_string(),
+                "Engineering".to_string(),
+            ]]),
         };
 
         match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, "sample") {
@@ -243,5 +127,8 @@ async fn run_worker_loop(
                 });
             }
         }
+
+        // Release in-flight judging semaphore for user
+        rate_limiter.release_judging(job.user_id);
     }
 }

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "compiler/fulgor-core",
-    "compiler/fulgor-ast",
-    "compiler/fulgor-judge",
+    "crates/fulgor-core",
+    "crates/fulgor-ast",
+    "crates/fulgor-judge",
     "compiler/fulgor-wasm",
-    "backend/fulgor-server",
+    "backend/sqljudge-server",
 ]
 
 [workspace.package]
@@ -17,9 +17,9 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Internal workspace crates
-fulgor-core = { path = "compiler/fulgor-core" }
-fulgor-ast = { path = "compiler/fulgor-ast" }
-fulgor-judge = { path = "compiler/fulgor-judge" }
+fulgor-core = { path = "crates/fulgor-core" }
+fulgor-ast = { path = "crates/fulgor-ast" }
+fulgor-judge = { path = "crates/fulgor-judge" }
 
 # Serialization & Error handling
 serde = { version = "1.0", features = ["derive"] }

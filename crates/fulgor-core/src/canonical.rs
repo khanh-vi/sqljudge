@@ -14,6 +14,11 @@ pub const fn canonicalize_i128(val: i128) -> [u8; 16] {
 #[inline(always)]
 #[must_use]
 pub fn canonicalize_f64(val: f64, epsilon: f64) -> [u8; 16] {
+    let val = if val == 0.0 || val.abs() <= epsilon {
+        0.0
+    } else {
+        val
+    };
     let rounded = val.round();
     if (val - rounded).abs() <= epsilon
         && rounded >= (i128::MIN as f64)
