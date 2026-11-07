@@ -9,3 +9,5 @@ staticfiles/
 PLAN.md
 SPEC.md
 NOTE.md
+target/
+node_modules/
