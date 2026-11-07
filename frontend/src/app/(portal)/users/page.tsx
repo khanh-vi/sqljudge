@@ -6,7 +6,7 @@ import { UserProfile } from '@/types/fulgor';
 import { mockUsers } from '@/fixtures/users.fixture';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Search, Trophy, Flame, Sparkles, User, School, ArrowRight } from 'lucide-react';
+import { Search, Trophy, Flame, Sparkles, User, School, ArrowRight, ShieldAlert } from 'lucide-react';
 
 function getRankColor(rating: number): { text: string; bg: string; border: string } {
   if (rating >= 2100) return { text: 'text-rose-500 dark:text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/20' };
@@ -58,20 +58,34 @@ export default function UsersLeaderboardPage() {
         </div>
 
         {/* Quick Stats Pill */}
-        <div className="flex items-center gap-3 bg-white dark:bg-zinc-900/60 border border-zinc-200 dark:border-white/[0.08] px-3.5 py-1.5 rounded-lg text-xs font-mono shrink-0 select-none shadow-xs">
-          <div>
-            <span className="text-zinc-500 mr-1.5">Members:</span>
-            <span className="text-zinc-900 dark:text-zinc-100 font-bold">{mockUsers.length}</span>
-          </div>
-          <span className="text-zinc-300 dark:text-zinc-700">•</span>
-          <div>
-            <span className="text-zinc-500 mr-1.5">Top Rating:</span>
-            <span className="text-rose-500 font-bold">2150</span>
-          </div>
-          <span className="text-zinc-300 dark:text-zinc-700">•</span>
-          <div>
-            <span className="text-zinc-500 mr-1.5">Affiliation:</span>
-            <span className="text-[#005baa] dark:text-amber-400 font-bold">UIT</span>
+        <div className="flex items-center gap-3">
+          <Link href="/admin/users">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 font-mono text-xs border-amber-300 dark:border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 shadow-xs cursor-pointer"
+              title="Admin role promotion console"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>Role Console</span>
+            </Button>
+          </Link>
+
+          <div className="flex items-center gap-3 bg-white dark:bg-zinc-900/60 border border-zinc-200 dark:border-white/[0.08] px-3.5 py-1.5 rounded-lg text-xs font-mono shrink-0 select-none shadow-xs">
+            <div>
+              <span className="text-zinc-500 mr-1.5">Members:</span>
+              <span className="text-zinc-900 dark:text-zinc-100 font-bold">{mockUsers.length}</span>
+            </div>
+            <span className="text-zinc-300 dark:text-zinc-700">•</span>
+            <div>
+              <span className="text-zinc-500 mr-1.5">Top Rating:</span>
+              <span className="text-rose-500 font-bold">2150</span>
+            </div>
+            <span className="text-zinc-300 dark:text-zinc-700">•</span>
+            <div>
+              <span className="text-zinc-500 mr-1.5">Affiliation:</span>
+              <span className="text-[#005baa] dark:text-amber-400 font-bold">UIT</span>
+            </div>
           </div>
         </div>
       </div>
