@@ -4,7 +4,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- 0. ENUMERATION TYPES
 -- ----------------------------------------------------------------------------
 CREATE TYPE user_role AS ENUM ('student', 'instructor', 'admin');
-CREATE TYPE sql_dialect AS ENUM ('mssql', 'postgres', 'mysql');
+CREATE TYPE sql_dialect AS ENUM ('mssql', 'postgres', 'mysql', 'sqlite');
 CREATE TYPE problem_difficulty AS ENUM ('easy', 'medium', 'hard');
 CREATE TYPE problem_mode AS ENUM (
     'query_only',     -- Only allows SELECT / CTE queries
@@ -219,7 +219,7 @@ CREATE TABLE contests (
     description_md      TEXT,
     class_id            BIGINT REFERENCES classes(id) ON DELETE SET NULL,
     rule_type           scoring_rule NOT NULL DEFAULT 'icpc',
-    allowed_dialects    sql_dialect[] NOT NULL DEFAULT '{mssql,postgres,mysql}',
+    allowed_dialects    sql_dialect[] NOT NULL DEFAULT '{mssql,postgres,mysql,sqlite}',
     start_time          TIMESTAMPTZ NOT NULL,
     end_time            TIMESTAMPTZ NOT NULL,
     freeze_time         TIMESTAMPTZ,                    -- Scoreboard freeze timestamp
