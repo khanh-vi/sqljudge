@@ -21,6 +21,7 @@ tokio-util = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+rayon = { workspace = true }
 
 [lints]
 workspace = true

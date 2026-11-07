@@ -22,8 +22,11 @@ pub fn canonicalize_f64(val: f64, epsilon: f64) -> [u8; 16] {
         // Integer-equivalent: match canonicalize_i128
         canonicalize_i128(rounded as i128)
     } else {
-        // Quantize based on epsilon resolution to avoid minor rounding drift
-        let scale = (1.0 / epsilon).round();
+        let scale = if (epsilon - 1e-6).abs() < 1e-9 {
+            1_000_000.0
+        } else {
+            (1.0 / epsilon).round()
+        };
         let quantized = (val * scale).round() as i128;
         quantized.to_le_bytes()
     }
