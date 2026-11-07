@@ -164,13 +164,32 @@ fn collect_tables_from_statement(stmt: &Statement, tables: &mut HashSet<String>)
 }
 
 fn collect_tables_from_query(query: &Query, tables: &mut HashSet<String>) {
-    if let sqlparser::ast::SetExpr::Select(select) = &*query.body {
-        for from in &select.from {
-            collect_tables_from_table_factor(&from.relation, tables);
-            for join in &from.joins {
-                collect_tables_from_table_factor(&join.relation, tables);
+    if let Some(With { cte_tables, .. }) = &query.with {
+        for cte in cte_tables {
+            collect_tables_from_query(&cte.query, tables);
+        }
+    }
+    collect_tables_from_set_expr(&query.body, tables);
+}
+
+fn collect_tables_from_set_expr(expr: &sqlparser::ast::SetExpr, tables: &mut HashSet<String>) {
+    match expr {
+        sqlparser::ast::SetExpr::Select(select) => {
+            for from in &select.from {
+                collect_tables_from_table_factor(&from.relation, tables);
+                for join in &from.joins {
+                    collect_tables_from_table_factor(&join.relation, tables);
+                }
             }
         }
+        sqlparser::ast::SetExpr::SetOperation { left, right, .. } => {
+            collect_tables_from_set_expr(left, tables);
+            collect_tables_from_set_expr(right, tables);
+        }
+        sqlparser::ast::SetExpr::Query(sub) => {
+            collect_tables_from_query(sub, tables);
+        }
+        _ => {}
     }
 }
 

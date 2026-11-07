@@ -77,13 +77,37 @@ fn rewrite_query_tables(
     dialect: Dialect,
     schema_namespace: &str,
 ) {
-    if let sqlparser::ast::SetExpr::Select(select) = &mut *query.body {
-        for from in &mut select.from {
-            rewrite_table_factor(&mut from.relation, mode, dialect, schema_namespace);
-            for join in &mut from.joins {
-                rewrite_table_factor(&mut join.relation, mode, dialect, schema_namespace);
+    if let Some(sqlparser::ast::With { cte_tables, .. }) = &mut query.with {
+        for cte in cte_tables {
+            rewrite_query_tables(&mut cte.query, mode, dialect, schema_namespace);
+        }
+    }
+    rewrite_set_expr_tables(&mut query.body, mode, dialect, schema_namespace);
+}
+
+fn rewrite_set_expr_tables(
+    expr: &mut sqlparser::ast::SetExpr,
+    mode: ProblemMode,
+    dialect: Dialect,
+    schema_namespace: &str,
+) {
+    match expr {
+        sqlparser::ast::SetExpr::Select(select) => {
+            for from in &mut select.from {
+                rewrite_table_factor(&mut from.relation, mode, dialect, schema_namespace);
+                for join in &mut from.joins {
+                    rewrite_table_factor(&mut join.relation, mode, dialect, schema_namespace);
+                }
             }
         }
+        sqlparser::ast::SetExpr::SetOperation { left, right, .. } => {
+            rewrite_set_expr_tables(left, mode, dialect, schema_namespace);
+            rewrite_set_expr_tables(right, mode, dialect, schema_namespace);
+        }
+        sqlparser::ast::SetExpr::Query(sub) => {
+            rewrite_query_tables(sub, mode, dialect, schema_namespace);
+        }
+        _ => {}
     }
 }
 
@@ -126,11 +150,14 @@ fn rewrite_object_name(
     if let Some(table_ident) = name.0.pop() {
         let table_str = table_ident.value.clone();
         match mode {
-            ProblemMode::QueryOnly => {
-                // In query_only mode: prefix with schema namespace
-                // e.g. [ds_namespace].[Table] or ds_namespace.Table
-                name.0 = vec![Ident::new(schema_namespace), Ident::new(table_str)];
-            }
+            ProblemMode::QueryOnly => match dialect {
+                Dialect::Sqlite => {
+                    name.0 = vec![Ident::new(table_str)];
+                }
+                Dialect::Mssql | Dialect::Postgres | Dialect::Mysql => {
+                    name.0 = vec![Ident::new(schema_namespace), Ident::new(table_str)];
+                }
+            },
             ProblemMode::DmlMutation => {
                 match dialect {
                     Dialect::Mssql => {

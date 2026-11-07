@@ -177,7 +177,12 @@ pub fn verify_hashes(
         }
     }
 
-    VerificationOutput::accepted(actual_hashes.len(), actual_columns, execution_time_ms)
+    VerificationOutput::accepted(
+        actual_hashes.len(),
+        actual_columns,
+        actual_preview,
+        execution_time_ms,
+    )
 }
 
 #[cfg(test)]
