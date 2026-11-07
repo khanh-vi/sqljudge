@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::diff::{verify_hashes, RowHasher};
+use crate::diff::{verify_hashes, FastRowBuffer};
+use fulgor_core::{canonicalize_f64, canonicalize_str};
 
 /// Executes a verified query inside an isolated in-memory SQLite sandbox.
 ///
@@ -114,47 +115,56 @@ fn execute_sqlite_sync(
             )));
         }
 
-        let mut hasher = RowHasher::new();
-        let mut row_preview = Vec::new();
+        let mut row_buf = FastRowBuffer::new();
+        let col_count = actual_columns.len();
 
-        for i in 0..actual_columns.len() {
+        let need_preview = actual_preview.as_ref().is_some_and(|p| p.len() < 20);
+        let mut row_preview = if need_preview {
+            Vec::with_capacity(col_count)
+        } else {
+            Vec::new()
+        };
+
+        for i in 0..col_count {
             let val = row
                 .get_ref(i)
                 .map_err(|e| FulgorError::RuntimeError(format!("Column retrieval error: {e}")))?;
 
-            if let Some(preview) = &mut actual_preview {
-                if preview.len() < 20 {
-                    let display_val = match val {
-                        ValueRef::Null => "NULL".to_string(),
-                        ValueRef::Integer(v) => v.to_string(),
-                        ValueRef::Real(v) => format!("{:.4}", v),
-                        ValueRef::Text(v) => String::from_utf8_lossy(v).to_string(),
-                        ValueRef::Blob(b) => hex::encode(b),
-                    };
-                    row_preview.push(display_val);
-                }
+            if need_preview {
+                let display_val = match val {
+                    ValueRef::Null => "NULL".to_string(),
+                    ValueRef::Integer(v) => v.to_string(),
+                    ValueRef::Real(v) => format!("{:.4}", v),
+                    ValueRef::Text(v) => String::from_utf8_lossy(v).to_string(),
+                    ValueRef::Blob(b) => hex::encode(b),
+                };
+                row_preview.push(display_val);
             }
 
             match val {
-                ValueRef::Null => hasher.feed_null(),
-                ValueRef::Integer(v) => hasher.feed_integer(v as i128),
-                ValueRef::Real(v) => hasher.feed_float(v, problem.float_epsilon),
+                ValueRef::Null => {
+                    row_buf.push_bytes(&[0xFF, 0x00, 0xFF, 0x00, 0xAA, 0x55, 0xAA, 0x55]);
+                }
+                ValueRef::Integer(v) => row_buf.push_i128(v as i128),
+                ValueRef::Real(v) => {
+                    row_buf.push_bytes(&canonicalize_f64(v, problem.float_epsilon));
+                }
                 ValueRef::Text(v) => {
                     let s = std::str::from_utf8(v).unwrap_or("");
-                    hasher.feed_str(s, problem.trim_trailing_space);
+                    row_buf.push_bytes(canonicalize_str(s, problem.trim_trailing_space));
                 }
                 ValueRef::Blob(b) => {
-                    hasher.feed_str(&hex::encode(b), false);
+                    row_buf.push_bytes(hex::encode(b).as_bytes());
                 }
             }
         }
 
-        if let Some(preview) = &mut actual_preview {
-            if preview.len() < 20 {
+        if need_preview {
+            if let Some(preview) = &mut actual_preview {
                 preview.push(row_preview);
             }
         }
-        actual_hashes.push(hasher.finish());
+        actual_hashes.push(row_buf.finish());
     }
 
     let elapsed = start_time.elapsed().as_millis() as u64;
