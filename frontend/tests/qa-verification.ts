@@ -1,0 +1,159 @@
+/**
+ * Fulgor & SQL Judge Automated QA/QC Verification Suite
+ * Exercises all data providers, fixtures, A/B testing logic, and AST validation rules
+ */
+
+import { getDataProvider, MockDataProvider } from '../src/services/data-provider';
+import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture';
+import { mockProblems } from '../src/fixtures/problems.fixture';
+import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture';
+import { mockClassrooms, mockStudentGrades } from '../src/fixtures/classes.fixture';
+import { REGISTERED_EXPERIMENTS, getExperimentVariant } from '../src/services/ab-testing';
+
+function assert(condition: boolean, message: string) {
+  if (!condition) {
+    console.error(`❌ QA FAILED: ${message}`);
+    process.exit(1);
+  }
+  console.log(`✅ QA PASSED: ${message}`);
+}
+
+async function runQaSuite() {
+  console.log('\n======================================================');
+  console.log('🧪 RUNNING SQL JUDGE FRONTEND QA/QC VERIFICATION SUITE');
+  console.log('======================================================\n');
+
+  const provider = new MockDataProvider();
+
+  // Test 1: Problem Bank Fixtures & Filtering
+  console.log('--- Test Suite 1: Problem Bank & Filtering ---');
+  const allProblems = await provider.getProblems();
+  assert(allProblems.length >= 6, `Loaded ${allProblems.length} problems (expected >= 6)`);
+
+  const easyProblems = await provider.getProblems({ difficulty: 'easy' });
+  assert(easyProblems.every((p) => p.difficulty === 'easy'), 'Filter by difficulty=easy returns only easy problems');
+
+  const windowProblems = await provider.getProblems({ tag: 'window-fn' });
+  assert(windowProblems.length > 0, 'Filter by tag=window-fn returns matching problems');
+
+  const problemBySlug = await provider.getProblemBySlug('student-highest-gpa-by-class');
+  assert(problemBySlug !== null && problemBySlug.code === 'QLGV01', 'getProblemBySlug retrieves correct problem QLGV01');
+
+  // Test 2: Database Schema Metadata & ERD Integrity
+  console.log('\n--- Test Suite 2: Schema Metadata & ERD Integrity ---');
+  assert(quanLyGiaoVuSchema.tables.length === 8, 'QuanLyGiaoVu contains exactly 8 tables');
+  assert(northwindSchema.tables.length === 8, 'Northwind contains exactly 8 tables');
+
+  const hocVienTable = quanLyGiaoVuSchema.tables.find((t) => t.name === 'HOCVIEN');
+  assert(hocVienTable !== undefined, 'HOCVIEN table exists');
+  assert(Boolean(hocVienTable?.columns.some((c) => c.name === 'MAHV' && c.is_pk)), 'HOCVIEN.MAHV is marked as PK');
+  assert(Boolean(hocVienTable?.columns.some((c) => c.name === 'MALOP' && c.is_fk)), 'HOCVIEN.MALOP is marked as FK');
+  assert(
+    hocVienTable?.sample_rows !== undefined && hocVienTable.sample_rows.length >= 3,
+    'HOCVIEN contains sample rows for instant preview'
+  );
+
+  // Test 3: Query Dry-Run & Cell-Level ResultSet Diff
+  console.log('\n--- Test Suite 3: Query Dry-Run & ResultSet Diff ---');
+  const acDiff = await provider.runQuery('student-highest-gpa-by-class', 'mssql', 'SELECT * FROM HOCVIEN ORDER BY MALOP');
+  assert(acDiff.diff_summary.status === 'AC', 'Valid query returns status AC');
+  assert(acDiff.actual.total_rows === 4, 'Actual rows match 4');
+
+  const colDiff = await provider.runQuery('student-highest-gpa-by-class', 'mssql', 'SELECT MAHV, DIEM FROM HOCVIEN');
+  assert(colDiff.diff_summary.status === 'WA_COLUMN_MISMATCH', 'Column projection mismatch triggers WA_COLUMN_MISMATCH');
+
+  const valDiff = await provider.runQuery('student-highest-gpa-by-class', 'mssql', 'SELECT WRONG_VAL FROM HOCVIEN');
+  assert(valDiff.diff_summary.status === 'WA_VALUE_MISMATCH', 'Value mismatch triggers WA_VALUE_MISMATCH');
+  assert(valDiff.diff_summary.mismatched_cells.length > 0, 'WA_VALUE_MISMATCH includes exact cell coordinates');
+
+  // Test 4: Submission Execution & Simulated SSE Progress Stream
+  console.log('\n--- Test Suite 4: Submission Execution & SSE Stream ---');
+  const { submissionId } = await provider.submitQuery(1, 'mssql', 'SELECT 1;');
+  assert(submissionId > 0, `Generated submissionId: ${submissionId}`);
+
+  let progressStepCount = 0;
+  let finalVerdict = '';
+
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  const unsubscribe = provider.subscribeSubmissionProgress(submissionId, (event) => {
+    progressStepCount++;
+    finalVerdict = event.verdict;
+    if (event.verdict !== 'Judging') {
+      unsubscribe();
+      resolve();
+    }
+  });
+
+  await promise;
+  assert(progressStepCount === 4, `SSE stream emitted 4 progress events (received: ${progressStepCount})`);
+  assert(finalVerdict === 'Accepted', `Final stream verdict is Accepted (received: ${finalVerdict})`);
+
+  // Test 5: Contests & ICPC Scoreboard Matrix
+  console.log('\n--- Test Suite 5: Contests & Scoreboard Matrix ---');
+  const contests = await provider.getContests();
+  assert(contests.length >= 2, `Loaded ${contests.length} contests (expected >= 2)`);
+
+  const icpcContest = contests.find((c) => c.rule_type === 'icpc');
+  assert(icpcContest !== undefined, 'ICPC contest exists');
+  assert(icpcContest?.freeze_time !== undefined, 'ICPC contest has scoreboard freeze configured');
+
+  const standings = await provider.getContestStandings(icpcContest!.slug);
+  assert(standings.length > 0, `Loaded ${standings.length} standings rows`);
+  assert(standings[0].problem_breakdown['A']?.is_first_to_solve === true, 'Problem A solver is marked First Blood');
+  assert(standings[2].problem_breakdown['B']?.status === 'frozen', 'Contestant 3 has a frozen submission cell (?tries)');
+
+  // Test 6: University Classrooms & Gradebook CSV
+  console.log('\n--- Test Suite 6: Classroom & Gradebook Export ---');
+  const classes = await provider.getClassrooms();
+  assert(classes.length >= 2, `Loaded ${classes.length} classroom sections`);
+
+  const grades = await provider.getStudentGrades('IT004.O21.1');
+  assert(grades.length > 0, `Loaded ${grades.length} student grade entries`);
+  assert(grades[0].student_code.length === 8, `Student code formatted correctly (e.g. ${grades[0].student_code})`);
+
+  // Test 7: A/B Testing Framework
+  console.log('\n--- Test Suite 7: A/B Testing Framework ---');
+  assert('workspace-diff-layout' in REGISTERED_EXPERIMENTS, 'workspace-diff-layout experiment registered');
+  assert('portal-density' in REGISTERED_EXPERIMENTS, 'portal-density experiment registered');
+  const variant = getExperimentVariant('workspace-diff-layout');
+  assert(variant === 'tabs' || variant === 'side-by-side', `Variant assigned correctly: ${variant}`);
+
+  // Test 8: Members Leaderboard & User Profiles
+  console.log('\n--- Test Suite 8: Members Leaderboard & Profiles ---');
+  const allUsers = await provider.getUsers();
+  assert(allUsers.length >= 10, `Loaded ${allUsers.length} community members (expected >= 10)`);
+  assert(allUsers[0].rating >= 2100, 'Top user has Grandmaster rating >= 2100');
+  assert(allUsers[0].organization.includes('UIT'), 'Member has UIT affiliation');
+
+  const profile = await provider.getUserByUsername('sql_ninja');
+  assert(profile !== null && profile.username === 'sql_ninja', 'Retrieved profile for sql_ninja');
+  assert(profile?.skill_competencies.length === 5, 'User profile has 5 SQL skill competencies');
+
+  // Test 9: Subadmin Contest Creation
+  console.log('\n--- Test Suite 9: Subadmin Contest Creation ---');
+  const newContestResult = await provider.createContest({
+    title: 'QA Automated Midterm Contest 2026',
+    slug: 'qa-automated-midterm-contest-2026',
+    description_md: 'Automated test contest created by QA suite.',
+    rule_type: 'icpc',
+    allowed_dialects: ['mssql', 'postgres'],
+    start_time: new Date().toISOString(),
+    end_time: new Date(Date.now() + 7200000).toISOString(),
+    freeze_time: new Date(Date.now() + 5400000).toISOString(),
+    penalty_minutes: 20,
+    problem_ids: [1, 2],
+  });
+  assert(newContestResult.contestId > 0, `Created contest with ID: ${newContestResult.contestId}`);
+  const createdContest = await provider.getContestBySlug('qa-automated-midterm-contest-2026');
+  assert(createdContest !== null, 'Retrieved newly created contest from provider');
+
+  console.log('\n======================================================');
+  console.log('🎉 ALL QA/QC CHECKS PASSED SUCCESSFULLY WITH 0 ERRORS');
+  console.log('======================================================\n');
+}
+
+runQaSuite().catch((err) => {
+  console.error('QA Suite Execution Error', err);
+  process.exit(1);
+});

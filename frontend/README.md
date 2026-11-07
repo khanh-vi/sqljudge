@@ -1,8 +1,11 @@
-# SQL Judge Frontend (Vue 3 + Monaco Editor + Fulgor WASM)
+# SQL Judge Frontend (Next.js 15 + Tailwind CSS v4 + Fulgor WASM)
 
-Modern, ultra-responsive web interface for the SQL Judge platform powered by the Fulgor WASM compiler.
+Modern, ultra-responsive hybrid web interface for SQL Judge powered by Next.js 15 (App Router), Monaco Editor, React Flow, and the Fulgor WASM compiler.
 
 ## Key Features
-- **Monaco Editor Integration:** Full SQL syntax highlighting and auto-completion.
-- **Client-Side AST Checking:** Uses WebAssembly compiled from `compiler/fulgor-wasm` to highlight syntax errors and block forbidden keywords within 0.5ms directly inside the browser.
-- **Real-Time Verdict Streaming:** Subscribes to Server-Sent Events (`/api/v1/submissions/:id/stream`) for instant live judge verdicts and visual diff tables.
+- **Hybrid Architecture:** VNOI/LQDOJ competitive portal layout combined with a LeetCode/DataLemur 3-pane SQL Workspace.
+- **Monaco Editor Integration:** Full SQL syntax highlighting, dialect switching (`mssql`, `postgres`, `mysql`, `sqlite`), and schema-driven autocomplete.
+- **Client-Side AST Verification:** WebAssembly worker running `compiler/fulgor-wasm` for real-time red squiggly syntax markers and security firewall validation.
+- **Visual ResultSet Diff:** Side-by-side & unified diff table rendering cell-level discrepancies (wrong values, float epsilon errors, null mismatches).
+- **Live Contest Standings:** ICPC/IOI matrix scoreboard with live updates and 30-minute freeze state.
+- **Classroom Management:** University course section tracking and MSSV grade CSV export.

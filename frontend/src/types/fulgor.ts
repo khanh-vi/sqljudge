@@ -1,0 +1,318 @@
+/**
+ * Fulgor (輝煌) Core Type Definitions
+ * Unified domain models matching 0001_fulgor_genesis.sql & SPEC.md
+ */
+
+export type SqlDialect = 'mssql' | 'postgres' | 'mysql' | 'sqlite';
+export type ProblemDifficulty = 'easy' | 'medium' | 'hard';
+export type ProblemMode = 'query_only' | 'dml_mutation';
+export type ScoringRule = 'icpc' | 'ioi';
+export type UserRole = 'student' | 'instructor' | 'admin';
+
+export type SubmissionVerdict =
+  | 'Pending'
+  | 'Judging'
+  | 'Accepted'
+  | 'PartialAccepted'
+  | 'WrongAnswer'
+  | 'TimeLimitExceeded'
+  | 'MemoryLimitExceeded'
+  | 'RuntimeError'
+  | 'SyntaxError'
+  | 'SecurityViolation'
+  | 'SystemError';
+
+// ---------------------------------------------------------------------------
+// 1. Schema Metadata & ERD Models
+// ---------------------------------------------------------------------------
+export interface ColumnMetadata {
+  name: string;
+  type: string; // NVARCHAR(50), INT, DECIMAL(18,2), DATETIME, ...
+  nullable: boolean;
+  default_value?: string;
+  is_pk: boolean;
+  is_fk: boolean;
+  fk_ref?: {
+    table: string;
+    column: string;
+  };
+}
+
+export interface TableMetadata {
+  name: string;
+  description?: string;
+  row_count_estimate?: number;
+  columns: ColumnMetadata[];
+  // 3-5 sample rows for instant DataLemur-like preview
+  sample_rows?: (string | number | boolean | null)[][];
+}
+
+export interface SchemaMetadata {
+  environment_slug: string;
+  environment_name: string;
+  tables: TableMetadata[];
+}
+
+// ---------------------------------------------------------------------------
+// 2. Visual ResultSet Diff Models (Cell-Level Precision)
+// ---------------------------------------------------------------------------
+export type DiffStatus =
+  | 'AC'
+  | 'WA_ROW_COUNT_MISMATCH'
+  | 'WA_COLUMN_MISMATCH'
+  | 'WA_ORDER_MISMATCH'
+  | 'WA_VALUE_MISMATCH';
+
+export interface CellMismatch {
+  row_index: number;
+  col_index: number;
+  reason: 'WRONG_VALUE' | 'FLOAT_EPSILON_EXCEEDED' | 'NULL_MISMATCH' | 'WHITESPACE_OR_CASE';
+  actual_value?: string | number | boolean | null;
+  expected_value?: string | number | boolean | null;
+}
+
+export interface ResultSetDiff {
+  dataset_name: string;
+  is_public: boolean;
+  strict_order: boolean;
+  actual: {
+    columns: string[];
+    rows: (string | number | boolean | null)[][];
+    total_rows: number;
+  };
+  expected: {
+    columns: string[];
+    rows: (string | number | boolean | null)[][];
+    total_rows: number;
+  };
+  diff_summary: {
+    status: DiffStatus;
+    mismatched_row_indices: number[];
+    mismatched_cells: CellMismatch[];
+    missing_row_count: number;
+    extra_row_count: number;
+    hint_message?: string;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. AST Analysis & Web Worker Contracts
+// ---------------------------------------------------------------------------
+export interface AstMarker {
+  startLineNumber: number;
+  startColumn: number;
+  endLineNumber: number;
+  endColumn: number;
+  message: string;
+  severity: 'error' | 'warning' | 'info';
+}
+
+export interface AstAnalysisSummary {
+  isValid: boolean;
+  statementType: string; // SELECT, INSERT, UPDATE, DELETE, UNKNOWN
+  referencedTables: string[];
+  forbiddenKeywordsUsed: string[];
+  dialect: SqlDialect;
+  mode: ProblemMode;
+  error?: string;
+}
+
+export interface WorkerValidateRequest {
+  requestId: number;
+  sql: string;
+  dialect: SqlDialect;
+  mode: ProblemMode;
+  allowedTables: string[];
+  forbiddenKeywords: string[];
+}
+
+export interface WorkerValidateResponse {
+  requestId: number;
+  isValid: boolean;
+  markers: AstMarker[];
+  summary: AstAnalysisSummary;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Problem & Category Tags
+// ---------------------------------------------------------------------------
+export interface Tag {
+  id: number;
+  slug: string;
+  name: string;
+  color_hex: string;
+}
+
+export interface Problem {
+  id: number;
+  code: string; // e.g. QLGV01, NW_TOP10
+  slug: string;
+  title: string;
+  environment_slug: string;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+  statement_md: string;
+  hint_md?: string;
+  editorial_md?: string;
+  strict_order: boolean;
+  case_sensitive_cols: boolean;
+  time_limit_ms: number;
+  allowed_tables: string[];
+  forbidden_ast_keywords: string[];
+  starter_queries: Record<SqlDialect, string>;
+  tags: Tag[];
+  accepted_count: number;
+  submission_count: number;
+  is_solved?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Contest & Real-Time Standings
+// ---------------------------------------------------------------------------
+export interface ContestProblem {
+  problem_id: number;
+  display_label: string; // 'A', 'B', 'C'
+  title: string;
+  slug: string;
+  points: number;
+  sort_order: number;
+}
+
+export interface Contest {
+  id: number;
+  slug: string;
+  title: string;
+  description_md?: string;
+  rule_type: ScoringRule;
+  allowed_dialects: SqlDialect[];
+  start_time: string; // ISO
+  end_time: string;   // ISO
+  freeze_time?: string; // ISO (e.g. 30m before end)
+  penalty_minutes: number;
+  is_published: boolean;
+  problems: ContestProblem[];
+}
+
+export interface ProblemStanding {
+  problem_label: string;
+  status: 'accepted' | 'rejected' | 'frozen' | 'unattempted';
+  attempts: number;
+  penalty_minutes: number; // for ICPC
+  score: number;           // for IOI
+  solved_time_sec?: number;
+  is_first_to_solve?: boolean; // First Blood (VNOI green star)
+}
+
+export interface ContestStanding {
+  rank: number;
+  user_id: number;
+  username: string;
+  student_code?: string;
+  full_name: string;
+  total_score: number;       // Problems solved (ICPC) or Total points (IOI)
+  total_penalty_min: number; // Time + penalty (ICPC)
+  problem_breakdown: Record<string, ProblemStanding>;
+}
+
+// ---------------------------------------------------------------------------
+// 6. University Classroom & Assignment Models
+// ---------------------------------------------------------------------------
+export interface StudentGrade {
+  student_code: string;
+  full_name: string;
+  class_code: string;
+  solved_problems: number;
+  total_problems: number;
+  grade_10: number; // Điểm thang 10
+  submissions_count: number;
+  last_submission_at?: string;
+}
+
+export interface Classroom {
+  id: number;
+  code: string; // e.g. IT004.O21.1
+  name: string; // Hệ thống thông tin & Cơ sở dữ liệu
+  semester: string; // HK1-2026
+  instructor_name: string;
+  student_count: number;
+  problem_count: number;
+  assignments: {
+    id: number;
+    title: string;
+    deadline: string;
+    problem_count: number;
+  }[];
+}
+
+// ---------------------------------------------------------------------------
+// 7. Submissions & Real-Time SSE Events
+// ---------------------------------------------------------------------------
+export interface Submission {
+  id: number;
+  user_id: number;
+  username: string;
+  problem_id: number;
+  problem_code: string;
+  problem_title: string;
+  dialect: SqlDialect;
+  source_code: string;
+  verdict: SubmissionVerdict;
+  score: number;
+  passed_test_count: number;
+  total_test_count: number;
+  execution_time_ms?: number;
+  created_at: string;
+  diff_payload?: ResultSetDiff;
+  error_message?: string;
+}
+
+export interface SubmissionProgressEvent {
+  submission_id: number;
+  verdict: SubmissionVerdict;
+  current_dataset: number;
+  total_datasets: number;
+  message?: string;
+  diff?: ResultSetDiff;
+}
+
+// ---------------------------------------------------------------------------
+// 8. User Profile & Community Rankings Models (VNOI / LQDOJ Style)
+// ---------------------------------------------------------------------------
+export interface UserProfile {
+  id: number;
+  username: string;
+  full_name: string;
+  student_code?: string;
+  organization: string;
+  rating: number;
+  max_rating: number;
+  rank_title: string;
+  solved_count: number;
+  submission_count: number;
+  role: UserRole;
+  join_date: string;
+  solved_breakdown: {
+    easy: number;
+    medium: number;
+    hard: number;
+  };
+  skill_competencies: {
+    skill: string;
+    solved: number;
+    total: number;
+    percentage: number;
+  }[];
+}
+
+export interface CreateContestInput {
+  title: string;
+  slug: string;
+  description_md: string;
+  rule_type: ScoringRule;
+  allowed_dialects: SqlDialect[];
+  start_time: string;
+  end_time: string;
+  freeze_time?: string;
+  penalty_minutes: number;
+  problem_ids: number[];
+}

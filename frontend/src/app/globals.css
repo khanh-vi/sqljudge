@@ -1,0 +1,147 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    /* UIT Standard White & Blue Palette (Đại học Công nghệ Thông tin - ĐHQG-HCM) */
+    --background: #f8fafc;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --card-foreground: #0f172a;
+    --popover: #ffffff;
+    --popover-foreground: #0f172a;
+    --primary: #005baa; /* Official UIT Blue */
+    --primary-foreground: #ffffff;
+    --secondary: #eef6ff; /* Soft UIT Ice Blue */
+    --secondary-foreground: #005baa;
+    --muted: #f1f5f9;
+    --muted-foreground: #64748b;
+    --accent: #0284c7; /* UIT Sky Accent */
+    --accent-foreground: #ffffff;
+    --destructive: #ef4444;
+    --destructive-foreground: #ffffff;
+    --border: #e2e8f0;
+    --input: #e2e8f0;
+    --ring: #005baa;
+    --radius: 0.5rem;
+
+    --canvas-bg: #f8fafc;
+    --panel-surface: #ffffff;
+    --panel-header: #f8fafc;
+    --border-subtle: #e2e8f0;
+  }
+
+  .dark {
+    --background: #09090b;
+    --foreground: #f4f4f5;
+    --card: #121215;
+    --card-foreground: #f4f4f5;
+    --popover: #121215;
+    --popover-foreground: #f4f4f5;
+    --primary: #f59e0b;
+    --primary-foreground: #09090b;
+    --secondary: #16161a;
+    --secondary-foreground: #f4f4f5;
+    --muted: #16161a;
+    --muted-foreground: #a1a1aa;
+    --accent: #f59e0b;
+    --accent-foreground: #09090b;
+    --destructive: #f43f5e;
+    --destructive-foreground: #f4f4f5;
+    --border: rgba(255, 255, 255, 0.07);
+    --input: rgba(255, 255, 255, 0.07);
+    --ring: #f59e0b;
+
+    --canvas-bg: #09090b;
+    --panel-surface: #121215;
+    --panel-header: #16161a;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+  }
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  min-height: 100dvh;
+}
+
+code, kbd, samp, pre, .font-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Linear & Supabase Studio high-contrast scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 4px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Bento Glowing Resizer Handle Styles */
+.resizable-handle-horizontal {
+  width: 6px !important;
+  margin: 0 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+.resizable-handle-horizontal::after {
+  content: "";
+  width: 2px;
+  height: 24px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: all 0.15s ease;
+}
+.resizable-handle-horizontal:hover::after,
+.resizable-handle-horizontal[data-resize-handle-state="drag"]::after {
+  background: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+  height: 36px;
+  width: 3px;
+}
+
+.resizable-handle-vertical {
+  height: 6px !important;
+  margin: 1px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+.resizable-handle-vertical::after {
+  content: "";
+  height: 2px;
+  width: 24px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: all 0.15s ease;
+}
+.resizable-handle-vertical:hover::after,
+.resizable-handle-vertical[data-resize-handle-state="drag"]::after {
+  background: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+  width: 36px;
+  height: 3px;
+}

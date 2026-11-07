@@ -1,4 +1,4 @@
-# SQL Judge — Powered by Fulgor (輝煌) Compiler Engine
+# SQL Judge
 
 ![CI](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml/badge.svg)
 ![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)
@@ -25,7 +25,7 @@ sqljudge/
 │   ├── fulgor-server/           # Axum HTTP/3 REST API, MPMC Flume queue, SSE broadcaster
 │   └── tests/                   # End-to-end integration tests for server endpoints
 ├── frontend/                    # WEB CLIENT APPLICATION
-│   ├── package.json             # Vue 3 + TypeScript + Monaco Editor + WASM
+│   ├── package.json             # Next.js 15 + React 19 + TypeScript + Monaco Editor + WASM
 │   └── README.md                # Web client architecture & Monaco worker integration guide
 ├── migrations/                  # DATABASE SCHEMA & MIGRATIONS
 │   └── fulgor_genesis.sql       # PostgreSQL 16 Genesis Schema
