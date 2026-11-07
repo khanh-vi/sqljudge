@@ -44,10 +44,10 @@ export function Navbar() {
         <div className="flex items-center gap-6">
           <Link href="/" className="flex items-center gap-2 group whitespace-nowrap">
             <span className="font-bold text-base tracking-tight text-[#005baa] dark:text-zinc-100 font-mono">
-              Fulgor
+              SQL Judge
             </span>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 dark:bg-zinc-900 text-[#005baa] dark:text-zinc-400 border border-blue-200 dark:border-white/10 font-semibold">
-              v1.0
+              Fulgor Engine
             </span>
           </Link>
 

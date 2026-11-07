@@ -188,7 +188,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
         <div className="flex items-center gap-2.5">
           <Link href="/" className="flex items-center gap-1.5 group mr-1">
             <span className="font-mono font-bold text-sm text-zinc-100 group-hover:text-amber-400 transition-colors">
-              Fulgor
+              SQL Judge
             </span>
           </Link>
 
