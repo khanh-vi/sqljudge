@@ -82,6 +82,7 @@ pub const fn splitmix64(mut x: u64) -> u64 {
 ///
 /// Uses dual 128-bit modular ring invariants to verify multiset equality in
 /// single-pass O(N) streaming without sorting or heap allocation.
+#[repr(C, align(64))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FulgorGrandmasterFingerprint {
     pub xor_sum: u64,
@@ -122,6 +123,34 @@ impl FulgorGrandmasterFingerprint {
             && self.add_sum == other.add_sum
             && self.sqr_sum == other.sqr_sum
     }
+
+    #[inline(always)]
+    pub fn combine(&mut self, other: &Self) {
+        self.xor_sum ^= other.xor_sum;
+        self.add_sum = self.add_sum.wrapping_add(other.add_sum);
+        self.sqr_sum = self.sqr_sum.wrapping_add(other.sqr_sum);
+    }
+}
+
+/// Multi-core parallel accumulation of the Fulgor Grandmaster fingerprint.
+#[must_use]
+pub fn par_accumulate_grandmaster(
+    row_hashes: &[u64],
+    chunk_size: usize,
+) -> FulgorGrandmasterFingerprint {
+    use rayon::prelude::*;
+    row_hashes
+        .par_chunks(chunk_size)
+        .fold(FulgorGrandmasterFingerprint::new, |mut acc, chunk| {
+            for &h in chunk {
+                acc.feed(h);
+            }
+            acc
+        })
+        .reduce(FulgorGrandmasterFingerprint::new, |mut a, b| {
+            a.combine(&b);
+            a
+        })
 }
 
 /// Fast 8-pass linear LSD Radix Sort for u64 hash arrays (O(N) complexity).
@@ -178,6 +207,7 @@ pub fn radix_sort_u64(arr: &mut [u64]) {
 }
 
 /// Fast stack-allocated one-shot row scratchpad buffer avoiding per-row Xxh3 struct initialization.
+#[repr(C, align(64))]
 pub struct FastRowBuffer {
     pub buf: [u8; 128],
     pub len: usize,
@@ -324,19 +354,35 @@ pub fn verify_hashes(
             );
         }
     } else {
-        // Unordered multiset comparison: sort hashes with linear O(N) Radix Sort
-        radix_sort_u64(&mut actual_hashes);
-        let mut expected_sorted = dataset.expected_hashes.clone();
-        radix_sort_u64(&mut expected_sorted);
+        // Unordered multiset comparison:
+        if actual_hashes.len() >= 10_000 {
+            // Large dataset optimization: multi-core parallel Fulgor Grandmaster fingerprinting
+            let actual_fp = par_accumulate_grandmaster(&actual_hashes, 32_000);
+            let expected_fp = par_accumulate_grandmaster(&dataset.expected_hashes, 32_000);
+            if !actual_fp.matches(&expected_fp) {
+                return VerificationOutput::wrong_answer(
+                    actual_hashes.len(),
+                    actual_columns,
+                    actual_preview,
+                    execution_time_ms,
+                    Some("Data content mismatch".to_string()),
+                );
+            }
+        } else {
+            // Small dataset optimization: in-place linear O(N) Radix Sort
+            radix_sort_u64(&mut actual_hashes);
+            let mut expected_sorted = dataset.expected_hashes.clone();
+            radix_sort_u64(&mut expected_sorted);
 
-        if actual_hashes != expected_sorted {
-            return VerificationOutput::wrong_answer(
-                actual_hashes.len(),
-                actual_columns,
-                actual_preview,
-                execution_time_ms,
-                Some("Data content mismatch".to_string()),
-            );
+            if actual_hashes != expected_sorted {
+                return VerificationOutput::wrong_answer(
+                    actual_hashes.len(),
+                    actual_columns,
+                    actual_preview,
+                    execution_time_ms,
+                    Some("Data content mismatch".to_string()),
+                );
+            }
         }
     }
 

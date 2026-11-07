@@ -7,8 +7,8 @@ pub mod diff;
 pub mod sandbox;
 
 pub use diff::{
-    radix_sort_u64, splitmix64, verify_hashes, FastRowBuffer, FulgorGrandmaster,
-    FulgorGrandmasterFingerprint, RowHasher,
+    par_accumulate_grandmaster, radix_sort_u64, splitmix64, verify_hashes, FastRowBuffer,
+    FulgorGrandmaster, FulgorGrandmasterFingerprint, RowHasher,
 };
 pub use sandbox::execute_sandbox;
 pub use sandbox::network::WireCancellationHandler;

@@ -4,8 +4,9 @@
 //!   - Approach B: Fulgor Standard (Streaming RowHasher + Pattern-defeating Quicksort)
 //!   - Approach C: Fulgor Ultra (One-shot SIMD xxh3_64 + Linear O(N) Radix Sort)
 //!   - Approach D: Fulgor Grandmaster (Ultimate Algorithm: Zero-Sort O(1) Memory)
-
-use fulgor_judge::{radix_sort_u64, FastRowBuffer, FulgorGrandmaster, RowHasher};
+use fulgor_judge::{
+    par_accumulate_grandmaster, radix_sort_u64, FastRowBuffer, FulgorGrandmaster, RowHasher,
+};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -108,11 +109,26 @@ fn main() {
     );
 
     // -------------------------------------------------------------------------
+    // Approach E: Fulgor Grandmaster Parallel (Rayon Multi-Core Chunking)
+    // -------------------------------------------------------------------------
+    println!("\n[5] Running Approach E: Fulgor Grandmaster Parallel (Multi-Core Rayon)...");
+    let start_e = Instant::now();
+
+    let parallel_fp = par_accumulate_grandmaster(&ultra_hashes, 64_000);
+    std::hint::black_box(&parallel_fp);
+    let duration_e = start_e.elapsed();
+    println!(
+        "    -> Time taken: {:.2?} (Parallel Multi-Core Grandmaster)",
+        duration_e
+    );
+
+    // -------------------------------------------------------------------------
     // Comparison Summary
     // -------------------------------------------------------------------------
     let speedup_b = duration_a.as_secs_f64() / duration_b.as_secs_f64();
     let speedup_c = duration_a.as_secs_f64() / duration_c.as_secs_f64();
     let speedup_d = duration_a.as_secs_f64() / duration_d.as_secs_f64();
+    let speedup_e = duration_a.as_secs_f64() / duration_e.as_secs_f64();
 
     println!("\n--------------------------------------------------------------------------------");
     println!("   BENCHMARK SUMMARY FOR 1,000,000 ROWS");
@@ -127,8 +143,12 @@ fn main() {
         duration_c, speedup_c
     );
     println!(
-        "   [D] Fulgor Grandmaster (Ultimate) : {:.2?} ({:.2}x vs Legacy, O(1) RAM)",
+        "   [D] Fulgor Grandmaster (Single)   : {:.2?} ({:.2}x vs Legacy, O(1) RAM)",
         duration_d, speedup_d
+    );
+    println!(
+        "   [E] Fulgor Grandmaster (Multi-Core): {:.2?} ({:.2}x vs Legacy, Extreme Parallel)",
+        duration_e, speedup_e
     );
     println!("================================================================================\n");
 

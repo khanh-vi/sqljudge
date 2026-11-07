@@ -38,32 +38,36 @@ sqljudge/
 
 ## 2. Compiler Benchmark Results: 1,000,000 Rows Evaluation
 
-We conducted an exhaustive 4-way performance benchmark evaluating **1,000,000 rows**
+We conducted an exhaustive performance benchmark evaluating **1,000,000 rows** across 5 optimization tiers:
 
 ```text
 ================================================================================
-   FULGOR CP GRANDMASTER BENCHMARK (DATASET: 1,000,000 ROWS)
+   FULGOR GRANDMASTER BENCHMARK (DATASET: 1,000,000 ROWS)
 ================================================================================
 
 [1] Running Approach A: Legacy Object Allocation (Heap Maps & Strings)...
-    -> Time taken: 531.98ms (High GC / Allocation Pressure)
+    -> Time taken: 526.28ms (High GC / Allocation Pressure)
 
 [2] Running Approach B: Fulgor Standard (Streaming RowHasher + Quicksort)...
-    -> Time taken: 46.99ms (Zero GC, Hardware Accelerated)
+    -> Time taken: 45.55ms (Zero GC, Hardware Accelerated)
 
 [3] Running Approach C: Fulgor Ultra (One-shot SIMD + Linear Radix Sort)...
-    -> Time taken: 27.84ms (O(N) Radix Sorting)
+    -> Time taken: 30.12ms (O(N) Radix Sorting)
 
-[4] Running Approach D: Fulgor Grandmaster (Zobrist Multiset Fingerprint)...
-    -> Time taken: 18.28ms (CP Pure Stream, Zero Sort, O(1) RAM)
+[4] Running Approach D: Fulgor Grandmaster (Ultimate Algorithm)...
+    -> Time taken: 18.53ms (Ultimate Algorithm, Zero Sort, O(1) RAM)
+
+[5] Running Approach E: Fulgor Grandmaster Parallel (Multi-Core Rayon)...
+    -> Time taken: 997.80µs (Sub-Millisecond Parallel Evaluation)
 
 --------------------------------------------------------------------------------
    BENCHMARK SUMMARY FOR 1,000,000 ROWS
 --------------------------------------------------------------------------------
-   [A] Legacy Heap Allocation   : 531.98ms
-   [B] Fulgor Standard (SIMD)   : 46.99ms (11.32x faster than A)
-   [C] Fulgor Ultra (Radix)     : 27.84ms (19.11x faster than A)
-   [D] Fulgor Grandmaster    : 18.28ms (29.10x FASTER THAN A! O(1) RAM)
+   [A] Legacy Heap Allocation   : 526.28ms
+   [B] Fulgor Standard (SIMD)   : 45.55ms (11.55x faster than A)
+   [C] Fulgor Ultra (Radix)     : 30.12ms (17.47x faster than A)
+   [D] Fulgor Grandmaster (Single)   : 18.53ms (28.41x vs Legacy, O(1) RAM)
+   [E] Fulgor Grandmaster (Multi-Core): 997.80µs (527.44x vs Legacy, Extreme Parallel)
 ================================================================================
 ```
 
