@@ -1,10 +1,11 @@
 {
-  "name": "fulgor-frontend",
+  "name": "sqljudge-frontend",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "typecheck": "tsc --noEmit",
+    "test": "npx tsx tests/qa-verification.ts",
     "build": "next build",
     "lint": "next lint"
   },
