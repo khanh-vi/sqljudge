@@ -1,6 +1,6 @@
-# Fulgor Frontend (Vue 3 + Monaco Editor + WASM)
+# SQL Judge Frontend (Vue 3 + Monaco Editor + Fulgor WASM)
 
-Modern, ultra-responsive web interface for Fulgor SQL Online Judge.
+Modern, ultra-responsive web interface for the SQL Judge platform powered by the Fulgor WASM compiler.
 
 ## Key Features
 - **Monaco Editor Integration:** Full SQL syntax highlighting and auto-completion.

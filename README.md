@@ -1,19 +1,21 @@
-# Fulgor (輝煌) — High-Performance Multi-Dialect SQL Online Judge
+# SQL Judge — Powered by Fulgor (輝煌) Compiler Engine
 
 [![CI](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml/badge.svg)](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE)
 [![Rust 1.75+](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org)
 
-**Fulgor (輝煌)** is a next-generation, ultra-high-throughput, sub-millisecond SQL Online Judge and competitive programming engine. It features native, bare-metal execution on **Microsoft SQL Server (T-SQL)**, **PostgreSQL (PL/pgSQL)**, **MySQL**, and in-process **SQLite**, built 100% in pure asynchronous Rust with zero-allocation result streaming.
+**SQL Judge** is an open-source, high-concurrency online SQL examination, classroom assignment, and competitive programming platform.
+
+Its core grading engine and compiler is **Fulgor (輝煌)** — an ultra-high-throughput, sub-millisecond SQL compiler and judging core featuring native, bare-metal execution on **Microsoft SQL Server (T-SQL)**, **PostgreSQL (PL/pgSQL)**, **MySQL**, and in-process **SQLite**, built 100% in pure asynchronous Rust with zero-allocation result streaming.
 
 ---
 
 ## 1. Monorepo Directory Architecture
 
-The workspace is organized into clean, production-standard tiers separating core compilation, backend orchestration, web client interface, infrastructure deployment, and legacy archives:
+The repository is organized into clean, production-standard tiers:
 
 ```text
-fulgor/
+sqljudge/
 ├── compiler/                    # FULGOR COMPILER & JUDGE CORE
 │   ├── fulgor-core/             # Domain primitives, Dialects, Verdicts, Canonicalization
 │   ├── fulgor-ast/              # AST parsing, T-SQL pre-lexer, Semantic firewall, Table rewriter
