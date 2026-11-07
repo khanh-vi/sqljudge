@@ -2,18 +2,17 @@
 
 import * as React from 'react';
 import { SchemaMetadata, TableMetadata } from '@/types/fulgor';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import {
   Table as TableIcon,
-  Key,
-  Link as LinkIcon,
+  KeyRound,
+  Link2,
   ChevronRight,
   ChevronDown,
   Search,
   Eye,
   Network,
   Copy,
+  Circle,
 } from 'lucide-react';
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 
@@ -48,23 +47,22 @@ export function SchemaExplorerTab({
   });
 
   return (
-    <div className="h-full flex flex-col text-sm text-zinc-300">
-      {/* Top Search & ERD Action Bar */}
-      <div className="p-3 border-b border-zinc-800 space-y-2 bg-zinc-950/60 shrink-0">
+    <div className="h-full flex flex-col text-sm text-zinc-300 bg-[#121215]">
+      {/* Top Search & ERD Action Bar (Supabase Studio Style) */}
+      <div className="p-2.5 border-b border-white/[0.07] space-y-2 bg-[#16161a] shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-xs font-mono text-zinc-400 font-semibold truncate">
+          <span className="text-[11px] font-mono text-zinc-400 font-bold truncate">
             {schema.environment_name}
-          </div>
+          </span>
           {onOpenErdModal && (
-            <Button
-              size="sm"
-              variant="outline"
+            <button
               onClick={onOpenErdModal}
-              className="h-7 text-xs gap-1.5 border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#121215] hover:bg-zinc-800 border border-white/[0.08] text-[11px] font-mono text-blue-400 cursor-pointer transition-colors shrink-0"
+              title="Open full interactive ERD modal"
             >
-              <Network className="h-3.5 w-3.5 text-blue-400" />
-              ERD Diagram
-            </Button>
+              <Network className="h-3 w-3" />
+              <span>ERD View</span>
+            </button>
           )}
         </div>
 
@@ -72,112 +70,106 @@ export function SchemaExplorerTab({
           <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
           <input
             type="text"
-            placeholder="Filter tables or columns..."
+            placeholder="Search schema tables & columns..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full rounded-md border border-zinc-800 bg-zinc-900/80 pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-zinc-600 font-mono"
+            className="w-full rounded-md border border-white/[0.08] bg-[#121215] pl-8 pr-3 py-1 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-amber-500/50 font-mono transition-colors"
           />
         </div>
       </div>
 
-      {/* Tables & Columns Tree List */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      {/* Supabase-Style Schema Tree List */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
         {filteredTables.map((table) => {
           const isCollapsed = collapsedTables[table.name];
           return (
             <div
               key={table.name}
-              className="rounded-lg border border-zinc-800/90 bg-zinc-900/40 overflow-hidden"
+              className="rounded-md border border-white/[0.06] bg-[#16161a]/70 overflow-hidden"
             >
               {/* Table Header Bar */}
-              <div className="flex items-center justify-between p-2.5 bg-zinc-900/80 hover:bg-zinc-800/60 transition-colors border-b border-zinc-800/50">
+              <div className="flex items-center justify-between py-1.5 px-2.5 bg-[#16161a] hover:bg-zinc-800/60 transition-colors border-b border-white/[0.05]">
                 <button
                   type="button"
                   onClick={() => toggleTable(table.name)}
-                  className="flex items-center gap-2 text-left font-mono text-xs font-bold text-zinc-200 hover:text-white cursor-pointer"
+                  className="flex items-center gap-2 text-left font-mono text-xs font-bold text-zinc-200 hover:text-white cursor-pointer select-none truncate"
                 >
                   {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+                    <ChevronRight className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
                   ) : (
-                    <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+                    <ChevronDown className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
                   )}
-                  <TableIcon className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>{table.name}</span>
+                  <TableIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">{table.name}</span>
                   {table.row_count_estimate && (
-                    <span className="text-[10px] text-zinc-500 font-normal">
-                      (~{table.row_count_estimate} rows)
+                    <span className="text-[10px] text-zinc-500 font-normal shrink-0">
+                      ~{table.row_count_estimate}r
                     </span>
                   )}
                 </button>
 
-                <div className="flex items-center gap-1">
-                  {/* Click to insert table name */}
-                  <button
-                    type="button"
-                    onClick={() => onInsertIdentifier?.(table.name)}
-                    title="Insert table name into editor"
-                    className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" />
-                  </button>
-
-                  {/* 5-row Sample preview button */}
+                <div className="flex items-center gap-1 shrink-0">
+                  {/* Subtle "Preview 5 rows" micro-button */}
                   {table.sample_rows && table.sample_rows.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPreviewTable(table)}
-                      title="View sample rows"
-                      className="flex items-center gap-1 text-[11px] font-mono text-zinc-400 hover:text-emerald-400 px-1.5 py-0.5 rounded hover:bg-zinc-800 cursor-pointer"
+                      className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium text-zinc-400 hover:text-amber-400 hover:bg-zinc-800/80 border border-white/[0.06] transition-colors cursor-pointer"
+                      title="Preview 5 rows in bottom drawer"
                     >
-                      <Eye className="h-3 w-3" />
-                      Sample
+                      Preview 5 rows
                     </button>
                   )}
+
+                  {/* Copy / Insert table name */}
+                  <button
+                    type="button"
+                    onClick={() => onInsertIdentifier?.(table.name)}
+                    title="Insert table identifier into SQL editor"
+                    className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
                 </div>
               </div>
 
-              {/* Columns List */}
+              {/* Columns in 2-Column Aligned Grid */}
               {!isCollapsed && (
-                <div className="divide-y divide-zinc-800/40">
+                <div className="divide-y divide-white/[0.04]">
                   {table.columns.map((col) => (
                     <div
                       key={col.name}
                       onClick={() => onInsertIdentifier?.(col.name)}
-                      className="px-3 py-1.5 flex items-center justify-between text-xs font-mono hover:bg-zinc-800/40 transition-colors cursor-pointer group"
+                      className="px-3 py-1 flex items-center justify-between text-xs font-mono hover:bg-zinc-800/40 transition-colors cursor-pointer group"
+                      title="Click to insert column into SQL editor"
                     >
-                      <div className="flex items-center gap-2">
-                        {/* PK / FK Badge */}
+                      {/* Left: Key Icon + Column Name */}
+                      <div className="flex items-center gap-2 truncate pr-2">
                         {col.is_pk ? (
-                          <span className="flex items-center gap-0.5 text-[10px] font-bold text-amber-400 bg-amber-500/10 px-1 rounded border border-amber-500/20" title="Primary Key">
-                            <Key className="h-2.5 w-2.5" />
-                            PK
+                          <span title="Primary Key">
+                            <KeyRound className="h-3 w-3 text-amber-400 shrink-0" />
                           </span>
                         ) : col.is_fk ? (
-                          <span className="flex items-center gap-0.5 text-[10px] font-bold text-blue-400 bg-blue-500/10 px-1 rounded border border-blue-500/20" title={`Foreign Key: -> ${col.fk_ref?.table}.${col.fk_ref?.column}`}>
-                            <LinkIcon className="h-2.5 w-2.5" />
-                            FK
+                          <span title={`Foreign Key -> ${col.fk_ref?.table}.${col.fk_ref?.column}`}>
+                            <Link2 className="h-3 w-3 text-sky-400 shrink-0" />
                           </span>
                         ) : (
-                          <span className="w-6" />
+                          <Circle className="h-1.5 w-1.5 text-zinc-600 fill-zinc-600 ml-0.5 mr-1 shrink-0" />
                         )}
 
-                        <span className="font-semibold text-zinc-300 group-hover:text-emerald-400 transition-colors">
+                        <span className="font-mono text-xs text-zinc-200 group-hover:text-amber-300 transition-colors truncate">
                           {col.name}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2 text-right">
-                        <span className="text-[11px] text-zinc-500 font-mono">
+                      {/* Right: Data Type (NVARCHAR, INT) */}
+                      <div className="flex items-center gap-1.5 shrink-0 text-right">
+                        <span className="font-mono text-[11px] text-zinc-500">
                           {col.type}
                         </span>
                         {!col.nullable && !col.is_pk && (
-                          <span className="text-[9px] text-zinc-600 bg-zinc-800 px-1 py-0.2 rounded font-sans">
+                          <span className="text-[9px] text-zinc-600 bg-zinc-800/80 px-1 rounded font-sans">
                             NOT NULL
-                          </span>
-                        )}
-                        {col.is_fk && col.fk_ref && (
-                          <span className="text-[10px] text-zinc-500 hidden sm:inline">
-                            → {col.fk_ref.table}.{col.fk_ref.column}
                           </span>
                         )}
                       </div>
@@ -190,26 +182,32 @@ export function SchemaExplorerTab({
         })}
       </div>
 
-      {/* DataLemur-Style 5-Row Sample Data Preview Modal */}
+      {/* Supabase-Style Data Preview Drawer / Dialog */}
       {previewTable && (
         <Dialog open={Boolean(previewTable)} onOpenChange={() => setPreviewTable(null)}>
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-mono">
-              <TableIcon className="h-4 w-4 text-emerald-400" />
-              Sample Rows: {previewTable.name}
+            <DialogTitle className="flex items-center gap-2 font-mono text-zinc-100">
+              <TableIcon className="h-4 w-4 text-amber-400" />
+              <span>{previewTable.name}</span>
+              <span className="text-xs text-zinc-500 font-normal">• 5-Row Data Sample</span>
             </DialogTitle>
-            <DialogDescription>
-              First 5 rows from the public dataset. Useful for validating column names and data formats.
+            <DialogDescription className="font-mono text-xs text-zinc-400">
+              Direct preview from public seed dataset. Use to verify column schemas and formatting.
             </DialogDescription>
           </DialogHeader>
 
-          <div className="mt-4 border border-zinc-800 rounded-lg overflow-x-auto max-h-[60vh]">
+          <div className="mt-4 border border-white/[0.08] rounded-lg overflow-x-auto max-h-[60vh] bg-[#09090b]">
             <table className="w-full text-left border-collapse font-mono text-xs">
               <thead>
-                <tr className="bg-zinc-900 border-b border-zinc-800 text-zinc-400">
+                <tr className="bg-[#18181c] border-b border-white/[0.08] text-zinc-400">
+                  <th className="p-2.5 w-10 text-center text-zinc-600 bg-[#141417] border-r border-white/[0.08]">#</th>
                   {previewTable.columns.map((c) => (
-                    <th key={c.name} className="p-2.5 font-semibold text-zinc-300 whitespace-nowrap">
-                      {c.name}
+                    <th key={c.name} className="p-2.5 font-semibold text-zinc-300 whitespace-nowrap border-r border-white/[0.06] last:border-0">
+                      <div className="flex items-center gap-1">
+                        {c.is_pk && <KeyRound className="h-3 w-3 text-amber-400" />}
+                        {c.is_fk && <Link2 className="h-3 w-3 text-sky-400" />}
+                        <span>{c.name}</span>
+                      </div>
                       <span className="block text-[10px] text-zinc-500 font-normal">
                         {c.type}
                       </span>
@@ -217,13 +215,16 @@ export function SchemaExplorerTab({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-800">
+              <tbody className="divide-y divide-white/[0.04]">
                 {previewTable.sample_rows?.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-zinc-900/50">
+                  <tr key={rIdx} className="hover:bg-zinc-900/50 transition-colors">
+                    <td className="p-2.5 text-center text-zinc-600 bg-[#141417]/60 border-r border-white/[0.06] font-bold">
+                      {rIdx + 1}
+                    </td>
                     {row.map((val, cIdx) => (
-                      <td key={cIdx} className="p-2.5 whitespace-nowrap text-zinc-300">
+                      <td key={cIdx} className="p-2.5 whitespace-nowrap text-zinc-200 border-r border-white/[0.04] last:border-0">
                         {val === null ? (
-                          <span className="italic text-zinc-500">NULL</span>
+                          <span className="italic text-zinc-600">NULL</span>
                         ) : (
                           String(val)
                         )}

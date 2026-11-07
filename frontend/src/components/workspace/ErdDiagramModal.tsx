@@ -18,7 +18,7 @@ import '@xyflow/react/dist/style.css';
 import dagre from 'dagre';
 import { SchemaMetadata, TableMetadata } from '@/types/fulgor';
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { Key, Link as LinkIcon, Network, Table as TableIcon } from 'lucide-react';
+import { KeyRound, Link2, Network, Table as TableIcon } from 'lucide-react';
 
 interface ErdDiagramModalProps {
   open: boolean;
@@ -26,42 +26,60 @@ interface ErdDiagramModalProps {
   schema: SchemaMetadata;
 }
 
-// Custom Node for Rendering a Database Table
-function TableNode({ data }: { data: { table: TableMetadata } }) {
+// Custom Supabase Studio-Style Database Table Node
+function DatabaseTableNode({ data, selected }: { data: { table: TableMetadata }; selected?: boolean }) {
   const { table } = data;
   return (
-    <div className="w-64 rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 shadow-xl overflow-hidden font-mono text-xs">
-      <Handle type="target" position={Position.Top} className="!bg-blue-400 !w-2 !h-2" />
-      <Handle type="source" position={Position.Bottom} className="!bg-emerald-400 !w-2 !h-2" />
+    <div
+      className={`min-w-[240px] rounded-md border bg-[#16161a] text-zinc-200 shadow-2xl overflow-hidden font-mono text-xs transition-all ${
+        selected ? 'border-amber-500 ring-2 ring-amber-500/30' : 'border-white/10'
+      }`}
+    >
+      <Handle
+        type="target"
+        position={Position.Top}
+        className="!bg-sky-400 !border-2 !border-[#16161a] !w-2.5 !h-2.5"
+      />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        className="!bg-amber-400 !border-2 !border-[#16161a] !w-2.5 !h-2.5"
+      />
 
-      {/* Header */}
-      <div className="bg-zinc-800 px-3 py-2 border-b border-zinc-700 flex items-center justify-between">
-        <span className="font-bold text-white flex items-center gap-1.5">
-          <TableIcon className="h-3.5 w-3.5 text-emerald-400" />
-          {table.name}
+      {/* Node Header Bar */}
+      <div className="bg-zinc-800/80 px-3 py-1.5 border-b border-white/10 flex items-center justify-between">
+        <span className="font-semibold text-zinc-100 flex items-center gap-1.5 truncate">
+          <TableIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+          <span className="truncate">{table.name}</span>
         </span>
         {table.row_count_estimate && (
-          <span className="text-[10px] text-zinc-400">~{table.row_count_estimate}r</span>
+          <span className="text-[10px] text-zinc-400 font-normal shrink-0">
+            ~{table.row_count_estimate}r
+          </span>
         )}
       </div>
 
-      {/* Column list */}
-      <div className="divide-y divide-zinc-800/80 p-1">
+      {/* Columns list */}
+      <div className="divide-y divide-white/[0.04] p-1 bg-[#121215]">
         {table.columns.map((col) => (
-          <div key={col.name} className="px-2 py-1 flex items-center justify-between text-[11px]">
-            <div className="flex items-center gap-1.5">
+          <div key={col.name} className="px-2.5 py-1 flex items-center justify-between text-[11px]">
+            <div className="flex items-center gap-1.5 truncate pr-2">
               {col.is_pk ? (
-                <Key className="h-3 w-3 text-amber-400 shrink-0" />
+                <span title="Primary Key">
+                  <KeyRound className="h-3 w-3 text-amber-400 shrink-0" />
+                </span>
               ) : col.is_fk ? (
-                <LinkIcon className="h-3 w-3 text-blue-400 shrink-0" />
+                <span title="Foreign Key">
+                  <Link2 className="h-3 w-3 text-sky-400 shrink-0" />
+                </span>
               ) : (
                 <span className="w-3" />
               )}
-              <span className={col.is_pk ? 'font-bold text-amber-300' : 'text-zinc-300'}>
+              <span className={`truncate ${col.is_pk ? 'font-bold text-amber-300' : 'text-zinc-300'}`}>
                 {col.name}
               </span>
             </div>
-            <span className="text-zinc-500 text-[10px]">{col.type}</span>
+            <span className="text-zinc-500 text-[10px] shrink-0">{col.type}</span>
           </div>
         ))}
       </div>
@@ -70,7 +88,7 @@ function TableNode({ data }: { data: { table: TableMetadata } }) {
 }
 
 const nodeTypes = {
-  tableNode: TableNode,
+  tableNode: DatabaseTableNode,
 };
 
 // Compute Dagre automated graph layout
@@ -81,10 +99,10 @@ function getLayoutedElements(
   const dagreGraph = new dagre.graphlib.Graph();
   dagreGraph.setDefaultEdgeLabel(() => ({}));
 
-  const nodeWidth = 270;
+  const nodeWidth = 280;
   const nodeHeight = 220;
 
-  dagreGraph.setGraph({ rankdir: direction, nodesep: 60, ranksep: 80 });
+  dagreGraph.setGraph({ rankdir: direction, nodesep: 50, ranksep: 75 });
 
   const nodes: Node[] = [];
   const edges: Edge[] = [];
@@ -107,10 +125,13 @@ function getLayoutedElements(
           source: col.fk_ref.table,
           target: table.name,
           animated: true,
-          style: { stroke: '#60a5fa', strokeWidth: 1.5 },
+          type: 'smoothstep',
+          style: { stroke: '#52525b', strokeWidth: 1.5 },
           label: `${col.name} → ${col.fk_ref.column}`,
-          labelStyle: { fill: '#93c5fd', fontSize: 10, fontFamily: 'monospace' },
-          labelBgStyle: { fill: '#18181b', fillOpacity: 0.9 },
+          labelStyle: { fill: '#d4d4d8', fontSize: 10, fontFamily: 'monospace' },
+          labelBgStyle: { fill: '#16161a', fillOpacity: 0.95 },
+          labelBgPadding: [6, 2],
+          labelBgBorderRadius: 4,
         });
         dagreGraph.setEdge(col.fk_ref.table, table.name);
       }
@@ -148,16 +169,16 @@ export function ErdDiagramModal({ open, onOpenChange, schema }: ErdDiagramModalP
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogHeader>
-        <DialogTitle className="flex items-center gap-2">
-          <Network className="h-5 w-5 text-blue-400" />
-          Interactive Entity-Relationship Diagram (ERD)
+        <DialogTitle className="flex items-center gap-2 font-mono text-zinc-100">
+          <Network className="h-5 w-5 text-amber-400" />
+          <span>Interactive Entity-Relationship Diagram (ERD)</span>
         </DialogTitle>
-        <DialogDescription>
-          {schema.environment_name} • Visual Foreign Key mappings (PK → FK) computed with Dagre layout.
+        <DialogDescription className="font-mono text-xs text-zinc-400">
+          {schema.environment_name} • Automated PK → FK relational topology powered by Dagre.
         </DialogDescription>
       </DialogHeader>
 
-      <div className="w-full h-[70vh] rounded-xl border border-zinc-800 bg-zinc-950 overflow-hidden relative">
+      <div className="w-full h-[72vh] rounded-xl border border-white/10 bg-[#09090b] overflow-hidden relative shadow-2xl">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -169,12 +190,12 @@ export function ErdDiagramModal({ open, onOpenChange, schema }: ErdDiagramModalP
           maxZoom={2}
           className="dark"
         >
-          <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#3f3f46" />
-          <Controls className="!bg-zinc-900 !border-zinc-800 !text-zinc-300" />
+          <Background variant={BackgroundVariant.Dots} gap={16} size={1} color="#27272a" />
+          <Controls className="!bg-[#16161a] !border-white/10 !text-zinc-300 !shadow-xl !rounded-md" />
           <MiniMap
-            className="!bg-zinc-900 !border-zinc-800"
-            nodeColor="#3b82f6"
-            maskColor="rgba(0, 0, 0, 0.7)"
+            className="!bg-[#16161a] !border-white/10 !rounded-md"
+            nodeColor="#f59e0b"
+            maskColor="rgba(9, 9, 11, 0.8)"
           />
         </ReactFlow>
       </div>

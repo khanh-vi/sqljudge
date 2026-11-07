@@ -183,8 +183,8 @@ export function SqlMonacoEditor({
         />
       </div>
 
-      {/* Editor Status Bar (Industrial Brutalist Style) */}
-      <div className="h-7 border-t border-zinc-800 bg-zinc-950 px-3 flex items-center justify-between text-[11px] font-mono text-zinc-400 select-none shrink-0">
+      {/* Editor Status Bar (Linear x Supabase Style) */}
+      <div className="h-7 border-t border-white/[0.07] bg-[#16161a] px-3 flex items-center justify-between text-[11px] font-mono text-zinc-400 select-none shrink-0">
         <div className="flex items-center gap-2.5">
           {summary.isValid ? (
             <span className="flex items-center gap-1 text-emerald-400">

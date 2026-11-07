@@ -14,13 +14,13 @@ export default async function ClassesPage() {
   ]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 font-sans">
       <div className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 font-mono">
-          University Classes & Practical Labs
+        <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
+          University Classes & Labs
         </h1>
-        <p className="text-xs text-zinc-500 font-mono">
-          Manage academic sections, monitor weekly lab submissions, and export gradebook by Student ID (MSSV).
+        <p className="text-xs text-zinc-400 font-mono">
+          Manage academic sections, track weekly assignments, and export gradebook by Student ID (MSSV).
         </p>
       </div>
 

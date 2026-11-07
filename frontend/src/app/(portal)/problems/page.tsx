@@ -12,18 +12,16 @@ export default async function ProblemsPage() {
   const problems = await provider.getProblems();
 
   return (
-    <div className="space-y-6">
-      {/* Page Heading */}
+    <div className="space-y-5 font-sans">
       <div className="space-y-1">
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 font-mono">
+        <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
           SQL Problem Bank
         </h1>
-        <p className="text-xs text-zinc-500 font-mono">
+        <p className="text-xs text-zinc-400 font-mono">
           Showing {problems.length} problems across JOIN, GROUP BY / HAVING, CTEs, Window Functions, and Relational Division.
         </p>
       </div>
 
-      {/* Filterable Table */}
       <ProblemTable initialProblems={problems} tags={mockTags} />
     </div>
   );

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   Code2,
+  Flame,
 } from 'lucide-react';
 
 export default async function PortalDashboardPage() {
@@ -23,34 +24,34 @@ export default async function PortalDashboardPage() {
   const activeContest = contests[0];
 
   return (
-    <div className="space-y-8">
-      {/* Hero Announcement & Active Contest Banner */}
-      <div className="relative overflow-hidden rounded-xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+    <div className="space-y-6">
+      {/* Hero Announcement & Active Contest Banner (Linear Bento Look) */}
+      <div className="relative overflow-hidden rounded-lg border border-white/[0.08] bg-[#121215] p-6 shadow-xl">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-mono font-medium text-emerald-600 dark:text-emerald-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              SQL Judge Platform • Fulgor Compiler Engine
+            <div className="inline-flex items-center gap-2 rounded-full bg-amber-500/10 border border-amber-500/20 px-3 py-1 text-xs font-mono font-medium text-amber-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+              SQL Judge Platform • Fulgor Engine
             </div>
-            <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 sm:text-3xl">
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl font-mono">
               High-Performance Multi-Dialect SQL Arena
             </h1>
-            <p className="max-w-2xl text-sm text-zinc-600 dark:text-zinc-400">
-              Master relational database queries across Microsoft SQL Server, PostgreSQL, MySQL, and SQLite.
-              Instant in-browser WASM firewall validation and cell-level visual result diffs.
+            <p className="max-w-2xl text-xs sm:text-sm text-zinc-400 leading-relaxed font-sans">
+              Master relational database queries across Microsoft SQL Server (T-SQL), PostgreSQL, MySQL, and SQLite.
+              Zero-allocation SIMD xxHash3 streaming diff with client-side WebAssembly firewall.
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto">
+          <div className="flex flex-col sm:flex-row gap-2.5 w-full md:w-auto font-mono text-xs">
             <Link href="/problems">
-              <Button className="w-full sm:w-auto gap-2">
+              <Button className="w-full sm:w-auto gap-2 bg-amber-500 hover:bg-amber-400 text-black font-bold h-9">
                 <Database className="h-4 w-4" />
-                Explore Problems
+                Problemset
               </Button>
             </Link>
             <Link href={`/contests/${activeContest.slug}/standings`}>
-              <Button variant="outline" className="w-full sm:w-auto gap-2">
-                <Trophy className="h-4 w-4 text-amber-500" />
-                Live Standings
+              <Button variant="outline" className="w-full sm:w-auto gap-2 border-white/10 bg-[#16161a] hover:bg-zinc-800 text-zinc-200 h-9">
+                <Trophy className="h-4 w-4 text-amber-400" />
+                Scoreboard
               </Button>
             </Link>
           </div>
@@ -58,44 +59,44 @@ export default async function PortalDashboardPage() {
       </div>
 
       {/* Grid: Contests & Top Elo Rankings */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Left 2 Cols: Running Contests & Problem Highlights */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className="lg:col-span-2 space-y-5">
           {/* Active Contest Card */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
+          <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Trophy className="h-5 w-5 text-amber-500" />
-                <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                <Trophy className="h-4 w-4 text-amber-500" />
+                <h2 className="text-sm font-bold text-zinc-100 font-mono">
                   Featured Contest
                 </h2>
               </div>
-              <Badge variant="success" className="font-mono text-[11px]">
-                ICPC Format
+              <Badge variant="success" className="font-mono text-[10px] py-0 px-2 font-bold uppercase">
+                {activeContest.rule_type} Format
               </Badge>
             </div>
 
-            <div className="border border-zinc-100 dark:border-zinc-800 rounded-lg p-4 bg-zinc-50/50 dark:bg-zinc-950/50 space-y-3">
+            <div className="border border-white/[0.06] rounded-md p-3.5 bg-[#16161a]/60 space-y-2.5">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">
+                  <h3 className="font-bold text-sm text-zinc-100 font-mono">
                     {activeContest.title}
                   </h3>
-                  <p className="text-xs text-zinc-500 mt-1 line-clamp-2">
+                  <p className="text-xs text-zinc-400 mt-1 line-clamp-2 leading-relaxed">
                     {activeContest.description_md}
                   </p>
                 </div>
                 <Link href={`/contests/${activeContest.slug}/standings`}>
-                  <Button size="sm" variant="default" className="text-xs shrink-0">
-                    Enter Arena
-                    <ArrowRight className="h-3.5 w-3.5 ml-1" />
+                  <Button size="sm" variant="default" className="text-xs font-mono font-bold shrink-0 bg-emerald-600 hover:bg-emerald-500 text-white h-8">
+                    Arena
+                    <ArrowRight className="h-3 w-3 ml-1" />
                   </Button>
                 </Link>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-zinc-500 pt-2 border-t border-zinc-200/60 dark:border-zinc-800/60">
-                <span className="flex items-center gap-1">
-                  <Clock className="h-3.5 w-3.5 text-zinc-400" />
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-zinc-400 pt-2 border-t border-white/[0.05]">
+                <span className="flex items-center gap-1 text-blue-400 font-medium">
+                  <Clock className="h-3 w-3" />
                   Freeze: Last 30m
                 </span>
                 <span>•</span>
@@ -107,54 +108,53 @@ export default async function PortalDashboardPage() {
           </div>
 
           {/* Quick Problemset Access */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
+          <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Database className="h-5 w-5 text-blue-500" />
-                <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                  Featured Problemset
+                <Database className="h-4 w-4 text-amber-500" />
+                <h2 className="text-sm font-bold text-zinc-100 font-mono">
+                  Curated SQL Challenges
                 </h2>
               </div>
-              <Link href="/problems" className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200">
+              <Link href="/problems" className="text-xs font-mono text-zinc-400 hover:text-amber-400">
                 View all ({problems.length}) →
               </Link>
             </div>
 
-            <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            <div className="divide-y divide-white/[0.04] border border-white/[0.06] rounded-md overflow-hidden bg-[#16161a]/40">
               {problems.slice(0, 4).map((p) => (
-                <div key={p.id} className="py-3 flex items-center justify-between gap-4 first:pt-0 last:pb-0">
+                <div key={p.id} className="p-3 flex items-center justify-between gap-4 hover:bg-zinc-800/30 transition-colors">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-zinc-500">
+                      <span className="font-mono text-xs font-bold text-amber-400">
                         {p.code}
                       </span>
                       <Link
                         href={`/workspace/${p.slug}`}
-                        className="text-sm font-medium hover:underline text-zinc-900 dark:text-zinc-100"
+                        className="text-xs sm:text-sm font-medium hover:underline text-zinc-200 hover:text-white"
                       >
                         {p.title}
                       </Link>
                       {p.is_solved && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1.5 items-center">
-                      <Badge
-                        variant={
+                    <div className="flex flex-wrap gap-1 items-center">
+                      <span
+                        className={`text-[10px] font-mono font-bold uppercase px-1.5 py-0.2 rounded ${
                           p.difficulty === 'easy'
-                            ? 'success'
+                            ? 'text-emerald-400 bg-emerald-500/10'
                             : p.difficulty === 'medium'
-                            ? 'warning'
-                            : 'danger'
-                        }
-                        className="text-[10px] py-0 px-1.5 capitalize font-mono"
+                            ? 'text-amber-400 bg-amber-500/10'
+                            : 'text-rose-400 bg-rose-500/10'
+                        }`}
                       >
                         {p.difficulty}
-                      </Badge>
+                      </span>
                       {p.tags.map((t) => (
                         <span
                           key={t.id}
-                          className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400 font-mono"
+                          className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800/80 text-zinc-400 font-mono border border-white/5"
                         >
                           {t.name}
                         </span>
@@ -162,7 +162,7 @@ export default async function PortalDashboardPage() {
                     </div>
                   </div>
                   <Link href={`/workspace/${p.slug}`}>
-                    <Button size="sm" variant="outline" className="text-xs font-mono h-8">
+                    <Button size="sm" variant="outline" className="text-xs font-mono h-7 border-white/10 hover:border-amber-500/50 hover:text-amber-300">
                       Solve
                     </Button>
                   </Link>
@@ -173,41 +173,42 @@ export default async function PortalDashboardPage() {
         </div>
 
         {/* Right Col: Top Rated Elo Standings & Telemetry */}
-        <div className="space-y-6">
-          {/* Top Rated Students (VNOI / Codeforces style) */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
+        <div className="space-y-5">
+          {/* Top Rated Students */}
+          <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+              <h2 className="text-sm font-bold text-zinc-100 font-mono flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-amber-500" />
-                Top Rated Elo
+                Grandmaster Elo
               </h2>
-              <span className="text-xs text-zinc-400 font-mono">Grandmasters</span>
+              <span className="text-[11px] text-zinc-500 font-mono">Rating</span>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-1 divide-y divide-white/[0.04]">
               {[
-                { rank: 1, name: 'Trần Đại Nghĩa', handle: 'sql_ninja', rating: 2150, color: 'text-red-500' },
-                { rank: 2, name: 'Nguyễn Thị Minh Khai', handle: 'query_master', rating: 1980, color: 'text-amber-500' },
-                { rank: 3, name: 'Lê Tuấn Anh', handle: 'le_tuan_anh', rating: 1820, color: 'text-purple-500' },
-                { rank: 4, name: 'Võ Hoàng Yến', handle: 'hoang_yen', rating: 1670, color: 'text-blue-500' },
-                { rank: 5, name: 'Phạm Đức Long', handle: 'long_pd', rating: 1540, color: 'text-emerald-500' },
+                { rank: 1, name: 'Trần Đại Nghĩa', handle: 'sql_ninja', rating: 2150, color: 'text-rose-400' },
+                { rank: 2, name: 'Nguyễn Thị Minh Khai', handle: 'query_master', rating: 1980, color: 'text-amber-400' },
+                { rank: 3, name: 'Lê Tuấn Anh', handle: 'le_tuan_anh', rating: 1820, color: 'text-purple-400' },
+                { rank: 4, name: 'Võ Hoàng Yến', handle: 'hoang_yen', rating: 1670, color: 'text-blue-400' },
+                { rank: 5, name: 'Phạm Đức Long', handle: 'long_pd', rating: 1540, color: 'text-emerald-400' },
               ].map((user) => (
                 <div
                   key={user.rank}
-                  className="flex items-center justify-between text-xs py-1.5 border-b border-zinc-100 dark:border-zinc-800/60 last:border-0"
+                  className="flex items-center justify-between text-xs py-2 pt-2"
                 >
                   <div className="flex items-center gap-2.5">
-                    <span className="w-4 font-mono font-bold text-zinc-400">
+                    <span className="w-4 font-mono font-bold text-zinc-500 text-center">
                       {user.rank}
                     </span>
                     <div className="flex flex-col">
-                      <span className={`font-semibold ${user.color}`}>
+                      <span className={`font-mono font-bold ${user.color} flex items-center gap-1`}>
                         {user.handle}
+                        {user.rank === 1 && <Flame className="h-3 w-3 fill-amber-500 text-amber-500" />}
                       </span>
                       <span className="text-[10px] text-zinc-500">{user.name}</span>
                     </div>
                   </div>
-                  <span className="font-mono font-bold text-zinc-700 dark:text-zinc-300">
+                  <span className="font-mono font-bold text-zinc-300">
                     {user.rating}
                   </span>
                 </div>
@@ -216,37 +217,40 @@ export default async function PortalDashboardPage() {
           </div>
 
           {/* Recent Global Submissions Stream */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/60 space-y-4">
+          <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100 flex items-center gap-2">
+              <h2 className="text-sm font-bold text-zinc-100 font-mono flex items-center gap-2">
                 <Code2 className="h-4 w-4 text-emerald-500" />
                 Live Submissions
               </h2>
-              <Link href="/submissions" className="text-xs text-zinc-500 hover:underline font-mono">
-                Feed →
+              <Link href="/submissions" className="text-xs text-zinc-500 hover:text-zinc-300 font-mono">
+                All →
               </Link>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {submissions.map((s) => (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between text-xs p-2 rounded-md bg-zinc-50 dark:bg-zinc-950 border border-zinc-100 dark:border-zinc-800/60"
+                  className="flex items-center justify-between text-xs p-2 rounded-md bg-[#16161a] border border-white/[0.05]"
                 >
-                  <div className="flex flex-col gap-0.5">
-                    <span className="font-semibold text-zinc-900 dark:text-zinc-200">
-                      {s.problem_code}
+                  <div className="flex flex-col gap-0.5 truncate pr-2">
+                    <span className="font-mono font-bold text-zinc-200 truncate">
+                      {s.problem_code} • {s.problem_title}
                     </span>
                     <span className="text-[10px] text-zinc-500 font-mono">
                       {s.dialect.toUpperCase()} • {s.username}
                     </span>
                   </div>
-                  <Badge
-                    variant={s.verdict === 'Accepted' ? 'success' : 'danger'}
-                    className="font-mono text-[10px] py-0"
+                  <span
+                    className={`font-mono text-[10px] font-bold px-1.5 py-0.2 rounded uppercase shrink-0 ${
+                      s.verdict === 'Accepted'
+                        ? 'text-emerald-400 bg-emerald-500/10'
+                        : 'text-rose-400 bg-rose-500/10'
+                    }`}
                   >
                     {s.verdict === 'Accepted' ? 'AC' : 'WA'}
-                  </Badge>
+                  </span>
                 </div>
               ))}
             </div>

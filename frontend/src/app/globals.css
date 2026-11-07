@@ -2,70 +2,137 @@
 
 @layer base {
   :root {
-    --background: #ffffff;
+    --background: #f8fafc;
     --foreground: #09090b;
     --card: #ffffff;
     --card-foreground: #09090b;
     --popover: #ffffff;
     --popover-foreground: #09090b;
-    --primary: #18181b;
-    --primary-foreground: #fafafa;
-    --secondary: #f4f4f5;
-    --secondary-foreground: #18181b;
-    --muted: #f4f4f5;
-    --muted-foreground: #71717a;
-    --accent: #f4f4f5;
-    --accent-foreground: #18181b;
-    --destructive: #ef4444;
-    --destructive-foreground: #fafafa;
-    --border: #e4e4e7;
-    --input: #e4e4e7;
-    --ring: #18181b;
+    --primary: #09090b;
+    --primary-foreground: #f8fafc;
+    --secondary: #f1f5f9;
+    --secondary-foreground: #09090b;
+    --muted: #f1f5f9;
+    --muted-foreground: #64748b;
+    --accent: #f59e0b;
+    --accent-foreground: #09090b;
+    --destructive: #f43f5e;
+    --destructive-foreground: #f8fafc;
+    --border: #e2e8f0;
+    --input: #e2e8f0;
+    --ring: #f59e0b;
     --radius: 0.5rem;
+
+    --canvas-bg: #f8fafc;
+    --panel-surface: #ffffff;
+    --panel-header: #f1f5f9;
+    --border-subtle: #e2e8f0;
   }
 
   .dark {
     --background: #09090b;
-    --foreground: #fafafa;
-    --card: #09090b;
-    --card-foreground: #fafafa;
-    --popover: #09090b;
-    --popover-foreground: #fafafa;
-    --primary: #fafafa;
-    --primary-foreground: #18181b;
-    --secondary: #18181b;
-    --secondary-foreground: #fafafa;
-    --muted: #18181b;
+    --foreground: #f4f4f5;
+    --card: #121215;
+    --card-foreground: #f4f4f5;
+    --popover: #121215;
+    --popover-foreground: #f4f4f5;
+    --primary: #f59e0b;
+    --primary-foreground: #09090b;
+    --secondary: #16161a;
+    --secondary-foreground: #f4f4f5;
+    --muted: #16161a;
     --muted-foreground: #a1a1aa;
-    --accent: #18181b;
-    --accent-foreground: #fafafa;
-    --destructive: #7f1d1d;
-    --destructive-foreground: #fafafa;
-    --border: #27272a;
-    --input: #27272a;
-    --ring: #d4d4d8;
+    --accent: #f59e0b;
+    --accent-foreground: #09090b;
+    --destructive: #f43f5e;
+    --destructive-foreground: #f4f4f5;
+    --border: rgba(255, 255, 255, 0.07);
+    --input: rgba(255, 255, 255, 0.07);
+    --ring: #f59e0b;
+
+    --canvas-bg: #09090b;
+    --panel-surface: #121215;
+    --panel-header: #16161a;
+    --border-subtle: rgba(255, 255, 255, 0.07);
   }
 }
 
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   min-height: 100dvh;
 }
 
-/* High-contrast scrollbars for IDE & Tables */
+code, kbd, samp, pre, .font-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Linear & Supabase Studio high-contrast scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3f3f46;
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #52525b;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Bento Glowing Resizer Handle Styles */
+.resizable-handle-horizontal {
+  width: 6px !important;
+  margin: 0 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+.resizable-handle-horizontal::after {
+  content: "";
+  width: 2px;
+  height: 24px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: all 0.15s ease;
+}
+.resizable-handle-horizontal:hover::after,
+.resizable-handle-horizontal[data-resize-handle-state="drag"]::after {
+  background: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+  height: 36px;
+  width: 3px;
+}
+
+.resizable-handle-vertical {
+  height: 6px !important;
+  margin: 1px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background: transparent;
+  transition: all 0.15s ease;
+}
+.resizable-handle-vertical::after {
+  content: "";
+  height: 2px;
+  width: 24px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  transition: all 0.15s ease;
+}
+.resizable-handle-vertical:hover::after,
+.resizable-handle-vertical[data-resize-handle-state="drag"]::after {
+  background: rgba(245, 158, 11, 0.85);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+  width: 36px;
+  height: 3px;
 }
