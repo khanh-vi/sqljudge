@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/*, "**/feat*"]
   pull_request:
     branches: [main]
 
@@ -10,11 +10,68 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  rust:
+    name: Rust Backend & Fulgor Engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
+
+      - name: Strict Clippy Check
+        run: cargo clippy --workspace --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+
+      - name: Run Test Suite
+        run: cargo test --workspace --all-targets
+
+      - name: Verify WASM Target
+        run: cargo check -p fulgor-wasm --target wasm32-unknown-unknown
+
+  frontend:
+    name: Frontend Portal & IDE Workspace
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: TypeScript Typecheck
+        run: npm run typecheck
+
+      - name: Next.js Production Build
+        run: npm run build
+
+  legacy-django:
+    name: Legacy Django Compatibility
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: legacy/django
     env:
-      # Chế độ dev: DB SQLite, chấm ngay trong tiến trình, không cần Redis/Postgres.
       JUDGE_EAGER: "1"
     steps:
       - uses: actions/checkout@v4
@@ -23,15 +80,16 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+          cache-dependency-path: legacy/django/requirements.txt
 
-      - name: Cài dependency
+      - name: Install Python Dependencies
         run: pip install -r requirements.txt
 
-      - name: Kiểm tra cấu hình Django
+      - name: Check Django Configuration
         run: python manage.py check
 
-      - name: Kiểm tra migration bị quên
+      - name: Check Missing Migrations
         run: python manage.py makemigrations --check --dry-run
 
-      - name: Chạy test
+      - name: Run Legacy Tests
         run: python manage.py test

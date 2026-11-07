@@ -5,9 +5,10 @@ use sqlparser::ast::{FromTable, Query, Statement, TableFactor, With};
 use sqlparser::dialect::{MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use std::collections::HashSet;
 
-/// Banned procedures and functions on Microsoft SQL Server.
+/// Dialect-specific banned procedures and functions.
 const BANNED_PROCEDURES: &[&str] = &[
     "xp_cmdshell",
+    "sp_configure",
     "sp_oacreate",
     "sp_oamethod",
     "sp_execute_external_script",
@@ -17,11 +18,34 @@ const BANNED_PROCEDURES: &[&str] = &[
     "fn_my_permissions",
     "pwdcompare",
     "pwdencrypt",
+    "pg_sleep",
+    "pg_read_file",
+    "pg_ls_dir",
+    "lo_import",
+    "lo_export",
+    "dblink",
+    "load_file",
+    "benchmark",
+    "sleep",
+    "load_extension",
+    "randomblob",
 ];
 
-/// Banned administrative and control-flow keywords.
-const BANNED_KEYWORDS: &[&str] = &["SHUTDOWN", "RECONFIGURE", "KILL", "WAITFOR", "DBCC"];
-
+/// Banned administrative, control-flow and file output keywords.
+const BANNED_KEYWORDS: &[&str] = &[
+    "SHUTDOWN",
+    "RECONFIGURE",
+    "KILL",
+    "WAITFOR",
+    "DBCC",
+    "BULK INSERT",
+    "INTO OUTFILE",
+    "INTO DUMPFILE",
+    "ATTACH DATABASE",
+    "ATTACH",
+    "DETACH",
+    "PRAGMA",
+];
 /// Result of static AST inspection.
 #[derive(Debug, Clone)]
 pub struct AnalysisResult {
@@ -121,9 +145,8 @@ pub fn inspect_statement(
         }
     }
 
-    // Compute simple structural AST fingerprint for anti-plagiarism
-    let ast_fingerprint = compute_ast_fingerprint(stmt);
-
+    // Compute structural AST fingerprint for anti-plagiarism
+    let ast_fingerprint = compute_ast_fingerprint_from_stmt(stmt);
     Ok(AnalysisResult {
         ast_fingerprint,
         referenced_tables,
@@ -237,14 +260,60 @@ fn validate_ast_safety(stmt: &Statement) -> Result<(), FulgorError> {
     Ok(())
 }
 
-fn compute_ast_fingerprint(stmt: &Statement) -> u64 {
-    // Generate structural hash based on normalized statement structure
-    let repr = match stmt {
-        Statement::Query(_) => "QUERY",
-        Statement::Insert { .. } => "INSERT",
-        Statement::Update { .. } => "UPDATE",
-        Statement::Delete { .. } => "DELETE",
-        _ => "OTHER",
-    };
-    xxhash_rust::xxh3::xxh3_64(repr.as_bytes())
+/// Computes a structural AST fingerprint based on normalized statement tokens.
+pub fn compute_ast_fingerprint_from_stmt(stmt: &Statement) -> u64 {
+    // Serialize AST structure and normalize whitespace
+    let raw = stmt.to_string();
+    normalize_and_hash_tokens(&raw)
+}
+
+/// Computes a 64-bit structural AST fingerprint for anti-plagiarism detection.
+#[must_use]
+pub fn compute_ast_fingerprint(sql: &str, dialect: Dialect) -> u64 {
+    let sanitized = crate::pre_lexer::sanitize_sql(sql);
+    let parser_dialect = get_parser_dialect(dialect);
+    match sqlparser::parser::Parser::parse_sql(&*parser_dialect, &sanitized) {
+        Ok(stmts) => {
+            if let Some(first) = stmts.first() {
+                compute_ast_fingerprint_from_stmt(first)
+            } else {
+                normalize_and_hash_tokens(&sanitized)
+            }
+        }
+        Err(_) => normalize_and_hash_tokens(&sanitized),
+    }
+}
+
+fn normalize_and_hash_tokens(raw: &str) -> u64 {
+    // Token-based normalization:
+    // 1. Collapse multiple whitespaces
+    // 2. Normalize keywords to uppercase
+    // 3. Strip string and numeric literals into placeholder tokens
+    let mut normalized = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut prev_was_space = false;
+
+    for ch in raw.chars() {
+        if ch == '\'' {
+            in_string = !in_string;
+            if !in_string {
+                normalized.push('?');
+            }
+            continue;
+        }
+        if in_string {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_was_space {
+                normalized.push(' ');
+                prev_was_space = true;
+            }
+        } else {
+            normalized.push(ch.to_ascii_uppercase());
+            prev_was_space = false;
+        }
+    }
+
+    xxhash_rust::xxh3::xxh3_64(normalized.as_bytes())
 }

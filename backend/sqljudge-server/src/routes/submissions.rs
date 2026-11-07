@@ -1,0 +1,266 @@
+//! Submission handling, rate limiting enforcement, and real-time SSE streaming.
+
+use axum::{
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::sse::{Event, KeepAlive, Sse},
+    Json,
+};
+use chrono::Utc;
+use fulgor_ast::{compute_ast_fingerprint, verify_and_rewrite};
+use fulgor_core::{Dialect, ProblemSpec, Verdict};
+use futures_util::stream::Stream;
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use crate::auth::AuthUser;
+use crate::models::SubmissionRecord;
+use crate::security::RateLimitVerdict;
+use crate::state::{AppState, SubmissionJob};
+
+#[derive(Debug, Deserialize)]
+pub struct SubmitSolutionRequest {
+    pub problem_id: i64,
+    pub contest_id: Option<i64>,
+    pub dialect: String,
+    pub source_code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SubmitSolutionResponse {
+    pub submission_id: i64,
+    pub verdict: Verdict,
+    pub message: Option<String>,
+}
+
+fn extract_client_ip(
+    headers: &HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Option<String> {
+    if let Some(cf_ip) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+    {
+        return Some(cf_ip.to_string());
+    }
+    if let Some(forwarded) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = forwarded.split(',').next() {
+            return Some(first.trim().to_string());
+        }
+    }
+    connect_info.map(|ci| ci.0.ip().to_string())
+}
+
+/// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.
+pub async fn submit_solution(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    Json(payload): Json<SubmitSolutionRequest>,
+) -> Result<Json<SubmitSolutionResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let client_ip = extract_client_ip(&headers, connect_info);
+
+    // 1. Multi-Tier Anti-Bot & Rate Limiting Enforcement
+    match state
+        .rate_limiter
+        .check_submission(auth_user.id, client_ip.as_deref())
+    {
+        RateLimitVerdict::ActiveJudgingInProgress => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "ACTIVE_JUDGING_IN_PROGRESS",
+                    "message": "You already have a submission currently being evaluated. Please wait for completion.",
+                })),
+            ));
+        }
+        RateLimitVerdict::UserThrottled { retry_after_secs } => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "RATE_LIMIT_EXCEEDED",
+                    "message": format!("Submission rate limit exceeded. Please wait {retry_after_secs}s before submitting again."),
+                    "retry_after_secs": retry_after_secs,
+                })),
+            ));
+        }
+        RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "SUBNET_RATE_LIMIT_EXCEEDED",
+                    "message": format!("Network subnet rate limit exceeded. Retry after {retry_after_secs}s."),
+                    "retry_after_secs": retry_after_secs,
+                })),
+            ));
+        }
+        RateLimitVerdict::Allowed => {}
+    }
+
+    // 2. Contest Access Gate Enforcement (if submitted inside a contest)
+    if let Some(cid) = payload.contest_id {
+        let contest_opt = {
+            let contests = crate::state::read_lock(&state.contests);
+            contests.values().find(|c| c.id == cid).cloned()
+        };
+
+        if let Some(contest) = contest_opt {
+            let now = Utc::now();
+            let is_admin_or_owner = auth_user.role.is_admin()
+                || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
+
+            if !is_admin_or_owner {
+                let participants = crate::state::read_lock(&state.contest_participants);
+                if !participants.contains(&(contest.id, auth_user.id)) {
+                    state.rate_limiter.release_judging(auth_user.id);
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error_code": "CONTEST_NOT_JOINED",
+                            "message": "You must join this contest before submitting solutions.",
+                            "contest_slug": contest.slug
+                        })),
+                    ));
+                }
+
+                if now < contest.start_time {
+                    state.rate_limiter.release_judging(auth_user.id);
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error_code": "CONTEST_NOT_STARTED",
+                            "message": "Contest has not started yet.",
+                            "contest_slug": contest.slug
+                        })),
+                    ));
+                }
+            }
+        }
+    }
+
+    // 3. Dialect parsing & AST Pre-flight validation (< 25 µs)
+    let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
+        state.rate_limiter.release_judging(auth_user.id);
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error_code": "INVALID_DIALECT", "message": e.to_string() })),
+        )
+    })?;
+
+    let problem_record = {
+        let problems = crate::state::read_lock(&state.problems);
+        problems.values().find(|p| p.id == payload.problem_id).cloned().ok_or_else(|| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error_code": "PROBLEM_NOT_FOUND", "message": "Problem not found." })),
+            )
+        })?
+    };
+
+    let problem_spec = ProblemSpec {
+        id: problem_record.id,
+        slug: problem_record.slug,
+        title: problem_record.title.clone(),
+        mode: problem_record.mode,
+        allowed_tables: problem_record.allowed_tables,
+        time_limit_ms: problem_record.time_limit_ms,
+        ..Default::default()
+    };
+
+    if let Err(e) = verify_and_rewrite(&payload.source_code, &problem_spec, dialect, "preview") {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                serde_json::json!({ "error_code": "AST_FIREWALL_VIOLATION", "message": e.to_string() }),
+            ),
+        ));
+    }
+
+    // 4. Compute structural AST fingerprint for plagiarism detection
+    let fingerprint = compute_ast_fingerprint(&payload.source_code, dialect);
+    let submission_id = Utc::now().timestamp_millis();
+
+    let record = SubmissionRecord {
+        id: submission_id,
+        user_id: auth_user.id,
+        username: auth_user.username.clone(),
+        problem_id: problem_spec.id,
+        problem_code: problem_record.code,
+        problem_title: problem_record.title,
+        contest_id: payload.contest_id,
+        dialect,
+        source_code: payload.source_code.clone(),
+        ast_fingerprint: Some(fingerprint),
+        verdict: Verdict::Pending,
+        score: 0,
+        passed_test_count: 0,
+        total_test_count: 1,
+        execution_time_ms: None,
+        submitter_ip: client_ip,
+        created_at: Utc::now(),
+    };
+
+    {
+        let mut subs = crate::state::write_lock(&state.submissions);
+        subs.push(record);
+    }
+
+    let job = SubmissionJob {
+        id: submission_id,
+        user_id: auth_user.id,
+        problem: problem_spec,
+        dialect,
+        source_code: payload.source_code,
+    };
+
+    state.job_sender.send_async(job).await.map_err(|e| {
+        state.rate_limiter.release_judging(auth_user.id);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error_code": "QUEUE_DISPATCH_FAILURE", "message": e.to_string() })),
+        )
+    })?;
+
+    Ok(Json(SubmitSolutionResponse {
+        submission_id,
+        verdict: Verdict::Pending,
+        message: Some("Submission successfully queued for evaluation.".to_string()),
+    }))
+}
+
+/// GET /api/v1/submissions/:id/stream — SSE real-time grading progress.
+pub async fn stream_submission_verdicts(
+    Path(id): Path<i64>,
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.event_broadcaster.subscribe();
+
+    let stream = async_stream::stream! {
+        while let Ok(event) = rx.recv().await {
+            if event.submission_id == id {
+                let json = serde_json::to_string(&event).unwrap_or_default();
+                yield Ok(Event::default().data(json));
+
+                if event.verdict.is_final() {
+                    break;
+                }
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+/// GET /api/v1/submissions — list recent submissions.
+pub async fn list_submissions(State(state): State<AppState>) -> Json<Vec<SubmissionRecord>> {
+    let subs = crate::state::read_lock(&state.submissions);
+    let mut list = subs.clone();
+    list.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+    list.truncate(50);
+    Json(list)
+}

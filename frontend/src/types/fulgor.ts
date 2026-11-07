@@ -7,7 +7,7 @@ export type SqlDialect = 'mssql' | 'postgres' | 'mysql' | 'sqlite';
 export type ProblemDifficulty = 'easy' | 'medium' | 'hard';
 export type ProblemMode = 'query_only' | 'dml_mutation';
 export type ScoringRule = 'icpc' | 'ioi';
-export type UserRole = 'student' | 'instructor' | 'admin';
+export type UserRole = 'member' | 'subadmin' | 'admin' | 'student' | 'instructor';
 
 export type SubmissionVerdict =
   | 'Pending'
@@ -190,6 +190,7 @@ export interface Contest {
   freeze_time?: string; // ISO (e.g. 30m before end)
   penalty_minutes: number;
   is_published: boolean;
+  is_joined?: boolean;
   problems: ContestProblem[];
 }
 

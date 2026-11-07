@@ -1,0 +1,2 @@
+# Redirect to legacy Django requirements for backward compatibility with root-level scripts
+-r legacy/django/requirements.txt

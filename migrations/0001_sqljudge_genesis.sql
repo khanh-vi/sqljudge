@@ -3,7 +3,7 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- ----------------------------------------------------------------------------
 -- 0. ENUMERATION TYPES
 -- ----------------------------------------------------------------------------
-CREATE TYPE user_role AS ENUM ('student', 'instructor', 'admin');
+CREATE TYPE user_role AS ENUM ('member', 'subadmin', 'admin');
 CREATE TYPE sql_dialect AS ENUM ('mssql', 'postgres', 'mysql', 'sqlite');
 CREATE TYPE problem_difficulty AS ENUM ('easy', 'medium', 'hard');
 CREATE TYPE problem_mode AS ENUM (
@@ -29,19 +29,23 @@ CREATE TYPE submission_verdict AS ENUM (
 );
 
 -- ============================================================================
--- MODULE 1: IDENTITY, USERS & ACADEMIC CLASSES (IAM & CLASSES)
+-- MODULE 1: IDENTITY, RBAC, USERS & ACADEMIC CLASSES
 -- ============================================================================
 
--- 1. Users Table
+-- 1. Users Table (3-Tier RBAC)
 CREATE TABLE users (
     id                  BIGSERIAL PRIMARY KEY,
     username            VARCHAR(50) UNIQUE NOT NULL,
     email               VARCHAR(120) UNIQUE NOT NULL,
-    student_code        VARCHAR(30) UNIQUE,             -- Student ID for academic grade reporting
+    student_code        VARCHAR(30) UNIQUE,             -- University Student ID (MSSV)
     full_name           VARCHAR(120) NOT NULL,
-    password_hash       TEXT NOT NULL,                  -- Hashed using Argon2id in Rust
-    role                user_role NOT NULL DEFAULT 'student',
+    organization        VARCHAR(255) DEFAULT 'University of Information Technology (UIT)',
+    password_hash       TEXT NOT NULL,                  -- Hashed using Argon2id
+    role                user_role NOT NULL DEFAULT 'member',
+    promoted_by         BIGINT REFERENCES users(id),    -- Audit trail when Admin promotes Member -> Subadmin
+    promoted_at         TIMESTAMPTZ,
     rating              INTEGER NOT NULL DEFAULT 1500,  -- Elo rating score (Codeforces / VNOI style)
+    max_rating          INTEGER NOT NULL DEFAULT 1500,
     solved_count        INTEGER NOT NULL DEFAULT 0,
     submission_count    INTEGER NOT NULL DEFAULT 0,
     is_active           BOOLEAN NOT NULL DEFAULT TRUE,
@@ -51,8 +55,21 @@ CREATE TABLE users (
 );
 CREATE INDEX idx_users_rating ON users(rating DESC);
 CREATE INDEX idx_users_student_code ON users(student_code) WHERE student_code IS NOT NULL;
+CREATE INDEX idx_users_role ON users(role);
 
--- 2. User Sessions & Refresh Tokens
+-- 2. Role Audit Logs Table
+CREATE TABLE role_audit_logs (
+    id                  BIGSERIAL PRIMARY KEY,
+    target_user_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    actor_admin_id      BIGINT NOT NULL REFERENCES users(id),
+    old_role            user_role NOT NULL,
+    new_role            user_role NOT NULL,
+    reason              TEXT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_role_audit_target ON role_audit_logs(target_user_id);
+
+-- 3. User Sessions & Refresh Tokens
 CREATE TABLE user_sessions (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id             BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -64,7 +81,7 @@ CREATE TABLE user_sessions (
 );
 CREATE INDEX idx_sessions_user_id ON user_sessions(user_id);
 
--- 3. Academic Classes Table (Classroom / Lab section management)
+-- 4. Academic Classes Table (Classroom / Lab section management)
 CREATE TABLE classes (
     id                  BIGSERIAL PRIMARY KEY,
     code                VARCHAR(50) UNIQUE NOT NULL,    -- e.g. 'IT004.O21.1' (Database Systems)
@@ -75,7 +92,7 @@ CREATE TABLE classes (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. Class Memberships Table
+-- 5. Class Memberships Table
 CREATE TABLE class_members (
     class_id            BIGINT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
     user_id             BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -87,7 +104,7 @@ CREATE TABLE class_members (
 -- MODULE 2: SANDBOX INFRASTRUCTURE & REUSABLE ENVIRONMENTS
 -- ============================================================================
 
--- 5. Sandbox Database Servers
+-- 6. Sandbox Database Servers
 CREATE TABLE sandbox_servers (
     id                  SERIAL PRIMARY KEY,
     name                VARCHAR(100) NOT NULL,          -- e.g. 'mssql-sandbox-node-01'
@@ -104,15 +121,13 @@ CREATE TABLE sandbox_servers (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 6. Database Environments / Base Schemas
--- Reusable base environments (e.g., 'Academic Management', 'Northwind', 'E-Commerce')
+-- 7. Database Environments / Base Schemas
 CREATE TABLE db_environments (
     id                  BIGSERIAL PRIMARY KEY,
     slug                VARCHAR(100) UNIQUE NOT NULL,   -- e.g. 'academic-management'
     name                VARCHAR(255) NOT NULL,          -- e.g. 'Academic Management Schema (8 Tables)'
     description_md      TEXT,
     allowed_tables      TEXT[] NOT NULL,                -- ['STUDENTS', 'CLASSES', 'COURSES', 'EXAM_RESULTS']
-    -- Column metadata for web ERD rendering and Monaco Editor autocompletion:
     schema_metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_by          BIGINT REFERENCES users(id),
     is_public           BOOLEAN NOT NULL DEFAULT TRUE,
@@ -120,14 +135,13 @@ CREATE TABLE db_environments (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 7. Physical Environment Datasets
--- Each environment contains 1 Public dataset and multiple Hidden datasets (edge cases, NULLs)
+-- 8. Physical Environment Datasets
 CREATE TABLE environment_datasets (
     id                  BIGSERIAL PRIMARY KEY,
     environment_id      BIGINT NOT NULL REFERENCES db_environments(id) ON DELETE CASCADE,
     dialect             sql_dialect NOT NULL,
     dataset_name        VARCHAR(100) NOT NULL,          -- e.g. 'Public Test #1', 'Hidden Test #2 (Edge & NULL)'
-    schema_namespace    VARCHAR(64) NOT NULL,           -- Actual schema name on MSSQL/PG: e.g. 'env12_ds1_pub'
+    schema_namespace    VARCHAR(64) NOT NULL,           -- Schema name on MSSQL/PG: e.g. 'env12_ds1_pub'
     is_public           BOOLEAN NOT NULL DEFAULT FALSE,
     weight_score        INTEGER NOT NULL DEFAULT 25,    -- Partial score weighting in IOI mode
     ddl_script          TEXT NOT NULL,                  -- Dialect-specific CREATE TABLE script
@@ -143,7 +157,7 @@ CREATE INDEX idx_env_datasets_lookup ON environment_datasets(environment_id, dia
 -- MODULE 3: PROBLEM BANK & PRE-COMPUTED EXPECTED HASHES
 -- ============================================================================
 
--- 8. Skill & Category Tags
+-- 9. Skill & Category Tags
 CREATE TABLE tags (
     id                  SERIAL PRIMARY KEY,
     slug                VARCHAR(60) UNIQUE NOT NULL,
@@ -151,7 +165,7 @@ CREATE TABLE tags (
     color_hex           VARCHAR(7) NOT NULL DEFAULT '#3B82F6'
 );
 
--- 9. Problems Table
+-- 10. Problems Table
 CREATE TABLE problems (
     id                  BIGSERIAL PRIMARY KEY,
     code                VARCHAR(30) UNIQUE NOT NULL,    -- Short problem identifier: e.g. 'QLGV01', 'NW_TOP10'
@@ -170,7 +184,7 @@ CREATE TABLE problems (
     time_limit_ms       INTEGER NOT NULL DEFAULT 2000,
     max_rows_limit      INTEGER NOT NULL DEFAULT 100000,
     override_allowed_tables TEXT[],                     -- Restrict to subset of environment tables if set
-    forbidden_ast_keywords  TEXT[] NOT NULL DEFAULT '{}', -- AST forbidden keywords (e.g. forbid 'TOP' to force 'RANK()')
+    forbidden_ast_keywords  TEXT[] NOT NULL DEFAULT '{}', -- AST forbidden keywords
     solution_queries    JSONB NOT NULL,                 -- Instructor solutions: {"mssql": "SELECT...", "postgres": "..."}
     verification_queries JSONB,                         -- State verification query when mode = 'dml_mutation'
     total_points        INTEGER NOT NULL DEFAULT 100,
@@ -184,24 +198,24 @@ CREATE TABLE problems (
 CREATE INDEX idx_problems_env ON problems(environment_id);
 CREATE INDEX idx_problems_visible ON problems(is_visible, difficulty);
 
--- 10. Problem Tags Junction
+-- 11. Problem Tags Junction
 CREATE TABLE problem_tags (
     problem_id          BIGINT NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
     tag_id              INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
     PRIMARY KEY (problem_id, tag_id)
 );
 
--- 11. Pre-Computed Expected Outputs per Dataset
+-- 12. Pre-Computed Expected Outputs per Dataset (SIMD xxHash3)
 CREATE TABLE problem_expected_outputs (
     id                  BIGSERIAL PRIMARY KEY,
     problem_id          BIGINT NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
     dataset_id          BIGINT NOT NULL REFERENCES environment_datasets(id) ON DELETE CASCADE,
     dialect             sql_dialect NOT NULL,
-    expected_columns    TEXT[] NOT NULL,                -- Reference query column headers
+    expected_columns    TEXT[] NOT NULL,
     expected_row_count  INTEGER NOT NULL,
     expected_hashes     BYTEA NOT NULL,                 -- Pre-computed Little-Endian u64 hashes via SIMD xxHash3 (8 bytes/row)
     expected_preview    JSONB NOT NULL,                 -- First 20 rows matrix (for diagnostic public diff view)
-    computed_time_ms    INTEGER NOT NULL,               -- Reference solution runtime baseline
+    computed_time_ms    INTEGER NOT NULL,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (problem_id, dataset_id, dialect)
 );
@@ -211,7 +225,7 @@ CREATE INDEX idx_expected_outputs_lookup ON problem_expected_outputs(problem_id,
 -- MODULE 4: CONTESTS & REAL-TIME STANDINGS
 -- ============================================================================
 
--- 12. Contests Table
+-- 13. Contests Table
 CREATE TABLE contests (
     id                  BIGSERIAL PRIMARY KEY,
     slug                VARCHAR(120) UNIQUE NOT NULL,
@@ -232,7 +246,7 @@ CREATE TABLE contests (
 );
 CREATE INDEX idx_contests_time ON contests(start_time, end_time);
 
--- 13. Contest Problems Junction
+-- 14. Contest Problems Junction
 CREATE TABLE contest_problems (
     contest_id          BIGINT NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
     problem_id          BIGINT NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
@@ -243,17 +257,17 @@ CREATE TABLE contest_problems (
     UNIQUE (contest_id, display_label)
 );
 
--- 14. Contest Participants
+-- 15. Contest Participants (Registration Gate)
 CREATE TABLE contest_participants (
     contest_id          BIGINT NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
     user_id             BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    is_official         BOOLEAN NOT NULL DEFAULT TRUE,  -- FALSE for virtual participants or instructors
+    is_official         BOOLEAN NOT NULL DEFAULT TRUE,
     registered_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_active_ip      INET,
     PRIMARY KEY (contest_id, user_id)
 );
 
--- 15. Real-Time Contest Standings (Database-cached for O(1) query response)
+-- 16. Real-Time Contest Standings
 CREATE TABLE contest_standings (
     contest_id          BIGINT NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
     user_id             BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -265,7 +279,7 @@ CREATE TABLE contest_standings (
 );
 CREATE INDEX idx_standings_rank ON contest_standings(contest_id, total_score DESC, total_penalty_sec ASC);
 
--- 16. Contest Clarifications / Q&A
+-- 17. Contest Clarifications / Q&A
 CREATE TABLE contest_clarifications (
     id                  BIGSERIAL PRIMARY KEY,
     contest_id          BIGINT NOT NULL REFERENCES contests(id) ON DELETE CASCADE,
@@ -283,7 +297,7 @@ CREATE TABLE contest_clarifications (
 -- MODULE 5: SUBMISSIONS & TEST EXECUTION TELEMETRY
 -- ============================================================================
 
--- 17. Submissions Table
+-- 18. Submissions Table
 CREATE TABLE submissions (
     id                  BIGSERIAL PRIMARY KEY,
     user_id             BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -298,10 +312,10 @@ CREATE TABLE submissions (
     total_test_count    INTEGER NOT NULL DEFAULT 0,
     execution_time_ms   INTEGER,
     failed_dataset_id   BIGINT REFERENCES environment_datasets(id),
-    error_message       TEXT,                           -- AST syntax or database execution error message
-    diff_payload        JSONB,                          -- Diagnostic preview table when failing public tests
+    error_message       TEXT,
+    diff_payload        JSONB,
     submitter_ip        INET,
-    judged_by_worker    VARCHAR(64),                    -- Identifier of the Rust Worker processing this submission
+    judged_by_worker    VARCHAR(64),
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     judged_at           TIMESTAMPTZ
 );
@@ -310,7 +324,7 @@ CREATE INDEX idx_submissions_contest ON submissions(contest_id, created_at DESC)
 CREATE INDEX idx_submissions_verdict_pending ON submissions(created_at ASC) WHERE verdict IN ('Pending', 'Judging');
 CREATE INDEX idx_submissions_plagiarism ON submissions(contest_id, problem_id, ast_fingerprint) WHERE contest_id IS NOT NULL;
 
--- 18. Per-Testcase Submission Results Table
+-- 19. Per-Testcase Submission Results Table
 CREATE TABLE submission_test_results (
     id                  BIGSERIAL PRIMARY KEY,
     submission_id       BIGINT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
