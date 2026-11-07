@@ -7,6 +7,24 @@ networks:
     internal: true # Strict internal network isolation (zero Internet access)
 
 services:
+  # SQL Judge Axum API Server
+  sqljudge_server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    container_name: sqljudge_api_server
+    restart: unless-stopped
+    environment:
+      RUST_LOG: "info"
+      DATABASE_URL: "postgres://fulgor_admin:${POSTGRES_PASSWORD:-FulgorSecurePass2026!}@postgres_system:5432/fulgor_db"
+    ports:
+      - "8080:8080"
+    networks:
+      - fulgor_public_net
+      - judge_sandbox_net
+    depends_on:
+      - postgres_system
+
   # Central Metadata Database
   postgres_system:
     image: postgres:16-alpine
@@ -18,7 +36,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-FulgorSecurePass2026!}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ../migrations/fulgor_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
+      - ../migrations/0001_sqljudge_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
     networks:
       - fulgor_public_net
     ports:

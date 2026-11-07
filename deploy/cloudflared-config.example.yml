@@ -1,0 +1,20 @@
+# Cloudflare Tunnel Configuration Example for SQL Judge & Fulgor Sandbox
+# Usage: cloudflared tunnel --config deploy/cloudflared-config.example.yml run <TUNNEL_NAME_OR_ID>
+
+tunnel: YOUR_TUNNEL_UUID_HERE
+credentials-file: /root/.cloudflared/YOUR_TUNNEL_UUID_HERE.json
+
+ingress:
+  # 1. Route API Server (Axum Rust Backend)
+  - hostname: api.yourdomain.com
+    service: http://localhost:8080
+    originRequest:
+      noTLSVerify: true
+      connectTimeout: 30s
+
+  # 2. (Optional) Zero-Trust SSH or Control plane
+  # - hostname: sandbox-ssh.yourdomain.com
+  #   service: ssh://localhost:22
+
+  # 3. Fallback 404 rule (Required by Cloudflare Tunnel)
+  - service: http_status:404
