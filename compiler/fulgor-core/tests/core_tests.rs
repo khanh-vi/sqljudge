@@ -93,7 +93,7 @@ fn test_models_serialization() {
 
 #[test]
 fn test_verification_output_constructors() {
-    let accepted = VerificationOutput::accepted(10, vec!["id".to_string()], 12);
+    let accepted = VerificationOutput::accepted(10, vec!["id".to_string()], None, 12);
     assert!(accepted.matched);
     assert_eq!(accepted.verdict, Verdict::Accepted);
 

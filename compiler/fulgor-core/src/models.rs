@@ -100,6 +100,7 @@ impl VerificationOutput {
     pub fn accepted(
         actual_row_count: usize,
         actual_columns: Vec<String>,
+        preview: Option<Vec<Vec<String>>>,
         execution_time_ms: u64,
     ) -> Self {
         Self {
@@ -107,7 +108,7 @@ impl VerificationOutput {
             matched: true,
             actual_row_count,
             actual_columns,
-            actual_preview: None,
+            actual_preview: preview,
             execution_time_ms,
             message: None,
         }
