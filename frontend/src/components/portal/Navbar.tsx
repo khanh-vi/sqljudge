@@ -18,14 +18,29 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { RolePreviewSwitcher } from '@/components/portal/RolePreviewSwitcher';
+import { getStoredUserRole } from '@/services/auth-role';
+import { UserRole } from '@/types/fulgor';
 
 export function Navbar() {
   const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
+  const [currentRole, setCurrentRole] = React.useState<UserRole>('admin');
 
   React.useEffect(() => {
     setMounted(true);
+    setCurrentRole(getStoredUserRole());
+
+    const handleRoleChange = (e: Event) => {
+      const customEvent = e as CustomEvent<UserRole>;
+      if (customEvent.detail) {
+        setCurrentRole(customEvent.detail);
+      }
+    };
+
+    window.addEventListener('auth-role-changed', handleRoleChange);
+    return () => window.removeEventListener('auth-role-changed', handleRoleChange);
   }, []);
 
   const navLinks = [
@@ -47,7 +62,7 @@ export function Navbar() {
               SQL Judge
             </span>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 dark:bg-zinc-900 text-[#005baa] dark:text-zinc-400 border border-blue-200 dark:border-white/10 font-semibold">
-              Fulgor Engine
+              Powered by Fulgor Engine v1.0
             </span>
           </Link>
 
@@ -84,20 +99,25 @@ export function Navbar() {
         </div>
 
         {/* Right Controls: Compact Host Icon, Theme Toggle & Single-Line Profile */}
+        {/* Right Controls: Role Preview Switcher, Host Icon (Subadmin/Admin only), Theme Toggle & Profile */}
         <div className="flex items-center gap-2.5">
-          {/* Compact Host Contest Shortcut */}
-          <Link href="/contests/create" className="hidden sm:inline-flex">
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 px-2.5 gap-1 text-xs font-mono border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 whitespace-nowrap"
-              title="Host or configure a contest"
-            >
-              <Plus className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-              <span>Host</span>
-            </Button>
-          </Link>
+          {/* RBAC Role Switcher */}
+          {mounted && <RolePreviewSwitcher />}
 
+          {/* Host Contest Shortcut — Visible only to Subadmin and Admin */}
+          {currentRole !== 'member' && (
+            <Link href="/contests/create" className="hidden sm:inline-flex">
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 px-2.5 gap-1 text-xs font-mono border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 whitespace-nowrap"
+                title="Host or configure a contest"
+              >
+                <Plus className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                <span>Host</span>
+              </Button>
+            </Link>
+          )}
           {/* Theme Toggle Button */}
           {mounted && (
             <Button

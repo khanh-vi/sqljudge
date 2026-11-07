@@ -2,8 +2,15 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Contest, ContestStanding } from '@/types/fulgor';
+import { Contest, ContestStanding, UserRole } from '@/types/fulgor';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ContestGateBanner } from '@/components/portal/ContestGateBanner';
+import {
+  getStoredUserRole,
+  isContestJoinedLocally,
+  markContestJoinedLocally,
+} from '@/services/auth-role';
 import {
   Trophy,
   Snowflake,
@@ -12,8 +19,10 @@ import {
   Sparkles,
   Flame,
   Radio,
+  Lock,
+  Unlock,
+  ShieldCheck,
 } from 'lucide-react';
-
 interface LiveScoreboardProps {
   contest: Contest;
   initialStandings: ContestStanding[];
@@ -28,7 +37,33 @@ export function LiveScoreboard({
   const [standings, setStandings] = React.useState<ContestStanding[]>(initialStandings);
   const [search, setSearch] = React.useState('');
   const [timeRemaining, setTimeRemaining] = React.useState('01:28:44');
+  const [role, setRole] = React.useState<UserRole>('admin');
+  const [isJoined, setIsJoined] = React.useState(false);
 
+  React.useEffect(() => {
+    setRole(getStoredUserRole());
+    setIsJoined(isContestJoinedLocally(contest.slug));
+
+    const handleRole = (e: Event) => {
+      const customEvent = e as CustomEvent<UserRole>;
+      if (customEvent.detail) setRole(customEvent.detail);
+    };
+
+    const handleJoined = (e: Event) => {
+      const customEvent = e as CustomEvent<string>;
+      if (customEvent.detail === contest.slug) setIsJoined(true);
+    };
+
+    window.addEventListener('auth-role-changed', handleRole);
+    window.addEventListener('contest-joined', handleJoined);
+    return () => {
+      window.removeEventListener('auth-role-changed', handleRole);
+      window.removeEventListener('contest-joined', handleJoined);
+    };
+  }, [contest.slug]);
+
+  const isPrivileged = role === 'subadmin' || role === 'admin';
+  const canView = isPrivileged || isJoined;
   // Simulated live countdown
   React.useEffect(() => {
     let secondsLeft = 5324;
@@ -78,6 +113,13 @@ export function LiveScoreboard({
 
   return (
     <div className="space-y-4">
+      {/* Registration Gate Banner */}
+      <ContestGateBanner
+        contestSlug={contest.slug}
+        contestTitle={contest.title}
+        onJoined={() => setIsJoined(true)}
+      />
+
       {/* Contest Ticker & Timer Header */}
       <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.07] bg-white dark:bg-[#121215] p-4 shadow-sm dark:shadow-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-colors">
         <div className="space-y-1">
@@ -93,6 +135,12 @@ export function LiveScoreboard({
             <span className="text-xs font-mono text-slate-500 dark:text-zinc-400">
               {contest.rule_type.toUpperCase()} Scoring
             </span>
+            {isPrivileged && (
+              <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded font-mono font-bold">
+                <ShieldCheck className="h-3 w-3" />
+                Unmasked God View ({role.toUpperCase()})
+              </span>
+            )}
           </div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-zinc-100 font-mono">
             {contest.title}
@@ -159,7 +207,30 @@ export function LiveScoreboard({
       </div>
 
       {/* Live Matrix Scoreboard Table (Sticky Rank & User Columns + Compact Square Cells w-16 h-12) */}
-      <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.07] bg-white dark:bg-[#121215] overflow-hidden shadow-sm dark:shadow-2xl">
+      <div className="relative rounded-xl border border-slate-200/90 dark:border-white/[0.07] bg-white dark:bg-[#121215] overflow-hidden shadow-sm dark:shadow-2xl">
+        {!canView && (
+          <div className="absolute inset-0 z-30 bg-white/75 dark:bg-zinc-950/80 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center space-y-3 font-mono">
+            <div className="p-3 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+              <Lock className="h-6 w-6" />
+            </div>
+            <h3 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
+              Scoreboard Access Locked (Registration Gate)
+            </h3>
+            <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-md font-sans">
+              As a <strong>Member</strong> contestant, you must register and join <em>{contest.title}</em> before the live rankings are unveiled.
+            </p>
+            <Button
+              onClick={() => {
+                markContestJoinedLocally(contest.slug);
+                setIsJoined(true);
+              }}
+              className="bg-amber-600 hover:bg-amber-500 text-white font-mono text-xs font-bold gap-1.5 cursor-pointer shadow-md"
+            >
+              <Unlock className="h-3.5 w-3.5" />
+              <span>Join Contest to Unlock Scoreboard</span>
+            </Button>
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse font-mono text-xs">
             <thead>
