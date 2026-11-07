@@ -15,7 +15,10 @@ import {
   StudentGrade,
   Submission,
   SubmissionProgressEvent,
+  UserProfile,
+  CreateContestInput,
 } from '../types/fulgor';
+import { mockUsers } from '../fixtures/users.fixture';
 import { mockProblems } from '../fixtures/problems.fixture';
 import { environmentsMap, quanLyGiaoVuSchema } from '../fixtures/environments.fixture';
 import {
@@ -68,8 +71,13 @@ export interface DataProvider {
   getStudentGrades(classCode: string): Promise<StudentGrade[]>;
 
   getSubmissions(limit?: number): Promise<Submission[]>;
-}
 
+  getUsers(search?: string): Promise<UserProfile[]>;
+
+  getUserByUsername(username: string): Promise<UserProfile | null>;
+
+  createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+}
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
 // ---------------------------------------------------------------------------
@@ -264,6 +272,58 @@ export class MockDataProvider implements DataProvider {
     await sleep(50);
     return this.submissionsHistory.slice(0, limit);
   }
+
+  async getUsers(search?: string): Promise<UserProfile[]> {
+    await sleep(40);
+    if (!search?.trim()) return mockUsers;
+    const q = search.toLowerCase();
+    return mockUsers.filter(
+      (u) =>
+        u.username.toLowerCase().includes(q) ||
+        u.full_name.toLowerCase().includes(q) ||
+        u.student_code?.toLowerCase().includes(q)
+    );
+  }
+
+  async getUserByUsername(username: string): Promise<UserProfile | null> {
+    await sleep(30);
+    const user = mockUsers.find((u) => u.username.toLowerCase() === username.toLowerCase());
+    return user || mockUsers[0];
+  }
+
+  async createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }> {
+    await sleep(120);
+    const id = 300 + Math.floor(Math.random() * 500);
+    const problems = input.problem_ids.map((pid, idx) => {
+      const prob = mockProblems.find((p) => p.id === pid) ?? mockProblems[0];
+      return {
+        problem_id: prob.id,
+        display_label: String.fromCharCode(65 + idx),
+        title: prob.title,
+        slug: prob.slug,
+        points: 100,
+        sort_order: idx + 1,
+      };
+    });
+
+    const newContest: Contest = {
+      id,
+      slug: input.slug,
+      title: input.title,
+      description_md: input.description_md,
+      rule_type: input.rule_type,
+      allowed_dialects: input.allowed_dialects,
+      start_time: input.start_time,
+      end_time: input.end_time,
+      freeze_time: input.freeze_time,
+      penalty_minutes: input.penalty_minutes,
+      is_published: true,
+      problems,
+    };
+
+    mockContests.unshift(newContest);
+    return { contestId: id, slug: input.slug };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -402,6 +462,29 @@ export class AxumApiDataProvider implements DataProvider {
   async getSubmissions(limit = 20): Promise<Submission[]> {
     const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}`);
     if (!res.ok) throw new Error('Failed to fetch submissions');
+    return res.json();
+  }
+
+  async getUsers(search?: string): Promise<UserProfile[]> {
+    const params = search ? `?search=${encodeURIComponent(search)}` : '';
+    const res = await fetch(`${this.baseUrl}/api/v1/users${params}`);
+    if (!res.ok) throw new Error('Failed to fetch users');
+    return res.json();
+  }
+
+  async getUserByUsername(username: string): Promise<UserProfile | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/users/${username}`);
+    if (!res.ok) return null;
+    return res.json();
+  }
+
+  async createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error('Failed to create contest');
     return res.json();
   }
 }

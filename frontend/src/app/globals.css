@@ -2,30 +2,31 @@
 
 @layer base {
   :root {
+    /* UIT Standard White & Blue Palette (Đại học Công nghệ Thông tin - ĐHQG-HCM) */
     --background: #f8fafc;
-    --foreground: #09090b;
+    --foreground: #0f172a;
     --card: #ffffff;
-    --card-foreground: #09090b;
+    --card-foreground: #0f172a;
     --popover: #ffffff;
-    --popover-foreground: #09090b;
-    --primary: #09090b;
-    --primary-foreground: #f8fafc;
-    --secondary: #f1f5f9;
-    --secondary-foreground: #09090b;
+    --popover-foreground: #0f172a;
+    --primary: #005baa; /* Official UIT Blue */
+    --primary-foreground: #ffffff;
+    --secondary: #eef6ff; /* Soft UIT Ice Blue */
+    --secondary-foreground: #005baa;
     --muted: #f1f5f9;
     --muted-foreground: #64748b;
-    --accent: #f59e0b;
-    --accent-foreground: #09090b;
-    --destructive: #f43f5e;
-    --destructive-foreground: #f8fafc;
+    --accent: #0284c7; /* UIT Sky Accent */
+    --accent-foreground: #ffffff;
+    --destructive: #ef4444;
+    --destructive-foreground: #ffffff;
     --border: #e2e8f0;
     --input: #e2e8f0;
-    --ring: #f59e0b;
+    --ring: #005baa;
     --radius: 0.5rem;
 
     --canvas-bg: #f8fafc;
     --panel-surface: #ffffff;
-    --panel-header: #f1f5f9;
+    --panel-header: #f8fafc;
     --border-subtle: #e2e8f0;
   }
 
@@ -77,10 +78,16 @@ code, kbd, samp, pre, .font-mono {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(148, 163, 184, 0.35);
   border-radius: 4px;
 }
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+}
 ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.55);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.22);
 }
 

@@ -119,6 +119,35 @@ async function runQaSuite() {
   const variant = getExperimentVariant('workspace-diff-layout');
   assert(variant === 'tabs' || variant === 'side-by-side', `Variant assigned correctly: ${variant}`);
 
+  // Test 8: Members Leaderboard & User Profiles
+  console.log('\n--- Test Suite 8: Members Leaderboard & Profiles ---');
+  const allUsers = await provider.getUsers();
+  assert(allUsers.length >= 10, `Loaded ${allUsers.length} community members (expected >= 10)`);
+  assert(allUsers[0].rating >= 2100, 'Top user has Grandmaster rating >= 2100');
+  assert(allUsers[0].organization.includes('UIT'), 'Member has UIT affiliation');
+
+  const profile = await provider.getUserByUsername('sql_ninja');
+  assert(profile !== null && profile.username === 'sql_ninja', 'Retrieved profile for sql_ninja');
+  assert(profile?.skill_competencies.length === 5, 'User profile has 5 SQL skill competencies');
+
+  // Test 9: Subadmin Contest Creation
+  console.log('\n--- Test Suite 9: Subadmin Contest Creation ---');
+  const newContestResult = await provider.createContest({
+    title: 'QA Automated Midterm Contest 2026',
+    slug: 'qa-automated-midterm-contest-2026',
+    description_md: 'Automated test contest created by QA suite.',
+    rule_type: 'icpc',
+    allowed_dialects: ['mssql', 'postgres'],
+    start_time: new Date().toISOString(),
+    end_time: new Date(Date.now() + 7200000).toISOString(),
+    freeze_time: new Date(Date.now() + 5400000).toISOString(),
+    penalty_minutes: 20,
+    problem_ids: [1, 2],
+  });
+  assert(newContestResult.contestId > 0, `Created contest with ID: ${newContestResult.contestId}`);
+  const createdContest = await provider.getContestBySlug('qa-automated-midterm-contest-2026');
+  assert(createdContest !== null, 'Retrieved newly created contest from provider');
+
   console.log('\n======================================================');
   console.log('🎉 ALL QA/QC CHECKS PASSED SUCCESSFULLY WITH 0 ERRORS');
   console.log('======================================================\n');

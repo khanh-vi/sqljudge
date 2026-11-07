@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { getDataProvider } from '@/services/data-provider';
 import { LiveScoreboard } from '@/components/portal/LiveScoreboard';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Trophy } from 'lucide-react';
+import { ArrowLeft, Trophy, FileText, Activity } from 'lucide-react';
 
 interface StandingsPageProps {
   params: Promise<{ slug: string }>;
@@ -22,30 +22,22 @@ export default async function StandingsPage({ params }: StandingsPageProps) {
   const standings = await provider.getContestStandings(slug);
 
   return (
-    <div className="space-y-5 font-sans">
-      {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Link
-              href={`/contests/${contest.slug}`}
-              className="text-xs font-mono text-zinc-400 hover:text-zinc-100 flex items-center gap-1 transition-colors"
-            >
-              <ArrowLeft className="h-3 w-3" />
-              Contest Overview
-            </Link>
-          </div>
-          <h1 className="text-lg font-bold tracking-tight text-zinc-100 font-mono flex items-center gap-2">
-            <Trophy className="h-4 w-4 text-amber-500" />
-            <span>{contest.title}</span>
-            <span className="text-zinc-500 font-normal">• Live Scoreboard</span>
-          </h1>
-        </div>
-
-        <Link href={`/contests/${contest.slug}`}>
-          <Button variant="outline" size="sm" className="text-xs font-mono h-7 border-white/10 hover:bg-zinc-800 text-zinc-300">
-            Problem List
-          </Button>
+    <div className="space-y-6 font-sans">
+      {/* Unified Contest Sub-Nav Tab Bar */}
+      <div className="flex items-center gap-2 border-b border-zinc-200/80 dark:border-white/[0.08] pb-2 font-mono text-xs select-none">
+        <Link
+          href={`/contests/${contest.slug}`}
+          className="px-3.5 py-1.5 rounded-md font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors flex items-center gap-1.5"
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span>Overview & Problems ({contest.problems.length})</span>
+        </Link>
+        <Link
+          href={`/contests/${contest.slug}/standings`}
+          className="px-3.5 py-1.5 rounded-md font-bold bg-blue-50 text-[#005baa] dark:bg-zinc-800 dark:text-zinc-100 border border-blue-200/80 dark:border-white/5 flex items-center gap-1.5 shadow-xs"
+        >
+          <Activity className="h-3.5 w-3.5 text-emerald-500" />
+          <span>Live Scoreboard</span>
         </Link>
       </div>
 

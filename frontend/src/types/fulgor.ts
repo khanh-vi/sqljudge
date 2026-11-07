@@ -274,3 +274,45 @@ export interface SubmissionProgressEvent {
   message?: string;
   diff?: ResultSetDiff;
 }
+
+// ---------------------------------------------------------------------------
+// 8. User Profile & Community Rankings Models (VNOI / LQDOJ Style)
+// ---------------------------------------------------------------------------
+export interface UserProfile {
+  id: number;
+  username: string;
+  full_name: string;
+  student_code?: string;
+  organization: string;
+  rating: number;
+  max_rating: number;
+  rank_title: string;
+  solved_count: number;
+  submission_count: number;
+  role: UserRole;
+  join_date: string;
+  solved_breakdown: {
+    easy: number;
+    medium: number;
+    hard: number;
+  };
+  skill_competencies: {
+    skill: string;
+    solved: number;
+    total: number;
+    percentage: number;
+  }[];
+}
+
+export interface CreateContestInput {
+  title: string;
+  slug: string;
+  description_md: string;
+  rule_type: ScoringRule;
+  allowed_dialects: SqlDialect[];
+  start_time: string;
+  end_time: string;
+  freeze_time?: string;
+  penalty_minutes: number;
+  problem_ids: number[];
+}
