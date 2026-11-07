@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @layer base {
   :root {
     /* UIT Standard White & Blue Palette (Đại học Công nghệ Thông tin - ĐHQG-HCM) */
