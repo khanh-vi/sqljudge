@@ -3,12 +3,12 @@
  * Exercises all data providers, fixtures, A/B testing logic, and AST validation rules
  */
 
-import { getDataProvider, MockDataProvider } from '../src/services/data-provider.ts';
-import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture.ts';
-import { mockProblems } from '../src/fixtures/problems.fixture.ts';
-import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture.ts';
-import { mockClassrooms, mockStudentGrades } from '../src/fixtures/classes.fixture.ts';
-import { REGISTERED_EXPERIMENTS, getExperimentVariant } from '../src/services/ab-testing.ts';
+import { getDataProvider, MockDataProvider } from '../src/services/data-provider';
+import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture';
+import { mockProblems } from '../src/fixtures/problems.fixture';
+import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture';
+import { mockClassrooms, mockStudentGrades } from '../src/fixtures/classes.fixture';
+import { REGISTERED_EXPERIMENTS, getExperimentVariant } from '../src/services/ab-testing';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -46,8 +46,8 @@ async function runQaSuite() {
 
   const hocVienTable = quanLyGiaoVuSchema.tables.find((t) => t.name === 'HOCVIEN');
   assert(hocVienTable !== undefined, 'HOCVIEN table exists');
-  assert(hocVienTable?.columns.some((c) => c.name === 'MAHV' && c.is_pk), 'HOCVIEN.MAHV is marked as PK');
-  assert(hocVienTable?.columns.some((c) => c.name === 'MALOP' && c.is_fk), 'HOCVIEN.MALOP is marked as FK');
+  assert(Boolean(hocVienTable?.columns.some((c) => c.name === 'MAHV' && c.is_pk)), 'HOCVIEN.MAHV is marked as PK');
+  assert(Boolean(hocVienTable?.columns.some((c) => c.name === 'MALOP' && c.is_fk)), 'HOCVIEN.MALOP is marked as FK');
   assert(
     hocVienTable?.sample_rows !== undefined && hocVienTable.sample_rows.length >= 3,
     'HOCVIEN contains sample rows for instant preview'
