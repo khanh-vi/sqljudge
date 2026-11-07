@@ -9,11 +9,8 @@ export const mockContests: Contest[] = [
   {
     id: 101,
     slug: 'fulgor-national-sql-cup-2026',
-    title: 'Fulgor National SQL Cup 2026 (ICPC Format)',
-    description_md: `Welcome to the Fulgor National SQL Programming Cup.
-- **Rules:** ICPC Scoring (20 minutes penalty per rejected submission before AC).
-- **Freeze:** Scoreboard freezes 30 minutes before contest end.
-- **Dialects:** MS SQL Server, PostgreSQL, MySQL, SQLite.`,
+    title: 'Fulgor National SQL Cup 2026',
+    description_md: 'National inter-university competitive SQL programming tournament. Evaluated on 4 challenging multi-table schemas with live scoreboard streaming and 30-minute freeze.',
     rule_type: 'icpc',
     allowed_dialects: ['mssql', 'postgres', 'mysql', 'sqlite'],
     start_time: '2026-11-07T08:00:00Z',
@@ -59,14 +56,12 @@ export const mockContests: Contest[] = [
   {
     id: 102,
     slug: 'uit-database-systems-lab-exam',
-    title: 'IT004 Database Systems Practical Exam (IOI Scoring)',
-    description_md: `Midterm practical SQL examination for university classes.
-- **Rules:** IOI Scoring (Partial points awarded per testcase weight).
-- **Time Limit:** 90 minutes.`,
+    title: 'IT004 Database Systems Practical Exam',
+    description_md: 'Midterm practical laboratory examination for undergraduate computer science students. Partial points awarded per testcase weight under IOI scoring rules.',
     rule_type: 'ioi',
     allowed_dialects: ['mssql', 'postgres', 'sqlite'],
-    start_time: '2026-11-10T01:30:00Z',
-    end_time: '2026-11-10T03:00:00Z',
+    start_time: '2026-11-15T01:30:00Z',
+    end_time: '2026-11-15T03:00:00Z',
     penalty_minutes: 0,
     is_published: true,
     problems: [
@@ -85,6 +80,60 @@ export const mockContests: Contest[] = [
         slug: 'top-10-spending-customers-cte',
         points: 100,
         sort_order: 2,
+      },
+    ],
+  },
+  {
+    id: 103,
+    slug: 'fulgor-autumn-qualifier-2026',
+    title: 'Fulgor Autumn Qualifier 2026',
+    description_md: 'Preliminary qualification round for national university finalists. Covered advanced window ranking and relational algebra queries.',
+    rule_type: 'icpc',
+    allowed_dialects: ['mssql', 'postgres', 'mysql', 'sqlite'],
+    start_time: '2026-10-20T08:00:00Z',
+    end_time: '2026-10-20T11:00:00Z',
+    freeze_time: '2026-10-20T10:30:00Z',
+    penalty_minutes: 20,
+    is_published: true,
+    problems: [
+      {
+        problem_id: 1,
+        display_label: 'A',
+        title: 'Top Student by GPA in Each Class',
+        slug: 'student-highest-gpa-by-class',
+        points: 100,
+        sort_order: 1,
+      },
+      {
+        problem_id: 2,
+        display_label: 'B',
+        title: 'Instructors Teaching Every Subject in Department',
+        slug: 'teachers-all-subjects-division',
+        points: 100,
+        sort_order: 2,
+      },
+    ],
+  },
+  {
+    id: 104,
+    slug: 'relational-database-speedrun-2026',
+    title: 'Relational Database Speedrun Challenge',
+    description_md: 'Lightning-fast 60-minute sprint focusing on optimal query performance and CTE navigation across Northwind e-commerce datasets.',
+    rule_type: 'icpc',
+    allowed_dialects: ['mssql', 'postgres'],
+    start_time: '2026-10-05T14:00:00Z',
+    end_time: '2026-10-05T15:00:00Z',
+    freeze_time: '2026-10-05T14:45:00Z',
+    penalty_minutes: 10,
+    is_published: true,
+    problems: [
+      {
+        problem_id: 3,
+        display_label: 'A',
+        title: 'Top 10 High-Value Customers (Northwind)',
+        slug: 'top-10-spending-customers-cte',
+        points: 100,
+        sort_order: 1,
       },
     ],
   },

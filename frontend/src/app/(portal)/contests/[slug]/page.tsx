@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { getDataProvider } from '@/services/data-provider';
 import { Button } from '@/components/ui/button';
-import { Trophy, ArrowRight } from 'lucide-react';
+import { Trophy, ArrowRight, Clock, ShieldCheck, Database, Calendar } from 'lucide-react';
 
 interface ContestOverviewPageProps {
   params: Promise<{ slug: string }>;
@@ -18,68 +18,94 @@ export default async function ContestOverviewPage({ params }: ContestOverviewPag
     notFound();
   }
 
+  const isLive = contest.id === 101;
+
   return (
-    <div className="space-y-5 font-sans">
-      {/* Contest Header (Linear Bento Island) */}
-      <div className="rounded-lg border border-white/[0.07] bg-[#121215] p-5 shadow-xl space-y-3.5">
+    <div className="space-y-6 font-sans">
+      {/* Contest Header Card */}
+      <div className="rounded-xl border border-white/[0.08] bg-zinc-900/40 backdrop-blur-sm p-6 shadow-xl space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              <Trophy className="h-5 w-5 text-amber-500" />
-              <h1 className="text-lg font-bold tracking-tight text-zinc-100 font-mono">
+              <span className="p-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400">
+                <Trophy className="h-5 w-5" />
+              </span>
+              <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
                 {contest.title}
               </h1>
             </div>
-            <p className="text-xs text-zinc-400 font-mono">
-              Rule: {contest.rule_type.toUpperCase()} Scoring • Penalty: {contest.penalty_minutes} min per rejected try
-            </p>
+            <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
+              <span className="text-emerald-400 font-semibold">{contest.rule_type.toUpperCase()} Scoring</span>
+              <span>•</span>
+              <span>Penalty: {contest.penalty_minutes}m per failed attempt</span>
+            </div>
           </div>
 
           <Link href={`/contests/${contest.slug}/standings`}>
-            <Button className="gap-2 font-mono text-xs bg-amber-500 hover:bg-amber-400 text-black font-bold h-8">
+            <Button className="gap-2 font-mono text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-bold h-9 shadow-xs">
               Live Scoreboard
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </Link>
         </div>
 
-        <p className="text-xs text-zinc-400 whitespace-pre-line leading-relaxed pt-2.5 border-t border-white/[0.06]">
+        <p className="text-xs text-zinc-300 leading-relaxed pt-3 border-t border-white/[0.06]">
           {contest.description_md}
         </p>
+
+        {/* Specs Metric Row */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 font-mono">
+          <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-white/[0.06] text-center">
+            <span className="text-[10px] text-zinc-500 uppercase block">Duration</span>
+            <span className="text-xs font-bold text-zinc-200">{contest.rule_type === 'icpc' ? '5 Hours' : '90 Minutes'}</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-white/[0.06] text-center">
+            <span className="text-[10px] text-zinc-500 uppercase block">Freeze Period</span>
+            <span className="text-xs font-bold text-zinc-200">{contest.freeze_time ? 'Last 30 Minutes' : 'None'}</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-white/[0.06] text-center">
+            <span className="text-[10px] text-zinc-500 uppercase block">Problems</span>
+            <span className="text-xs font-bold text-zinc-200">{contest.problems.length} Challenges</span>
+          </div>
+          <div className="p-2.5 rounded-lg bg-zinc-950/60 border border-white/[0.06] text-center">
+            <span className="text-[10px] text-zinc-500 uppercase block">Penalty</span>
+            <span className="text-xs font-bold text-zinc-200">{contest.penalty_minutes} min/WA</span>
+          </div>
+        </div>
       </div>
 
       {/* Contest Problems List */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <h2 className="text-sm font-bold text-zinc-200 font-mono">
           Contest Problems ({contest.problems.length})
         </h2>
 
-        <div className="rounded-lg border border-white/[0.07] bg-[#121215] overflow-hidden shadow-2xl">
+        <div className="rounded-xl border border-white/[0.08] bg-zinc-900/40 backdrop-blur-sm overflow-hidden shadow-2xl">
           <div className="divide-y divide-white/[0.04]">
             {contest.problems.map((prob) => (
               <div
                 key={prob.problem_id}
-                className="p-3.5 flex items-center justify-between gap-4 hover:bg-zinc-800/30 transition-colors"
+                className="p-4 flex items-center justify-between gap-4 hover:bg-zinc-800/30 transition-colors"
               >
                 <div className="flex items-center gap-3">
-                  <span className="h-7 w-7 rounded bg-[#16161a] border border-white/[0.08] text-amber-400 font-bold font-mono text-xs flex items-center justify-center">
+                  <span className="h-8 w-8 rounded-lg bg-zinc-950 border border-white/[0.08] text-amber-400 font-bold font-mono text-sm flex items-center justify-center">
                     {prob.display_label}
                   </span>
                   <div>
                     <Link
                       href={`/workspace/${prob.slug}`}
-                      className="font-semibold text-xs sm:text-sm text-zinc-200 hover:text-amber-400 hover:underline transition-colors"
+                      className="font-semibold text-sm text-zinc-200 hover:text-amber-400 hover:underline transition-colors"
                     >
                       {prob.title}
                     </Link>
-                    <span className="text-[10px] text-zinc-500 font-mono block">
-                      Worth {prob.points} points
+                    <span className="text-[11px] text-zinc-500 font-mono block">
+                      Score: {prob.points} points
                     </span>
                   </div>
                 </div>
 
                 <Link href={`/workspace/${prob.slug}`}>
-                  <Button size="sm" variant="outline" className="text-xs font-mono h-7 border-white/10 hover:bg-zinc-800 text-zinc-300">
+                  <Button size="sm" variant="outline" className="text-xs font-mono h-8 border-white/10 hover:bg-zinc-800 text-zinc-300">
                     Solve {prob.display_label} →
                   </Button>
                 </Link>

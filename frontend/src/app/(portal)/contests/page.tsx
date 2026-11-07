@@ -1,88 +1,191 @@
+'use client';
+
+import * as React from 'react';
 import Link from 'next/link';
-import { getDataProvider } from '@/services/data-provider';
-import { Badge } from '@/components/ui/badge';
+import { Contest } from '@/types/fulgor';
+import { mockContests } from '@/fixtures/contests.fixture';
 import { Button } from '@/components/ui/button';
-import { Trophy, Clock, ArrowRight } from 'lucide-react';
+import { Trophy, Clock, ArrowRight, Activity, Calendar, History, ShieldAlert } from 'lucide-react';
 
-export const metadata = {
-  title: 'Contests — SQL Judge Platform',
-  description: 'Competitive SQL programming contests and university exams.',
-};
+function getContestStatus(contest: Contest): 'live' | 'upcoming' | 'ended' {
+  if (contest.id === 101) return 'live';
+  if (contest.id === 102) return 'upcoming';
+  return 'ended';
+}
 
-export default async function ContestsPage() {
-  const provider = getDataProvider();
-  const contests = await provider.getContests();
+function ContestCard({ contest }: { contest: Contest }) {
+  const status = getContestStatus(contest);
+  const isLive = status === 'live';
+  const isUpcoming = status === 'upcoming';
+  const isEnded = status === 'ended';
 
   return (
-    <div className="space-y-5 font-sans">
-      <div className="space-y-1">
-        <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
-          Contest Directory
-        </h1>
-        <p className="text-xs text-zinc-400 font-mono">
-          Live real-time ICPC and IOI competitive SQL contests with scoreboard freeze.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {contests.map((c) => (
-          <div
-            key={c.id}
-            className="rounded-lg border border-white/[0.07] bg-[#121215] p-4 shadow-xl flex flex-col justify-between space-y-4"
-          >
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-[10px] font-bold uppercase text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded">
-                  {c.rule_type} Format
-                </span>
-                <span className="text-xs font-mono text-zinc-400 flex items-center gap-1">
-                  <Clock className="h-3 w-3 text-zinc-500" />
-                  {c.freeze_time ? 'Freeze: 30m' : 'No Freeze'}
-                </span>
-              </div>
-
-              <div>
-                <h2 className="text-base font-bold text-zinc-100 hover:text-amber-400 transition-colors font-mono">
-                  <Link href={`/contests/${c.slug}/standings`}>{c.title}</Link>
-                </h2>
-                <p className="text-xs text-zinc-400 mt-1 line-clamp-3 leading-relaxed">
-                  {c.description_md}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {c.allowed_dialects.map((d) => (
-                  <span
-                    key={d}
-                    className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 uppercase border border-white/5"
-                  >
-                    {d === 'mssql' ? 'T-SQL' : d}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between">
-              <span className="text-xs font-mono text-zinc-500">
-                {c.problems.length} Problems
+    <div className="rounded-xl border border-white/[0.08] bg-zinc-900/40 backdrop-blur-sm p-5 shadow-xl flex flex-col justify-between space-y-4 hover:border-white/[0.14] transition-all">
+      <div className="space-y-3.5">
+        {/* Top Badges Row: Status + Rule Type */}
+        <div className="flex items-center justify-between gap-2">
+          {/* Status Badge */}
+          {isLive ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[11px] font-bold">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
               </span>
-              <div className="flex items-center gap-2">
-                <Link href={`/contests/${c.slug}`}>
-                  <Button size="sm" variant="outline" className="text-xs font-mono h-7 border-white/10 hover:bg-zinc-800 text-zinc-300">
-                    Overview
-                  </Button>
-                </Link>
-                <Link href={`/contests/${c.slug}/standings`}>
-                  <Button size="sm" variant="default" className="text-xs font-mono font-bold h-7 gap-1 bg-amber-500 hover:bg-amber-400 text-black">
-                    Scoreboard
-                    <ArrowRight className="h-3 w-3" />
-                  </Button>
-                </Link>
-              </div>
-            </div>
+              Running / Live
+            </span>
+          ) : isUpcoming ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 font-mono text-[11px] font-bold">
+              <Calendar className="h-3 w-3" />
+              Upcoming
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-zinc-800 border border-white/5 text-zinc-400 font-mono text-[11px]">
+              <History className="h-3 w-3" />
+              Ended
+            </span>
+          )}
+
+          {/* Rule Type Badge */}
+          <span className="font-mono text-[11px] text-zinc-400 bg-zinc-900 border border-white/10 px-2 py-0.5 rounded">
+            {contest.rule_type === 'icpc' ? 'ICPC (20m Penalty)' : 'IOI (Partial Scoring)'}
+          </span>
+        </div>
+
+        {/* Title and Clean Narrative Description */}
+        <div>
+          <h2 className="text-base font-bold text-zinc-100 font-mono hover:text-amber-400 transition-colors">
+            <Link href={`/contests/${contest.slug}/standings`}>{contest.title}</Link>
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1.5 line-clamp-2 leading-relaxed">
+            {contest.description_md}
+          </p>
+        </div>
+
+        {/* Specs Grid: 3 Metric Columns */}
+        <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-zinc-950/60 border border-white/[0.05] font-mono text-center">
+          <div className="space-y-0.5">
+            <span className="text-[10px] text-zinc-500 block uppercase">Duration</span>
+            <span className="text-xs font-bold text-zinc-200">
+              {contest.rule_type === 'icpc' ? '5h' : '90m'}
+            </span>
           </div>
-        ))}
+          <div className="space-y-0.5 border-x border-white/[0.06]">
+            <span className="text-[10px] text-zinc-500 block uppercase">Freeze</span>
+            <span className="text-xs font-bold text-zinc-200">
+              {contest.freeze_time ? '30m' : 'None'}
+            </span>
+          </div>
+          <div className="space-y-0.5">
+            <span className="text-[10px] text-zinc-500 block uppercase">Problems</span>
+            <span className="text-xs font-bold text-zinc-200">
+              {contest.problems.length}
+            </span>
+          </div>
+        </div>
+
+        {/* Supported Dialects Chips */}
+        <div className="flex flex-wrap gap-1.5 items-center">
+          <span className="text-[10px] font-mono text-zinc-500 mr-1">Dialects:</span>
+          {contest.allowed_dialects.map((d) => (
+            <span
+              key={d}
+              className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-white/5 uppercase"
+            >
+              {d === 'mssql' ? 'T-SQL' : d}
+            </span>
+          ))}
+        </div>
       </div>
+
+      {/* Card Action Footer */}
+      <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between">
+        <span className="text-xs font-mono text-zinc-500">
+          Starts: {new Date(contest.start_time).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+        </span>
+        <div className="flex items-center gap-2">
+          <Link href={`/contests/${contest.slug}`}>
+            <Button size="sm" variant="outline" className="text-xs font-mono h-8 border-white/10 hover:bg-zinc-800 text-zinc-300">
+              Details
+            </Button>
+          </Link>
+          <Link href={`/contests/${contest.slug}/standings`}>
+            <Button
+              size="sm"
+              variant="default"
+              className={`text-xs font-mono font-bold h-8 gap-1 ${
+                isLive
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-white/10'
+              }`}
+            >
+              {isLive ? 'Live Arena' : 'Scoreboard'}
+              <ArrowRight className="h-3 w-3" />
+            </Button>
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function ContestsPage() {
+  const [activeTab, setActiveTab] = React.useState<'active' | 'archive'>('active');
+
+  const activeContests = mockContests.filter((c) => c.id === 101 || c.id === 102);
+  const archiveContests = mockContests.filter((c) => c.id === 103 || c.id === 104);
+
+  return (
+    <div className="space-y-6 font-sans">
+      {/* Page Title & Navigation Tabs */}
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-2 border-b border-white/[0.07]">
+        <div className="space-y-1">
+          <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
+            Contest Directory
+          </h1>
+          <p className="text-xs text-zinc-400 font-mono">
+            Competitive SQL examinations and multi-dialect algorithmic championships.
+          </p>
+        </div>
+
+        {/* Section Tabs */}
+        <div className="flex items-center bg-zinc-900 border border-white/10 p-0.5 rounded-lg text-xs font-mono">
+          <button
+            onClick={() => setActiveTab('active')}
+            className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
+              activeTab === 'active'
+                ? 'bg-zinc-800 text-zinc-100 shadow-xs border border-white/5'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Active & Upcoming ({activeContests.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('archive')}
+            className={`px-3 py-1.5 rounded-md font-semibold transition-all cursor-pointer ${
+              activeTab === 'archive'
+                ? 'bg-zinc-800 text-zinc-100 shadow-xs border border-white/5'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Past Archive ({archiveContests.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Grid of Contest Cards */}
+      {activeTab === 'active' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {activeContests.map((c) => (
+            <ContestCard key={c.id} contest={c} />
+          ))}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {archiveContests.map((c) => (
+            <ContestCard key={c.id} contest={c} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
