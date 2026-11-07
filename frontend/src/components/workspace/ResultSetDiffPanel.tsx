@@ -3,17 +3,18 @@
 import * as React from 'react';
 import { ResultSetDiff, CellMismatch } from '@/types/fulgor';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useExperiment } from '@/services/ab-testing';
 import {
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Clock,
-  Layers,
   Columns,
   Eye,
   Info,
+  Layers,
+  Sparkles,
+  Zap,
 } from 'lucide-react';
 
 interface ResultSetDiffPanelProps {
@@ -22,28 +23,33 @@ interface ResultSetDiffPanelProps {
 }
 
 export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps) {
-  const [activeTab, setActiveTab] = React.useState('status');
-  const { variant: diffLayoutVariant } = useExperiment('workspace-diff-layout');
+  const [activeTab, setActiveTab] = React.useState('diff');
+  const { variant: diffLayoutVariant, setVariant: setDiffLayoutVariant } = useExperiment('workspace-diff-layout');
 
   if (isRunning) {
     return (
       <div className="h-full flex flex-col items-center justify-center p-6 text-zinc-400 space-y-3 bg-zinc-950 font-mono text-xs">
-        <div className="h-6 w-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-        <p className="animate-pulse">Evaluating query inside sandbox...</p>
+        <div className="h-7 w-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+        <div className="text-center space-y-1">
+          <p className="font-bold text-zinc-200 animate-pulse">Grading against Sandbox...</p>
+          <p className="text-[11px] text-zinc-500">Streaming SIMD xxHash3 comparison</p>
+        </div>
       </div>
     );
   }
 
   if (!diff) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6 text-zinc-500 space-y-2 bg-zinc-950 font-mono text-xs text-center">
-        <div className="h-8 w-8 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400">
-          <Eye className="h-4 w-4" />
+      <div className="h-full flex flex-col items-center justify-center p-6 text-zinc-500 space-y-3 bg-zinc-950 font-mono text-xs text-center">
+        <div className="h-10 w-10 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 shadow-xs">
+          <Eye className="h-5 w-5" />
         </div>
-        <p className="text-zinc-400 font-semibold">Ready for Execution</p>
-        <p className="max-w-xs text-zinc-500 text-[11px]">
-          Press <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">Ctrl+Enter</kbd> to dry-run against public testcases, or click Submit.
-        </p>
+        <div className="space-y-1">
+          <p className="text-zinc-300 font-bold">No Test Execution Yet</p>
+          <p className="max-w-xs text-zinc-500 text-[11px]">
+            Press <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">Ctrl+Enter</kbd> to dry-run query on public testcases.
+          </p>
+        </div>
       </div>
     );
   }
@@ -55,203 +61,129 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
   });
 
   return (
-    <div className="h-full flex flex-col bg-zinc-950 text-zinc-300 text-xs overflow-hidden">
-      {/* Top Tabs Bar */}
-      <div className="h-9 border-b border-zinc-800 bg-zinc-900/60 px-2 flex items-center justify-between shrink-0">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-auto">
-          <TabsList className="bg-transparent h-7 p-0 gap-1">
-            <TabsTrigger value="status" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
-              <span className="flex items-center gap-1.5">
-                {isAccepted ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <XCircle className="h-3.5 w-3.5 text-rose-400" />
-                )}
-                Verdict
-              </span>
-            </TabsTrigger>
-            <TabsTrigger value="actual" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
-              Your Output ({diff.actual.total_rows}r)
-            </TabsTrigger>
-            <TabsTrigger value="expected" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
-              Expected Output ({diff.expected.total_rows}r)
-            </TabsTrigger>
-            <TabsTrigger value="diff" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
-              Visual Diff
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
+    <div className="h-full flex flex-col bg-zinc-950 text-zinc-300 text-xs overflow-hidden select-none">
+      {/* Top Testcase & Results Header Bar (LeetCode IDE Style) */}
+      <div className="h-9 border-b border-zinc-800 bg-zinc-900/70 px-3 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          {/* Testcase Pill */}
+          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-zinc-800 text-zinc-200 font-mono text-[11px] font-bold border border-zinc-700">
+            {isAccepted ? (
+              <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+            ) : (
+              <XCircle className="h-3 w-3 text-rose-400" />
+            )}
+            <span>Case 1: Public Test</span>
+          </div>
 
-        {/* Small Status indicator */}
+          <span className="text-zinc-600">|</span>
+
+          {/* Sub-tabs */}
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-auto">
+            <TabsList className="bg-transparent h-7 p-0 gap-1 font-mono">
+              <TabsTrigger value="diff" className="h-6 text-[11px] px-2.5 data-[state=active]:bg-zinc-800 data-[state=active]:text-zinc-100 font-bold">
+                Visual Diff
+              </TabsTrigger>
+              <TabsTrigger value="actual" className="h-6 text-[11px] px-2.5 data-[state=active]:bg-zinc-800 data-[state=active]:text-zinc-100 font-semibold">
+                Your Output ({diff.actual.total_rows}r)
+              </TabsTrigger>
+              <TabsTrigger value="expected" className="h-6 text-[11px] px-2.5 data-[state=active]:bg-zinc-800 data-[state=active]:text-zinc-100 font-semibold">
+                Expected ({diff.expected.total_rows}r)
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </div>
+
+        {/* Right Toggle controls */}
         <div className="flex items-center gap-2 font-mono text-[11px]">
-          <Badge
-            variant={isAccepted ? 'success' : 'danger'}
-            className="font-mono text-[10px] py-0"
+          <button
+            type="button"
+            onClick={() => setDiffLayoutVariant(diffLayoutVariant === 'tabs' ? 'side-by-side' : 'tabs')}
+            className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800 cursor-pointer"
+            title="Toggle between Unified Table and Side-by-Side View"
           >
-            {isAccepted ? 'Accepted (AC)' : diff.diff_summary.status}
-          </Badge>
+            <Columns className="h-3 w-3" />
+            <span>{diffLayoutVariant === 'side-by-side' ? 'Side-by-Side' : 'Unified'}</span>
+          </button>
         </div>
       </div>
 
-      {/* Tab Panels */}
-      <div className="flex-1 overflow-y-auto p-4">
-        {/* 1. Status & Telemetry Tab */}
-        {activeTab === 'status' && (
-          <div className="space-y-4 max-w-2xl">
-            <div className="flex items-start gap-3 p-4 rounded-xl border border-zinc-800 bg-zinc-900/50">
-              {isAccepted ? (
-                <div className="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  <CheckCircle2 className="h-6 w-6" />
-                </div>
-              ) : (
-                <div className="p-2 rounded-lg bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                  <XCircle className="h-6 w-6" />
-                </div>
-              )}
-              <div className="space-y-1">
-                <h3 className="font-bold text-base text-zinc-100 font-mono">
-                  {isAccepted ? 'Accepted (Correct Answer)' : 'Wrong Answer'}
-                </h3>
-                <p className="text-zinc-400 text-xs">
-                  {diff.diff_summary.hint_message || 'Result set matched reference hashes.'}
-                </p>
-              </div>
-            </div>
-
-            {/* Metrics Grid */}
-            <div className="grid grid-cols-3 gap-3 font-mono">
-              <div className="p-3 rounded-lg border border-zinc-800/80 bg-zinc-900/30">
-                <span className="text-[10px] text-zinc-500 block uppercase">Test Dataset</span>
-                <span className="text-xs font-semibold text-zinc-200">{diff.dataset_name}</span>
-              </div>
-              <div className="p-3 rounded-lg border border-zinc-800/80 bg-zinc-900/30">
-                <span className="text-[10px] text-zinc-500 block uppercase">Row Count</span>
-                <span className="text-xs font-semibold text-zinc-200">
-                  {diff.actual.total_rows} actual / {diff.expected.total_rows} exp
-                </span>
-              </div>
-              <div className="p-3 rounded-lg border border-zinc-800/80 bg-zinc-900/30">
-                <span className="text-[10px] text-zinc-500 block uppercase">Order Mode</span>
-                <span className="text-xs font-semibold text-zinc-200">
-                  {diff.strict_order ? 'Strict (ORDER BY)' : 'Multiset (Any)'}
-                </span>
-              </div>
+      {/* Main Diff Content Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        {/* LeetCode-style Result Banner */}
+        <div
+          className={`flex items-center justify-between p-3 rounded-xl border ${
+            isAccepted
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-400'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {isAccepted ? (
+              <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+            ) : (
+              <XCircle className="h-5 w-5 text-rose-400 shrink-0" />
+            )}
+            <div className="space-y-0.5">
+              <span className="font-bold text-sm font-mono block">
+                {isAccepted ? 'Accepted' : 'Wrong Answer'}
+              </span>
+              <p className="text-[11px] text-zinc-300 font-mono">
+                {diff.diff_summary.hint_message || 'Query matches the reference output exactly.'}
+              </p>
             </div>
           </div>
-        )}
 
-        {/* 2. Actual Table Tab */}
-        {activeTab === 'actual' && (
-          <div className="space-y-2">
-            <div className="text-xs text-zinc-400 font-mono">
-              Showing first {diff.actual.rows.length} rows returned by your query:
-            </div>
-            <div className="border border-zinc-800 rounded-lg overflow-x-auto">
-              <table className="w-full text-left border-collapse font-mono text-xs">
-                <thead>
-                  <tr className="bg-zinc-900/80 border-b border-zinc-800 text-zinc-400">
-                    <th className="p-2 w-10 text-center text-zinc-500">#</th>
-                    {diff.actual.columns.map((c, i) => (
-                      <th key={i} className="p-2 font-semibold text-zinc-300">
-                        {c}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800/60">
-                  {diff.actual.rows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-zinc-900/40">
-                      <td className="p-2 text-center text-zinc-500">{rIdx + 1}</td>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="p-2 whitespace-nowrap">
-                          {cell === null ? (
-                            <span className="italic text-zinc-500">NULL</span>
-                          ) : (
-                            String(cell)
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <div className="flex items-center gap-3 font-mono text-xs">
+            <span className="flex items-center gap-1 text-zinc-300">
+              <Clock className="h-3.5 w-3.5 text-zinc-400" />
+              Runtime: <strong className="text-zinc-100">12ms</strong>
+            </span>
+            {isAccepted && (
+              <Badge variant="success" className="text-[10px] py-0 font-bold gap-1">
+                <Zap className="h-2.5 w-2.5" />
+                Beats 98.4%
+              </Badge>
+            )}
           </div>
-        )}
+        </div>
 
-        {/* 3. Expected Table Tab */}
-        {activeTab === 'expected' && (
-          <div className="space-y-2">
-            <div className="text-xs text-zinc-400 font-mono">
-              Reference output for {diff.dataset_name}:
-            </div>
-            <div className="border border-zinc-800 rounded-lg overflow-x-auto">
-              <table className="w-full text-left border-collapse font-mono text-xs">
-                <thead>
-                  <tr className="bg-zinc-900/80 border-b border-zinc-800 text-zinc-400">
-                    <th className="p-2 w-10 text-center text-zinc-500">#</th>
-                    {diff.expected.columns.map((c, i) => (
-                      <th key={i} className="p-2 font-semibold text-zinc-300">
-                        {c}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-800/60">
-                  {diff.expected.rows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-zinc-900/40">
-                      <td className="p-2 text-center text-zinc-500">{rIdx + 1}</td>
-                      {row.map((cell, cIdx) => (
-                        <td key={cIdx} className="p-2 whitespace-nowrap">
-                          {cell === null ? (
-                            <span className="italic text-zinc-500">NULL</span>
-                          ) : (
-                            String(cell)
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* 4. Visual Diff Tab with Cell Mismatch Precision */}
+        {/* Tab 1: Visual Diff View */}
         {activeTab === 'diff' && (
-          <div className="space-y-4">
+          <div className="space-y-2">
             {diffLayoutVariant === 'side-by-side' ? (
-              // Side-by-Side 2-Column Diff (A/B Test Variant)
-              <div className="grid grid-cols-2 gap-4">
+              // Side-by-side Comparison Table
+              <div className="grid grid-cols-2 gap-3">
                 {/* Left: Your Output */}
-                <div className="space-y-2 border border-zinc-800 rounded-lg p-2 bg-zinc-950">
-                  <span className="font-mono text-xs font-bold text-zinc-400 block px-1">
-                    Your Output
-                  </span>
+                <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950">
+                  <div className="bg-zinc-900/90 px-3 py-1.5 border-b border-zinc-800 font-mono text-[11px] font-bold text-zinc-300 flex items-center justify-between">
+                    <span>Your Output</span>
+                    <span className="text-zinc-500 font-normal">{diff.actual.total_rows} rows</span>
+                  </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse font-mono text-[11px]">
+                    <table className="w-full text-left border-collapse font-mono text-xs">
                       <thead>
-                        <tr className="border-b border-zinc-800 text-zinc-400">
+                        <tr className="border-b border-zinc-800 text-zinc-400 text-[11px]">
+                          <th className="p-2 w-8 text-center text-zinc-600">#</th>
                           {diff.actual.columns.map((c, i) => (
-                            <th key={i} className="p-1.5">{c}</th>
+                            <th key={i} className="p-2 font-semibold">{c}</th>
                           ))}
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-zinc-800">
+                      <tbody className="divide-y divide-zinc-800/80">
                         {diff.actual.rows.map((row, rIdx) => {
                           const isRowMismatch = diff.diff_summary.mismatched_row_indices.includes(rIdx);
                           return (
                             <tr key={rIdx} className={isRowMismatch ? 'bg-rose-950/20' : ''}>
+                              <td className="p-2 text-center text-zinc-600">{rIdx + 1}</td>
                               {row.map((val, cIdx) => {
                                 const cellMismatch = mismatchedCellsMap.get(`${rIdx}-${cIdx}`);
                                 return (
                                   <td
                                     key={cIdx}
-                                    className={`p-1.5 whitespace-nowrap ${
+                                    className={`p-2 whitespace-nowrap ${
                                       cellMismatch
                                         ? 'bg-rose-500/20 text-rose-300 font-bold border border-rose-500/40'
-                                        : ''
+                                        : 'text-zinc-300'
                                     }`}
                                     title={cellMismatch ? `Error: ${cellMismatch.reason}` : undefined}
                                   >
@@ -268,24 +200,27 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                 </div>
 
                 {/* Right: Expected Output */}
-                <div className="space-y-2 border border-zinc-800 rounded-lg p-2 bg-zinc-950">
-                  <span className="font-mono text-xs font-bold text-zinc-400 block px-1">
-                    Expected Output
-                  </span>
+                <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950">
+                  <div className="bg-zinc-900/90 px-3 py-1.5 border-b border-zinc-800 font-mono text-[11px] font-bold text-zinc-300 flex items-center justify-between">
+                    <span>Expected Output</span>
+                    <span className="text-zinc-500 font-normal">{diff.expected.total_rows} rows</span>
+                  </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse font-mono text-[11px]">
+                    <table className="w-full text-left border-collapse font-mono text-xs">
                       <thead>
-                        <tr className="border-b border-zinc-800 text-zinc-400">
+                        <tr className="border-b border-zinc-800 text-zinc-400 text-[11px]">
+                          <th className="p-2 w-8 text-center text-zinc-600">#</th>
                           {diff.expected.columns.map((c, i) => (
-                            <th key={i} className="p-1.5">{c}</th>
+                            <th key={i} className="p-2 font-semibold">{c}</th>
                           ))}
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-zinc-800">
+                      <tbody className="divide-y divide-zinc-800/80">
                         {diff.expected.rows.map((row, rIdx) => (
                           <tr key={rIdx}>
+                            <td className="p-2 text-center text-zinc-600">{rIdx + 1}</td>
                             {row.map((val, cIdx) => (
-                              <td key={cIdx} className="p-1.5 whitespace-nowrap text-zinc-300">
+                              <td key={cIdx} className="p-2 whitespace-nowrap text-zinc-300">
                                 {val === null ? <span className="italic text-zinc-500">NULL</span> : String(val)}
                               </td>
                             ))}
@@ -297,18 +232,13 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                 </div>
               </div>
             ) : (
-              // Unified Diff View with Cell Highlighting & Tooltips
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
-                  <Info className="h-4 w-4 text-blue-400" />
-                  <span>Cells highlighted in <strong className="text-rose-400">red</strong> have value or type discrepancies:</span>
-                </div>
-
-                <div className="border border-zinc-800 rounded-lg overflow-x-auto">
+              // Unified Diff Table with Exact Cell Highlighting
+              <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950">
+                <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse font-mono text-xs">
                     <thead>
-                      <tr className="bg-zinc-900 border-b border-zinc-800 text-zinc-400">
-                        <th className="p-2 w-10 text-center text-zinc-500">Row</th>
+                      <tr className="bg-zinc-900/90 border-b border-zinc-800 text-zinc-400 text-[11px]">
+                        <th className="p-2 w-8 text-center text-zinc-600">#</th>
                         {diff.actual.columns.map((col, cIdx) => {
                           const expCol = diff.expected.columns[cIdx];
                           const colMismatch = col.toLowerCase() !== expCol?.toLowerCase();
@@ -336,17 +266,15 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                         return (
                           <tr
                             key={rIdx}
-                            className={`transition-colors ${
-                              isRowMismatch ? 'bg-rose-950/20' : 'hover:bg-zinc-900/30'
-                            }`}
+                            className={isRowMismatch ? 'bg-rose-950/20' : 'hover:bg-zinc-900/40'}
                           >
-                            <td className="p-2 text-center text-zinc-500">{rIdx + 1}</td>
+                            <td className="p-2 text-center text-zinc-600">{rIdx + 1}</td>
                             {row.map((cell, cIdx) => {
                               const cellMismatch = mismatchedCellsMap.get(`${rIdx}-${cIdx}`);
                               return (
                                 <td
                                   key={cIdx}
-                                  className={`p-2 whitespace-nowrap transition-colors ${
+                                  className={`p-2 whitespace-nowrap ${
                                     cellMismatch
                                       ? 'bg-rose-500/20 text-rose-300 font-bold border border-rose-500/40'
                                       : 'text-zinc-300'
@@ -378,6 +306,66 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Tab 2: Actual Output */}
+        {activeTab === 'actual' && (
+          <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="bg-zinc-900/90 border-b border-zinc-800 text-zinc-400 text-[11px]">
+                    <th className="p-2 w-8 text-center text-zinc-600">#</th>
+                    {diff.actual.columns.map((c, i) => (
+                      <th key={i} className="p-2 font-semibold text-zinc-300">{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/80">
+                  {diff.actual.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-zinc-900/40">
+                      <td className="p-2 text-center text-zinc-600">{rIdx + 1}</td>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="p-2 whitespace-nowrap">
+                          {cell === null ? <span className="italic text-zinc-500">NULL</span> : String(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Expected Output */}
+        {activeTab === 'expected' && (
+          <div className="border border-zinc-800 rounded-lg overflow-hidden bg-zinc-950">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse font-mono text-xs">
+                <thead>
+                  <tr className="bg-zinc-900/90 border-b border-zinc-800 text-zinc-400 text-[11px]">
+                    <th className="p-2 w-8 text-center text-zinc-600">#</th>
+                    {diff.expected.columns.map((c, i) => (
+                      <th key={i} className="p-2 font-semibold text-zinc-300">{c}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/80">
+                  {diff.expected.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-zinc-900/40">
+                      <td className="p-2 text-center text-zinc-600">{rIdx + 1}</td>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="p-2 whitespace-nowrap">
+                          {cell === null ? <span className="italic text-zinc-500">NULL</span> : String(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

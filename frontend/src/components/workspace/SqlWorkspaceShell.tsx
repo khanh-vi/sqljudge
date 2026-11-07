@@ -2,12 +2,14 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import type * as Monaco from 'monaco-editor';
 import confetti from 'canvas-confetti';
 import { Problem, SchemaMetadata, SqlDialect, ResultSetDiff, SubmissionProgressEvent } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { useExperiment } from '@/services/ab-testing';
+import { mockProblems } from '@/fixtures/problems.fixture';
 import { ProblemStatementTab } from './ProblemStatementTab';
 import { SchemaExplorerTab } from './SchemaExplorerTab';
 import { ErdDiagramModal } from './ErdDiagramModal';
@@ -23,9 +25,14 @@ import {
   Network,
   ArrowLeft,
   Sliders,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Pause,
+  Wand2,
   FileText,
   Table as TableIcon,
+  Maximize2,
 } from 'lucide-react';
 
 interface SqlWorkspaceShellProps {
@@ -34,9 +41,10 @@ interface SqlWorkspaceShellProps {
 }
 
 export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
+  const router = useRouter();
   const provider = getDataProvider();
 
-  // Dialect state (defaults to mssql)
+  // Dialect state
   const [dialect, setDialect] = React.useState<SqlDialect>('mssql');
   const [code, setCode] = React.useState<string>(problem.starter_queries.mssql);
 
@@ -51,11 +59,38 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
   const [isSubmitting, setIsSubmitting] = React.useState<boolean>(false);
   const [diff, setDiff] = React.useState<ResultSetDiff | null>(null);
 
-  // Editor ref for inserting identifiers
+  // LeetCode-style Practice Timer (Stopwatch)
+  const [timerSeconds, setTimerSeconds] = React.useState(0);
+  const [isTimerRunning, setIsTimerRunning] = React.useState(true);
+
+  React.useEffect(() => {
+    let interval: NodeJS.Timeout | null = null;
+    if (isTimerRunning) {
+      interval = setInterval(() => {
+        setTimerSeconds((prev) => prev + 1);
+      }, 1000);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isTimerRunning]);
+
+  const formattedTimer = React.useMemo(() => {
+    const mins = String(Math.floor(timerSeconds / 60)).padStart(2, '0');
+    const secs = String(timerSeconds % 60).padStart(2, '0');
+    return `${mins}:${secs}`;
+  }, [timerSeconds]);
+
+  // Editor ref
   const editorRef = React.useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
 
   // A/B Testing experiment state
   const { variant: diffVariant, setVariant: setDiffVariant } = useExperiment('workspace-diff-layout');
+
+  // Navigation between problems
+  const currentIndex = mockProblems.findIndex((p) => p.slug === problem.slug);
+  const prevProblem = currentIndex > 0 ? mockProblems[currentIndex - 1] : null;
+  const nextProblem = currentIndex < mockProblems.length - 1 ? mockProblems[currentIndex + 1] : null;
 
   // Handle dialect change
   const handleDialectChange = (newDialect: SqlDialect) => {
@@ -66,6 +101,13 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
   // Reset code to starter template
   const handleResetCode = () => {
     setCode(problem.starter_queries[dialect] || '');
+  };
+
+  // Prettify / Auto-format SQL
+  const handleFormatCode = () => {
+    if (editorRef.current) {
+      editorRef.current.getAction('editor.action.formatDocument')?.run();
+    }
   };
 
   // Insert column/table identifier into Monaco at active cursor
@@ -97,7 +139,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
       const result = await provider.runQuery(problem.slug, dialect, code);
       setDiff(result);
       if (result.diff_summary.status === 'AC') {
-        confetti({ particleCount: 50, spread: 60, origin: { y: 0.8 } });
+        confetti({ particleCount: 60, spread: 70, origin: { y: 0.8 } });
       }
     } catch (err) {
       console.error('Run query failed', err);
@@ -113,7 +155,6 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
     try {
       const { submissionId } = await provider.submitQuery(problem.id, dialect, code);
 
-      // Subscribe to real-time grading telemetry stream
       const unsubscribe = provider.subscribeSubmissionProgress(
         submissionId,
         (event: SubmissionProgressEvent) => {
@@ -124,7 +165,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
             setIsSubmitting(false);
             unsubscribe();
             if (event.verdict === 'Accepted') {
-              confetti({ particleCount: 120, spread: 80, origin: { y: 0.7 } });
+              confetti({ particleCount: 140, spread: 90, origin: { y: 0.7 } });
             }
           }
         }
@@ -137,26 +178,50 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden font-sans select-none">
-      {/* Top Workspace Header Bar */}
-      <header className="h-12 border-b border-zinc-800 bg-zinc-950 px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-3">
+      {/* Top Workspace Header Bar (LeetCode IDE Style) */}
+      <header className="h-12 border-b border-zinc-800 bg-zinc-950 px-3 flex items-center justify-between shrink-0">
+        {/* Left: Back & Problem Switcher */}
+        <div className="flex items-center gap-2">
           <Link
             href="/problems"
-            className="flex items-center gap-1 text-xs font-mono text-zinc-400 hover:text-zinc-100 p-1.5 rounded hover:bg-zinc-800 transition-colors"
+            className="flex items-center gap-1 text-xs font-mono text-zinc-400 hover:text-zinc-100 p-1.5 rounded-lg hover:bg-zinc-800 transition-colors"
+            title="Return to Problemset"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Problems
+            <span className="hidden sm:inline font-bold">Problems</span>
           </Link>
 
-          <span className="text-zinc-700">|</span>
+          {/* Quick Problem Next / Prev Switcher */}
+          <div className="flex items-center gap-0.5 pl-1 border-l border-zinc-800">
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!prevProblem}
+              onClick={() => prevProblem && router.push(`/workspace/${prevProblem.slug}`)}
+              className="h-7 w-7 text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
+              title={prevProblem ? `Previous: ${prevProblem.title}` : 'No previous problem'}
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!nextProblem}
+              onClick={() => nextProblem && router.push(`/workspace/${nextProblem.slug}`)}
+              className="h-7 w-7 text-zinc-400 hover:text-zinc-100 disabled:opacity-30 cursor-pointer"
+              title={nextProblem ? `Next: ${nextProblem.title}` : 'No next problem'}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
 
-          <span className="font-mono text-xs font-bold text-zinc-400 bg-zinc-900 border border-zinc-800 px-2 py-0.5 rounded">
+          <span className="font-mono text-xs font-bold text-zinc-300 bg-zinc-900 border border-zinc-800 px-2 py-0.5 rounded">
             {problem.code}
           </span>
 
-          <h2 className="text-sm font-bold text-zinc-100 truncate max-w-sm hidden sm:inline">
+          <h1 className="text-xs font-bold text-zinc-100 truncate max-w-xs hidden md:inline">
             {problem.title}
-          </h2>
+          </h1>
 
           <Badge
             variant={
@@ -166,22 +231,36 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
                 ? 'warning'
                 : 'danger'
             }
-            className="text-[10px] py-0 capitalize font-mono hidden md:inline-flex"
+            className="text-[10px] py-0 capitalize font-mono hidden lg:inline-flex font-bold"
           >
             {problem.difficulty}
           </Badge>
         </div>
 
-        {/* Center / Right Action Controls */}
-        <div className="flex items-center gap-2.5">
+        {/* Center: Stopwatch / Practice Timer */}
+        <div className="hidden md:flex items-center gap-2 bg-zinc-900/90 border border-zinc-800 px-3 py-1 rounded-full text-xs font-mono">
+          <Clock className="h-3.5 w-3.5 text-zinc-400" />
+          <span className="text-zinc-200 font-bold tabular-nums">{formattedTimer}</span>
+          <button
+            type="button"
+            onClick={() => setIsTimerRunning(!isTimerRunning)}
+            className="text-zinc-500 hover:text-zinc-300 ml-1 cursor-pointer"
+            title={isTimerRunning ? 'Pause timer' : 'Resume timer'}
+          >
+            {isTimerRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          </button>
+        </div>
+
+        {/* Right Controls: Dialect, Format, ERD, Run, Submit */}
+        <div className="flex items-center gap-2">
           {/* Dialect Switcher */}
-          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-md p-0.5 text-xs font-mono">
+          <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded-lg p-0.5 text-xs font-mono">
             {(['mssql', 'postgres', 'mysql', 'sqlite'] as SqlDialect[]).map((d) => (
               <button
                 key={d}
                 type="button"
                 onClick={() => handleDialectChange(d)}
-                className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer uppercase ${
+                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer uppercase ${
                   dialect === d
                     ? 'bg-zinc-800 text-emerald-400 shadow-xs'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -192,34 +271,45 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
             ))}
           </div>
 
-          {/* Reset Starter Code */}
+          {/* Prettify Code */}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleFormatCode}
+            title="Prettify / Format SQL code"
+            className="h-8 px-2 text-zinc-400 hover:text-zinc-100 hidden sm:flex cursor-pointer"
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+          </Button>
+
+          {/* Reset Code */}
           <Button
             size="sm"
             variant="ghost"
             onClick={handleResetCode}
-            title="Reset to starter code"
-            className="h-8 px-2 text-zinc-400 hover:text-zinc-100"
+            title="Reset code to starter template"
+            className="h-8 px-2 text-zinc-400 hover:text-zinc-100 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </Button>
 
-          {/* ERD Diagram Modal Launch */}
+          {/* ERD Diagram Modal Button */}
           <Button
             size="sm"
             variant="outline"
             onClick={() => setIsErdOpen(true)}
-            className="h-8 text-xs gap-1.5 border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 cursor-pointer hidden lg:flex"
+            className="h-8 text-xs gap-1.5 border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 cursor-pointer hidden lg:flex font-mono"
           >
             <Network className="h-3.5 w-3.5 text-blue-400" />
             ERD
           </Button>
 
-          {/* A/B Test Variant Switcher (Diff view mode) */}
+          {/* A/B Test Variant Switcher */}
           <button
             type="button"
             onClick={() => setDiffVariant(diffVariant === 'tabs' ? 'side-by-side' : 'tabs')}
-            title="A/B Experiment: Toggle Diff Layout Variant (Tabs vs Side-by-Side)"
-            className="hidden xl:flex items-center gap-1 text-[10px] font-mono px-2 py-1 rounded border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            title="A/B Experiment: Toggle Diff Layout Variant"
+            className="hidden xl:flex items-center gap-1 text-[10px] font-mono px-2 py-1 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200 cursor-pointer"
           >
             <Sliders className="h-3 w-3 text-purple-400" />
             Diff: {diffVariant}
@@ -231,7 +321,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
             variant="secondary"
             onClick={handleRunCode}
             disabled={isRunning || isSubmitting}
-            className="h-8 text-xs font-mono gap-1.5 font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700"
+            className="h-8 text-xs font-mono gap-1.5 font-bold bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 cursor-pointer"
           >
             <Play className={`h-3.5 w-3.5 fill-current text-zinc-300 ${isRunning ? 'animate-spin' : ''}`} />
             Run
@@ -243,7 +333,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
             variant="success"
             onClick={handleSubmitCode}
             disabled={isRunning || isSubmitting}
-            className="h-8 text-xs font-mono gap-1.5 font-bold"
+            className="h-8 text-xs font-mono gap-1.5 font-bold cursor-pointer"
           >
             <Send className={`h-3.5 w-3.5 ${isSubmitting ? 'animate-pulse' : ''}`} />
             {isSubmitting ? 'Judging...' : 'Submit'}
@@ -256,15 +346,15 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
         <PanelGroup direction="horizontal">
           {/* Left Pane: Statement & Schema Explorer */}
           <Panel defaultSize={38} minSize={25} className="flex flex-col border-r border-zinc-800 bg-zinc-950">
-            {/* Left Pane Tab Switcher */}
+            {/* Tab Switcher */}
             <div className="h-9 border-b border-zinc-800 bg-zinc-900/60 px-3 flex items-center justify-between shrink-0">
               <Tabs value={leftTab} onValueChange={setLeftTab}>
                 <TabsList className="bg-transparent h-7 p-0 gap-1">
-                  <TabsTrigger value="statement" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
+                  <TabsTrigger value="statement" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800 font-semibold">
                     <FileText className="h-3 w-3 mr-1 text-zinc-400" />
                     Problem
                   </TabsTrigger>
-                  <TabsTrigger value="schema" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800">
+                  <TabsTrigger value="schema" className="h-6 text-xs px-2.5 data-[state=active]:bg-zinc-800 font-semibold">
                     <TableIcon className="h-3 w-3 mr-1 text-emerald-400" />
                     Schema Explorer
                   </TabsTrigger>
