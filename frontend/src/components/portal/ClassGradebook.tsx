@@ -67,7 +67,7 @@ export function ClassGradebook({ classrooms, initialGrades }: ClassGradebookProp
             onClick={() => setSelectedClassCode(c.code)}
             className={`px-3 py-1.5 rounded-lg border text-xs font-mono font-semibold transition-all cursor-pointer ${
               selectedClassCode === c.code
-                ? 'bg-amber-500 text-black border-amber-500 shadow-xs font-bold'
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30 font-bold'
                 : 'bg-[#121215] text-zinc-400 border-white/[0.08] hover:bg-zinc-800 hover:text-zinc-200'
             }`}
           >

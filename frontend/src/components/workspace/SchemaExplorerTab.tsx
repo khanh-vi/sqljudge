@@ -88,7 +88,7 @@ export function SchemaExplorerTab({
               className="rounded-md border border-white/[0.06] bg-[#16161a]/70 overflow-hidden"
             >
               {/* Table Header Bar */}
-              <div className="flex items-center justify-between py-1.5 px-2.5 bg-[#16161a] hover:bg-zinc-800/60 transition-colors border-b border-white/[0.05]">
+              <div className="flex items-center justify-between py-1.5 px-2.5 bg-[#16161a] hover:bg-zinc-800/60 transition-colors border-b border-white/[0.05] group">
                 <button
                   type="button"
                   onClick={() => toggleTable(table.name)}
@@ -109,15 +109,15 @@ export function SchemaExplorerTab({
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {/* Subtle "Preview 5 rows" micro-button */}
+                  {/* Sleek Eye Preview Icon (Reveals on Hover) */}
                   {table.sample_rows && table.sample_rows.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setPreviewTable(table)}
-                      className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium text-zinc-400 hover:text-amber-400 hover:bg-zinc-800/80 border border-white/[0.06] transition-colors cursor-pointer"
-                      title="Preview 5 rows in bottom drawer"
+                      className="p-1 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                      title="Preview 5 rows"
                     >
-                      Preview 5 rows
+                      <Eye className="h-3.5 w-3.5" />
                     </button>
                   )}
 
@@ -162,14 +162,14 @@ export function SchemaExplorerTab({
                         </span>
                       </div>
 
-                      {/* Right: Data Type (NVARCHAR, INT) */}
+                      {/* Right: Data Type (NVARCHAR, INT) & Subtle Null Indicator */}
                       <div className="flex items-center gap-1.5 shrink-0 text-right">
                         <span className="font-mono text-[11px] text-zinc-500">
                           {col.type}
                         </span>
-                        {!col.nullable && !col.is_pk && (
-                          <span className="text-[9px] text-zinc-600 bg-zinc-800/80 px-1 rounded font-sans">
-                            NOT NULL
+                        {col.nullable && (
+                          <span className="text-[10px] text-zinc-600 font-mono" title="Nullable column">
+                            NULL
                           </span>
                         )}
                       </div>

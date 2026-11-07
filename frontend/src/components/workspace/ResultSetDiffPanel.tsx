@@ -2,7 +2,6 @@
 
 import * as React from 'react';
 import { ResultSetDiff, CellMismatch } from '@/types/fulgor';
-import { Badge } from '@/components/ui/badge';
 import { useExperiment } from '@/services/ab-testing';
 import {
   CheckCircle2,
@@ -17,6 +16,31 @@ import {
 interface ResultSetDiffPanelProps {
   diff: ResultSetDiff | null;
   isRunning?: boolean;
+}
+
+function isNumericValue(colName: string, val: unknown): boolean {
+  if (typeof val === 'number') return true;
+  const upper = colName.toUpperCase();
+  return (
+    upper.includes('DIEM') ||
+    upper.includes('PRICE') ||
+    upper.includes('QUANTITY') ||
+    upper.includes('TOTAL') ||
+    upper.includes('COUNT') ||
+    upper.includes('IMPROVEMENT') ||
+    upper.includes('FREIGHT')
+  );
+}
+
+function formatCellDisplay(colName: string, val: unknown): string {
+  if (val === null || val === undefined) return 'NULL';
+  if (typeof val === 'number') {
+    if (colName.toUpperCase().includes('DIEM') || colName.toUpperCase().includes('PRICE') || colName.toUpperCase().includes('TOTAL')) {
+      return val.toFixed(2);
+    }
+    return String(val);
+  }
+  return String(val);
 }
 
 export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps) {
@@ -42,8 +66,8 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
           <Eye className="h-4 w-4" />
         </div>
         <div className="space-y-1">
-          <p className="text-zinc-300 font-semibold">No Execution Results</p>
-          <p className="max-w-xs text-zinc-500 text-[11px]">
+          <p className="text-zinc-300 font-semibold font-sans">No Execution Results</p>
+          <p className="max-w-xs text-zinc-500 text-[11px] font-sans">
             Execute query with <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-white/10 font-sans">⌘↵</kbd> or click Run to inspect ResultSet.
           </p>
         </div>
@@ -91,30 +115,34 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            Diff Grid
+            {isAccepted ? `Output (${diff.actual.total_rows}r)` : 'Diff Grid'}
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('actual')}
-            className={`px-2 py-1 rounded text-xs transition-colors cursor-pointer ${
-              activeTab === 'actual'
-                ? 'bg-zinc-800 text-zinc-100 font-bold border border-white/[0.07]'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Your Output ({diff.actual.total_rows}r)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('expected')}
-            className={`px-2 py-1 rounded text-xs transition-colors cursor-pointer ${
-              activeTab === 'expected'
-                ? 'bg-zinc-800 text-zinc-100 font-bold border border-white/[0.07]'
-                : 'text-zinc-400 hover:text-zinc-200'
-            }`}
-          >
-            Expected ({diff.expected.total_rows}r)
-          </button>
+          {!isAccepted && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('actual')}
+                className={`px-2 py-1 rounded text-xs transition-colors cursor-pointer ${
+                  activeTab === 'actual'
+                    ? 'bg-zinc-800 text-zinc-100 font-bold border border-white/[0.07]'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Your Output
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('expected')}
+                className={`px-2 py-1 rounded text-xs transition-colors cursor-pointer ${
+                  activeTab === 'expected'
+                    ? 'bg-zinc-800 text-zinc-100 font-bold border border-white/[0.07]'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Expected
+              </button>
+            </>
+          )}
         </div>
 
         {/* Right Telemetry & Layout Switch */}
@@ -130,15 +158,17 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => setDiffLayoutVariant(diffLayoutVariant === 'tabs' ? 'side-by-side' : 'tabs')}
-            className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#121215] hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-white/[0.08] cursor-pointer transition-colors"
-            title="Toggle between Unified Table and 2-Column Side-by-Side View"
-          >
-            <Columns className="h-3 w-3" />
-            <span>{diffLayoutVariant === 'side-by-side' ? 'Side-by-Side' : 'Unified'}</span>
-          </button>
+          {!isAccepted && (
+            <button
+              type="button"
+              onClick={() => setDiffLayoutVariant(diffLayoutVariant === 'tabs' ? 'side-by-side' : 'tabs')}
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#121215] hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-white/[0.08] cursor-pointer transition-colors"
+              title="Toggle between Unified Table and 2-Column Side-by-Side View"
+            >
+              <Columns className="h-3 w-3" />
+              <span>{diffLayoutVariant === 'side-by-side' ? 'Side-by-Side' : 'Unified'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -152,10 +182,60 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
           </div>
         )}
 
-        {/* TAB 1: VISUAL DIFF GRID */}
-        {activeTab === 'diff' && (
-          <>
-            {diffLayoutVariant === 'side-by-side' ? (
+        {/* 1. ACCEPTED: Single Full-Width ResultSet Grid */}
+        {isAccepted ? (
+          <table className="text-xs font-mono border-collapse w-full">
+            <thead>
+              <tr>
+                <th className="sticky top-0 z-10 bg-[#141417] text-zinc-500 font-medium px-2 py-1.5 text-center border-b border-r border-white/[0.08] select-none w-10">
+                  #
+                </th>
+                {diff.actual.columns.map((c, i) => {
+                  const isNum = isNumericValue(c, diff.actual.rows[0]?.[i]);
+                  return (
+                    <th
+                      key={i}
+                      className={`sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                        isNum ? 'text-right' : 'text-left'
+                      }`}
+                    >
+                      {c}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {diff.actual.rows.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-zinc-900/40 transition-colors">
+                  <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
+                    {rIdx + 1}
+                  </td>
+                  {row.map((cell, cIdx) => {
+                    const isNum = isNumericValue(diff.actual.columns[cIdx], cell);
+                    return (
+                      <td
+                        key={cIdx}
+                        className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 ${
+                          isNum ? 'text-right tabular-nums' : 'text-left'
+                        }`}
+                      >
+                        {cell === null ? (
+                          <span className="text-zinc-600 italic">NULL</span>
+                        ) : (
+                          formatCellDisplay(diff.actual.columns[cIdx], cell)
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          /* 2. WRONG ANSWER: Unified or Side-by-Side Diff */
+          activeTab === 'diff' ? (
+            diffLayoutVariant === 'side-by-side' ? (
               // Side-by-Side 2-Column Grid
               <div className="grid grid-cols-2 divide-x divide-white/[0.08] h-full min-w-[700px]">
                 {/* Left: Your Output */}
@@ -169,14 +249,19 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                         <th className="sticky top-6 z-10 bg-[#18181c] text-zinc-500 font-medium px-2 py-1 text-center border-b border-r border-white/[0.08] select-none w-10">
                           #
                         </th>
-                        {diff.actual.columns.map((c, i) => (
-                          <th
-                            key={i}
-                            className="sticky top-6 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 text-left border-b border-r border-white/[0.08] select-none"
-                          >
-                            {c}
-                          </th>
-                        ))}
+                        {diff.actual.columns.map((c, i) => {
+                          const isNum = isNumericValue(c, diff.actual.rows[0]?.[i]);
+                          return (
+                            <th
+                              key={i}
+                              className={`sticky top-6 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                                isNum ? 'text-right' : 'text-left'
+                              }`}
+                            >
+                              {c}
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody>
@@ -194,10 +279,13 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                             </td>
                             {row.map((val, cIdx) => {
                               const cellMismatch = mismatchedCellsMap.get(`${rIdx}-${cIdx}`);
+                              const isNum = isNumericValue(diff.actual.columns[cIdx], val);
                               return (
                                 <td
                                   key={cIdx}
                                   className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 ${
+                                    isNum ? 'text-right tabular-nums' : 'text-left'
+                                  } ${
                                     cellMismatch
                                       ? 'bg-rose-500/15 text-rose-300 ring-1 ring-inset ring-rose-500/40 font-bold'
                                       : ''
@@ -207,7 +295,7 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                                   {val === null ? (
                                     <span className="text-zinc-600 italic">NULL</span>
                                   ) : (
-                                    String(val)
+                                    formatCellDisplay(diff.actual.columns[cIdx], val)
                                   )}
                                 </td>
                               );
@@ -230,14 +318,19 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                         <th className="sticky top-6 z-10 bg-[#18181c] text-zinc-500 font-medium px-2 py-1 text-center border-b border-r border-white/[0.08] select-none w-10">
                           #
                         </th>
-                        {diff.expected.columns.map((c, i) => (
-                          <th
-                            key={i}
-                            className="sticky top-6 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 text-left border-b border-r border-white/[0.08] select-none"
-                          >
-                            {c}
-                          </th>
-                        ))}
+                        {diff.expected.columns.map((c, i) => {
+                          const isNum = isNumericValue(c, diff.expected.rows[0]?.[i]);
+                          return (
+                            <th
+                              key={i}
+                              className={`sticky top-6 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                                isNum ? 'text-right' : 'text-left'
+                              }`}
+                            >
+                              {c}
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody>
@@ -246,18 +339,23 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                           <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
                             {rIdx + 1}
                           </td>
-                          {row.map((val, cIdx) => (
-                            <td
-                              key={cIdx}
-                              className="px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200"
-                            >
-                              {val === null ? (
-                                <span className="text-zinc-600 italic">NULL</span>
-                              ) : (
-                                String(val)
-                              )}
-                            </td>
-                          ))}
+                          {row.map((val, cIdx) => {
+                            const isNum = isNumericValue(diff.expected.columns[cIdx], val);
+                            return (
+                              <td
+                                key={cIdx}
+                                className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 ${
+                                  isNum ? 'text-right tabular-nums' : 'text-left'
+                                }`}
+                              >
+                                {val === null ? (
+                                  <span className="text-zinc-600 italic">NULL</span>
+                                ) : (
+                                  formatCellDisplay(diff.expected.columns[cIdx], val)
+                                )}
+                              </td>
+                            );
+                          })}
                         </tr>
                       ))}
                     </tbody>
@@ -275,14 +373,15 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                     {diff.actual.columns.map((col, cIdx) => {
                       const expCol = diff.expected.columns[cIdx];
                       const colMismatch = col.toLowerCase() !== expCol?.toLowerCase();
+                      const isNum = isNumericValue(col, diff.actual.rows[0]?.[cIdx]);
                       return (
                         <th
                           key={cIdx}
-                          className={`sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 text-left border-b border-r border-white/[0.08] select-none ${
-                            colMismatch ? 'bg-rose-950/40 text-rose-300' : ''
-                          }`}
+                          className={`sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                            isNum ? 'text-right' : 'text-left'
+                          } ${colMismatch ? 'bg-rose-950/40 text-rose-300' : ''}`}
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className={`flex items-center gap-1.5 ${isNum ? 'justify-end' : 'justify-start'}`}>
                             <span>{col}</span>
                             {colMismatch && (
                               <span className="text-[10px] text-rose-400 font-normal">
@@ -310,10 +409,13 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                         </td>
                         {row.map((cell, cIdx) => {
                           const cellMismatch = mismatchedCellsMap.get(`${rIdx}-${cIdx}`);
+                          const isNum = isNumericValue(diff.actual.columns[cIdx], cell);
                           return (
                             <td
                               key={cIdx}
                               className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 transition-colors ${
+                                isNum ? 'text-right tabular-nums' : 'text-left'
+                              } ${
                                 cellMismatch
                                   ? 'bg-rose-500/15 text-rose-300 ring-1 ring-inset ring-rose-500/40 font-bold'
                                   : ''
@@ -327,7 +429,7 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                               {cell === null ? (
                                 <span className="text-zinc-600 italic">NULL</span>
                               ) : (
-                                String(cell)
+                                formatCellDisplay(diff.actual.columns[cIdx], cell)
                               )}
                               {cellMismatch && (
                                 <span className="ml-2 text-[10px] text-rose-400 font-normal">
@@ -342,92 +444,108 @@ export function ResultSetDiffPanel({ diff, isRunning }: ResultSetDiffPanelProps)
                   })}
                 </tbody>
               </table>
-            )}
-          </>
-        )}
-
-        {/* TAB 2: YOUR OUTPUT */}
-        {activeTab === 'actual' && (
-          <table className="text-xs font-mono border-collapse w-full">
-            <thead>
-              <tr>
-                <th className="sticky top-0 z-10 bg-[#141417] text-zinc-500 font-medium px-2 py-1.5 text-center border-b border-r border-white/[0.08] select-none w-10">
-                  #
-                </th>
-                {diff.actual.columns.map((c, i) => (
-                  <th
-                    key={i}
-                    className="sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 text-left border-b border-r border-white/[0.08] select-none"
-                  >
-                    {c}
+            )
+          ) : activeTab === 'actual' ? (
+            /* TAB 2: YOUR OUTPUT */
+            <table className="text-xs font-mono border-collapse w-full">
+              <thead>
+                <tr>
+                  <th className="sticky top-0 z-10 bg-[#141417] text-zinc-500 font-medium px-2 py-1.5 text-center border-b border-r border-white/[0.08] select-none w-10">
+                    #
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {diff.actual.rows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-zinc-900/40 transition-colors">
-                  <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
-                    {rIdx + 1}
-                  </td>
-                  {row.map((cell, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className="px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200"
-                    >
-                      {cell === null ? (
-                        <span className="text-zinc-600 italic">NULL</span>
-                      ) : (
-                        String(cell)
-                      )}
-                    </td>
-                  ))}
+                  {diff.actual.columns.map((c, i) => {
+                    const isNum = isNumericValue(c, diff.actual.rows[0]?.[i]);
+                    return (
+                      <th
+                        key={i}
+                        className={`sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                          isNum ? 'text-right' : 'text-left'
+                        }`}
+                      >
+                        {c}
+                      </th>
+                    );
+                  })}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-
-        {/* TAB 3: EXPECTED OUTPUT */}
-        {activeTab === 'expected' && (
-          <table className="text-xs font-mono border-collapse w-full">
-            <thead>
-              <tr>
-                <th className="sticky top-0 z-10 bg-[#141417] text-zinc-500 font-medium px-2 py-1.5 text-center border-b border-r border-white/[0.08] select-none w-10">
-                  #
-                </th>
-                {diff.expected.columns.map((c, i) => (
-                  <th
-                    key={i}
-                    className="sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 text-left border-b border-r border-white/[0.08] select-none"
-                  >
-                    {c}
+              </thead>
+              <tbody>
+                {diff.actual.rows.map((row, rIdx) => (
+                  <tr key={rIdx} className="hover:bg-zinc-900/40 transition-colors">
+                    <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
+                      {rIdx + 1}
+                    </td>
+                    {row.map((cell, cIdx) => {
+                      const isNum = isNumericValue(diff.actual.columns[cIdx], cell);
+                      return (
+                        <td
+                          key={cIdx}
+                          className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 ${
+                            isNum ? 'text-right tabular-nums' : 'text-left'
+                          }`}
+                        >
+                          {cell === null ? (
+                            <span className="text-zinc-600 italic">NULL</span>
+                          ) : (
+                            formatCellDisplay(diff.actual.columns[cIdx], cell)
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            /* TAB 3: EXPECTED OUTPUT */
+            <table className="text-xs font-mono border-collapse w-full">
+              <thead>
+                <tr>
+                  <th className="sticky top-0 z-10 bg-[#141417] text-zinc-500 font-medium px-2 py-1.5 text-center border-b border-r border-white/[0.08] select-none w-10">
+                    #
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {diff.expected.rows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-zinc-900/40 transition-colors">
-                  <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
-                    {rIdx + 1}
-                  </td>
-                  {row.map((cell, cIdx) => (
-                    <td
-                      key={cIdx}
-                      className="px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200"
-                    >
-                      {cell === null ? (
-                        <span className="text-zinc-600 italic">NULL</span>
-                      ) : (
-                        String(cell)
-                      )}
-                    </td>
-                  ))}
+                  {diff.expected.columns.map((c, i) => {
+                    const isNum = isNumericValue(c, diff.expected.rows[0]?.[i]);
+                    return (
+                      <th
+                        key={i}
+                        className={`sticky top-0 z-10 bg-[#18181c] text-zinc-400 font-medium px-3 py-1.5 border-b border-r border-white/[0.08] select-none ${
+                          isNum ? 'text-right' : 'text-left'
+                        }`}
+                      >
+                        {c}
+                      </th>
+                    );
+                  })}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {diff.expected.rows.map((row, rIdx) => (
+                  <tr key={rIdx} className="hover:bg-zinc-900/40 transition-colors">
+                    <td className="px-2 py-1 h-7 text-center text-zinc-600 bg-[#141417] border-b border-r border-white/[0.05]">
+                      {rIdx + 1}
+                    </td>
+                    {row.map((cell, cIdx) => {
+                      const isNum = isNumericValue(diff.expected.columns[cIdx], cell);
+                      return (
+                        <td
+                          key={cIdx}
+                          className={`px-3 py-1 h-7 whitespace-nowrap border-b border-r border-white/[0.05] text-zinc-200 ${
+                            isNum ? 'text-right tabular-nums' : 'text-left'
+                          }`}
+                        >
+                          {cell === null ? (
+                            <span className="text-zinc-600 italic">NULL</span>
+                          ) : (
+                            formatCellDisplay(diff.expected.columns[cIdx], cell)
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
         )}
       </div>
     </div>

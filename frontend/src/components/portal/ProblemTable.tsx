@@ -52,34 +52,6 @@ export function ProblemTable({ initialProblems, tags }: ProblemTableProps) {
 
   return (
     <div className="space-y-5 font-sans">
-      {/* 1. Sleek Metric Tiles (JetBrains Mono for Numbers) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-        <div className="bg-zinc-900/40 border border-white/[0.08] rounded-xl p-4 backdrop-blur-sm space-y-1">
-          <span className="text-[11px] font-mono text-zinc-500 uppercase tracking-wider block">Total Problems</span>
-          <span className="text-2xl font-bold font-mono text-zinc-100 tabular-nums">
-            {initialProblems.length}
-          </span>
-        </div>
-        <div className="bg-zinc-900/40 border border-white/[0.08] rounded-xl p-4 backdrop-blur-sm space-y-1">
-          <span className="text-[11px] font-mono text-emerald-500 uppercase tracking-wider block">Solved</span>
-          <span className="text-2xl font-bold font-mono text-emerald-400 tabular-nums">
-            {solvedCount} <span className="text-xs text-zinc-500 font-normal">/ {initialProblems.length}</span>
-          </span>
-        </div>
-        <div className="bg-zinc-900/40 border border-white/[0.08] rounded-xl p-4 backdrop-blur-sm space-y-1">
-          <span className="text-[11px] font-mono text-amber-500 uppercase tracking-wider block">Dialects</span>
-          <span className="text-2xl font-bold font-mono text-amber-400 tabular-nums">
-            4 <span className="text-xs text-zinc-500 font-normal">Engines</span>
-          </span>
-        </div>
-        <div className="bg-zinc-900/40 border border-white/[0.08] rounded-xl p-4 backdrop-blur-sm space-y-1">
-          <span className="text-[11px] font-mono text-blue-400 uppercase tracking-wider block">Grading Speed</span>
-          <span className="text-2xl font-bold font-mono text-zinc-100 tabular-nums">
-            &lt; 2ms <span className="text-xs text-zinc-500 font-normal">SIMD</span>
-          </span>
-        </div>
-      </div>
-
       {/* 2. Sleek Horizontal Scrollable Filter Bar */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none select-none">
         <button

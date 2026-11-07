@@ -10,18 +10,46 @@ export const metadata = {
 export default async function ProblemsPage() {
   const provider = getDataProvider();
   const problems = await provider.getProblems();
+  const solvedCount = problems.filter((p) => p.is_solved).length;
 
   return (
     <div className="space-y-5 font-sans">
-      <div className="space-y-1">
-        <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
-          SQL Problem Bank
-        </h1>
-        <p className="text-xs text-zinc-400 font-mono">
-          Showing {problems.length} problems across JOIN, GROUP BY / HAVING, CTEs, Window Functions, and Relational Division.
-        </p>
+      {/* Header with Compact Horizontal Telemetry Strip */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-white/[0.07]">
+        <div className="space-y-0.5">
+          <h1 className="text-xl font-bold tracking-tight text-zinc-100 font-mono">
+            SQL Problem Bank
+          </h1>
+          <p className="text-xs text-zinc-400 font-sans">
+            Curated challenges covering JOIN, GROUP BY / HAVING, CTEs, Window Functions, and Relational Division.
+          </p>
+        </div>
+
+        {/* Compact Single-Line Horizontal Telemetry Strip (h-9) */}
+        <div className="flex items-center gap-3 bg-zinc-900/60 border border-white/[0.08] px-3.5 py-1.5 rounded-lg text-xs font-mono shrink-0 select-none">
+          <div>
+            <span className="text-zinc-500 mr-1.5">Total:</span>
+            <span className="text-zinc-100 font-bold">{problems.length}</span>
+          </div>
+          <span className="text-zinc-700">•</span>
+          <div>
+            <span className="text-zinc-500 mr-1.5">Solved:</span>
+            <span className="text-emerald-400 font-bold">{solvedCount}</span>
+          </div>
+          <span className="text-zinc-700">•</span>
+          <div>
+            <span className="text-zinc-500 mr-1.5">Dialects:</span>
+            <span className="text-amber-400 font-bold">4</span>
+          </div>
+          <span className="text-zinc-700">•</span>
+          <div>
+            <span className="text-zinc-500 mr-1.5">Diff:</span>
+            <span className="text-zinc-200 font-bold">&lt;2ms</span>
+          </div>
+        </div>
       </div>
 
+      {/* Problem Table without oversized cards */}
       <ProblemTable initialProblems={problems} tags={mockTags} />
     </div>
   );

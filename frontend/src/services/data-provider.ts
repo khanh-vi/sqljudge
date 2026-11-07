@@ -27,6 +27,7 @@ import {
 } from '../fixtures/diffs.fixture';
 import { mockContests, mockIcpcStandings } from '../fixtures/contests.fixture';
 import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
+import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
 
 export interface DataProvider {
@@ -73,41 +74,7 @@ export interface DataProvider {
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
 // ---------------------------------------------------------------------------
 export class MockDataProvider implements DataProvider {
-  private submissionsHistory: Submission[] = [
-    {
-      id: 9021,
-      user_id: 1001,
-      username: 'sql_ninja',
-      problem_id: 1,
-      problem_code: 'QLGV01',
-      problem_title: 'Top Student by GPA in Each Class',
-      dialect: 'mssql',
-      source_code: 'WITH Ranked AS (SELECT ...) SELECT * FROM Ranked WHERE rnk = 1;',
-      verdict: 'Accepted',
-      score: 100,
-      passed_test_count: 4,
-      total_test_count: 4,
-      execution_time_ms: 12,
-      created_at: new Date(Date.now() - 300000).toISOString(),
-    },
-    {
-      id: 9022,
-      user_id: 1002,
-      username: 'query_master',
-      problem_id: 2,
-      problem_code: 'QLGV02',
-      problem_title: 'Instructors Teaching Every Subject in Department',
-      dialect: 'postgres',
-      source_code: 'SELECT gv.MAGV, gv.HOTEN FROM GIAOVIEN gv...',
-      verdict: 'WrongAnswer',
-      score: 50,
-      passed_test_count: 2,
-      total_test_count: 4,
-      execution_time_ms: 24,
-      created_at: new Date(Date.now() - 180000).toISOString(),
-      diff_payload: diffWaRowCount,
-    },
-  ];
+  private submissionsHistory: Submission[] = [...mockSubmissions];
 
   async getProblems(filters?: {
     difficulty?: string;

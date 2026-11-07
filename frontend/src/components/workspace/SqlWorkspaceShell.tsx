@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import type * as Monaco from 'monaco-editor';
-import confetti from 'canvas-confetti';
 import { Problem, SchemaMetadata, SqlDialect, ResultSetDiff, SubmissionProgressEvent } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { useExperiment } from '@/services/ab-testing';
@@ -147,9 +146,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
     try {
       const result = await provider.runQuery(problem.slug, dialect, code);
       setDiff(result);
-      if (result.diff_summary.status === 'AC') {
-        confetti({ particleCount: 60, spread: 70, origin: { y: 0.8 } });
-      }
+      // Clean execution without confetti obscuration
     } catch (err) {
       console.error('Run query failed', err);
     } finally {
@@ -173,9 +170,7 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
           if (event.verdict !== 'Judging' && event.verdict !== 'Pending') {
             setIsSubmitting(false);
             unsubscribe();
-            if (event.verdict === 'Accepted') {
-              confetti({ particleCount: 140, spread: 90, origin: { y: 0.7 } });
-            }
+            // Clean submission without confetti obscuration
           }
         }
       );
@@ -191,10 +186,10 @@ export function SqlWorkspaceShell({ problem, schema }: SqlWorkspaceShellProps) {
       <header className="h-11 shrink-0 bg-[#09090b] border-b border-white/[0.07] px-3 flex items-center justify-between z-30">
         {/* Left: Brand mark, Breadcrumb & Problem Switcher */}
         <div className="flex items-center gap-2.5">
-          <Link href="/" className="flex items-center gap-2 group">
-            <div className="h-6 w-6 rounded-md bg-amber-500 text-black font-black flex items-center justify-center text-xs font-mono tracking-tighter shadow-xs">
-              SJ
-            </div>
+          <Link href="/" className="flex items-center gap-1.5 group mr-1">
+            <span className="font-mono font-bold text-sm text-zinc-100 group-hover:text-amber-400 transition-colors">
+              Fulgor
+            </span>
           </Link>
 
           <span className="text-zinc-600">/</span>
