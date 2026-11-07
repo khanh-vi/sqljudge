@@ -1,4 +1,4 @@
-# Hướng dẫn đóng góp
+# CONTRIBUTING
 
 Đọc [KE_HOACH.md](KE_HOACH.md) để biết ai phụ trách phần nào và các mốc thời gian. Không chắc một thay đổi có thuộc phần của mình không thì hỏi KVi trước khi làm.
 

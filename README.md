@@ -137,5 +137,5 @@ Trong admin, chọn đề → action **"Kiểm tra lời giải mẫu"** để c
 - [ ] Bảng xếp hạng qua WebSocket khi số thí sinh lớn (hiện tại: polling 10 giây)
 - [ ] Cache bảng xếp hạng vài giây để giảm tải khi nhiều người cùng xem
 - [ ] Hiển thị sơ đồ ERD từ schema
-- [ ] Hỗ trợ PostgreSQL/MySQL làm dialect chấm bài
+- [ ] Hỗ trợ SQL Server/PostgreSQL/MySQL làm dialect chấm bài
 - [ ] Cache kết quả lời giải mẫu thay vì chạy lại mỗi lần chấm

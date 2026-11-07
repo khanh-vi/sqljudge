@@ -1,6 +1,6 @@
 # Kế hoạch nhóm SQL Judge
 
-Cập nhật: 06/11/2026 · Nhóm trưởng: KVi
+Cập nhật: 07/11/2026 · Nhóm trưởng: KVi
 
 ## Tổng quan
 
@@ -20,10 +20,10 @@ Mỗi người phụ trách một tính năng chính từ server đến giao di�
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
 | --- | --- | --- | --- | --- |
-| KVi | Ôn tập | Ngân hàng ít nhất 20 đề chia theo chủ đề (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE), có test bẫy lỗi; gợi ý và lời giải hiện sau khi AC; review và merge mọi PR; tổng hợp báo cáo | Lời giải mẫu của mọi đề chạy đúng trên mọi test; rà giao diện trên điện thoại và độ tương phản | `.github/`, `submissions/views.py`, `config/settings.py`, `problems/models.py`, `problems/sample_data.py`, `templates/base.html`, `static/css/style.css` |
+| KVi | Ôn tập | Ngân hàng ít nhất 20 đề chia theo chủ đề (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE), có test bẫy lỗi, viết bằng SQL chung để sau này chạy được trên SQL Server (tránh `LIMIT` và hàm riêng của SQLite); gợi ý và lời giải hiện sau khi AC; review và merge mọi PR; tổng hợp báo cáo | Lời giải mẫu của mọi đề chạy đúng trên mọi test; rà giao diện trên điện thoại và độ tương phản | `.github/`, `submissions/views.py`, `config/settings.py`, `problems/models.py`, `problems/sample_data.py`, `templates/base.html`, `static/css/style.css` |
 | B | Chấm bài | Cache kết quả lời giải mẫu thay vì chạy lại mỗi lần chấm; đặt giới hạn độ dài và bộ nhớ trong sandbox; xử lý bài nộp bị kẹt ở trạng thái đang chấm khi worker chết; tô màu ngay trong bảng kết quả khi Chạy thử | Thêm test cho luồng nộp bài và các bài nộp phá hoại; thử nhiều bài nộp cùng lúc | `judge/`, `submissions/tasks.py`, `submissions/models.py`, `submissions/tests.py`, `templates/submissions/` |
 | C | Kỳ thi | Trang tạo và sửa kỳ thi cho giáo viên ngoài `/admin`; cache bảng xếp hạng vài giây; Docker, dữ liệu demo và bản demo cuối đợt | Thử bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `contests/`, `templates/contests/`, `static/js/scoreboard.js`, `Dockerfile`, `docker-compose.yml` |
-| D | Lớp học | Trang soạn đề và testcase cho giáo viên ngoài `/admin`; phát hiện bài làm giống nhau trong cùng bài tập và trang báo cáo cho giáo viên | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm | `classrooms/`, `templates/classrooms/`, `problems/views.py`, `problems/forms.py` (mới), `templates/problems/`, `static/js/problem.js` |
+| D | Lớp học | Trang soạn đề và testcase cho giáo viên ngoài `/admin`; phát hiện bài làm giống nhau trong cùng bài tập và trang báo cáo cho giáo viên; ghi chú ngắn trên trang đề cho biết bài chấm trên SQLite và các khác biệt thường gặp với MSSQL (`TOP` → `LIMIT`, `GETDATE()` → `CURRENT_TIMESTAMP`, `ISNULL()` → `COALESCE()`) | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm | `classrooms/`, `templates/classrooms/`, `problems/views.py`, `problems/forms.py` (mới), `templates/problems/`, `static/js/problem.js` |
 
 Chỗ có thể đụng nhau:
 
@@ -37,7 +37,7 @@ Chỗ có thể đụng nhau:
 
 Các việc sau không phục vụ trực tiếp 4 tính năng chính, để lại sau khi đợt này xong:
 
-- Hỗ trợ PostgreSQL và MySQL làm dialect chấm bài
+- Chấm bài trên SQL Server (làm đầu tiên sau đợt này, cho các đề T-SQL của ngành Hệ thống thông tin), sau đó đến PostgreSQL và MySQL
 - Bảng xếp hạng qua WebSocket (polling 10 giây vẫn dùng tốt)
 - Trang cá nhân học sinh
 - Đường nối khóa ngoại trên sơ đồ CSDL, gợi ý tên bảng và cột trong editor
@@ -55,7 +55,7 @@ Các việc sau không phục vụ trực tiếp 4 tính năng chính, để l�
 | 13/11 – 5/12 | KVi | Ngân hàng 20 đề, rà giao diện |
 | 16/11 – 21/11 | B | Giới hạn sandbox, bài nộp bị kẹt |
 | 16/11 – 23/11 | KVi | Gợi ý và lời giải sau khi AC |
-| 19/11 – 28/11 | D | Trang soạn đề |
+| 19/11 – 28/11 | D | Trang soạn đề, ghi chú khác biệt với MSSQL trên trang đề |
 | **21/11** | Cả nhóm | **Demo nội bộ** |
 | 21/11 – 28/11 | C | Thử tải bảng xếp hạng, cache |
 | 21/11 – 5/12 | B | Test chấm bài, thử tải, tô màu kết quả |
