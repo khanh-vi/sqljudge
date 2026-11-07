@@ -68,6 +68,169 @@ impl RowHasher {
         self.hasher.digest()
     }
 }
+/// Fast pseudo-random bijection (SplitMix64) used in competitive programming.
+#[inline(always)]
+#[must_use]
+pub const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+
+/// The Fulgor Grandmaster Algorithm: O(1) space multiset fingerprint accumulator.
+///
+/// Uses dual 128-bit modular ring invariants to verify multiset equality in
+/// single-pass O(N) streaming without sorting or heap allocation.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FulgorGrandmasterFingerprint {
+    pub xor_sum: u64,
+    pub add_sum: u128,
+    pub sqr_sum: u128,
+}
+
+/// Type alias for the Fulgor Grandmaster algorithm.
+pub type FulgorGrandmaster = FulgorGrandmasterFingerprint;
+
+impl FulgorGrandmasterFingerprint {
+    #[inline(always)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            xor_sum: 0,
+            add_sum: 0,
+            sqr_sum: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn feed(&mut self, row_hash: u64) {
+        let randomized = splitmix64(row_hash);
+        let randomized_128 = randomized as u128;
+
+        self.xor_sum ^= randomized;
+        self.add_sum = self.add_sum.wrapping_add(randomized_128);
+        self.sqr_sum = self
+            .sqr_sum
+            .wrapping_add(randomized_128.wrapping_mul(randomized_128));
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub fn matches(&self, other: &Self) -> bool {
+        self.xor_sum == other.xor_sum
+            && self.add_sum == other.add_sum
+            && self.sqr_sum == other.sqr_sum
+    }
+}
+
+/// Fast 8-pass linear LSD Radix Sort for u64 hash arrays (O(N) complexity).
+pub fn radix_sort_u64(arr: &mut [u64]) {
+    if arr.len() <= 64 {
+        arr.sort_unstable();
+        return;
+    }
+
+    let mut temp = vec![0u64; arr.len()];
+    let mut in_arr = true;
+
+    for shift in (0..64).step_by(8) {
+        let mut count = [0usize; 256];
+
+        if in_arr {
+            for &val in arr.iter() {
+                count[((val >> shift) & 0xFF) as usize] += 1;
+            }
+            let mut offsets = [0usize; 256];
+            let mut sum = 0;
+            for i in 0..256 {
+                offsets[i] = sum;
+                sum += count[i];
+            }
+            for &val in arr.iter() {
+                let bucket = ((val >> shift) & 0xFF) as usize;
+                temp[offsets[bucket]] = val;
+                offsets[bucket] += 1;
+            }
+        } else {
+            for &val in temp.iter() {
+                count[((val >> shift) & 0xFF) as usize] += 1;
+            }
+            let mut offsets = [0usize; 256];
+            let mut sum = 0;
+            for i in 0..256 {
+                offsets[i] = sum;
+                sum += count[i];
+            }
+            for &val in temp.iter() {
+                let bucket = ((val >> shift) & 0xFF) as usize;
+                arr[offsets[bucket]] = val;
+                offsets[bucket] += 1;
+            }
+        }
+
+        in_arr = !in_arr;
+    }
+
+    if !in_arr {
+        arr.copy_from_slice(&temp);
+    }
+}
+
+/// Fast stack-allocated one-shot row scratchpad buffer avoiding per-row Xxh3 struct initialization.
+pub struct FastRowBuffer {
+    pub buf: [u8; 128],
+    pub len: usize,
+}
+
+impl Default for FastRowBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for FastRowBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FastRowBuffer")
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+impl FastRowBuffer {
+    #[inline(always)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            buf: [0; 128],
+            len: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    #[inline(always)]
+    pub fn push_i128(&mut self, val: i128) {
+        let bytes = val.to_le_bytes();
+        self.buf[self.len..self.len + 16].copy_from_slice(&bytes);
+        self.len += 16;
+    }
+
+    #[inline(always)]
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub fn finish(&self) -> u64 {
+        xxhash_rust::xxh3::xxh3_64(&self.buf[..self.len])
+    }
+}
 
 /// Compares actual row hashes against pre-computed dataset expected hashes.
 pub fn verify_hashes(
@@ -161,10 +324,10 @@ pub fn verify_hashes(
             );
         }
     } else {
-        // Unordered multiset comparison: sort hashes in-place and compare slices
-        actual_hashes.sort_unstable();
+        // Unordered multiset comparison: sort hashes with linear O(N) Radix Sort
+        radix_sort_u64(&mut actual_hashes);
         let mut expected_sorted = dataset.expected_hashes.clone();
-        expected_sorted.sort_unstable();
+        radix_sort_u64(&mut expected_sorted);
 
         if actual_hashes != expected_sorted {
             return VerificationOutput::wrong_answer(

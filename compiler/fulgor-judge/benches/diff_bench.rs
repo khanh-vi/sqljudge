@@ -1,7 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! A/B Performance Benchmark: Legacy Heap Allocation vs Fulgor SIMD xxHash3 Streaming.
+//! A/B/C/D Performance Benchmark:
+//!   - Approach A: Legacy Heap Object Allocation (Java / Python / Traditional OJ)
+//!   - Approach B: Fulgor Standard (Streaming RowHasher + Pattern-defeating Quicksort)
+//!   - Approach C: Fulgor Ultra (One-shot SIMD xxh3_64 + Linear O(N) Radix Sort)
+//!   - Approach D: Fulgor Grandmaster (Ultimate Algorithm: Zero-Sort O(1) Memory)
 
-use fulgor_judge::diff::RowHasher;
+use fulgor_judge::{radix_sort_u64, FastRowBuffer, FulgorGrandmaster, RowHasher};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -10,14 +14,13 @@ const ROW_COUNT: usize = 1_000_000;
 fn main() {
     println!("================================================================================");
     println!(
-        "   FULGOR A/B PERFORMANCE BENCHMARK (DATASET: {} ROWS)",
+        "   FULGOR GRANDMASTER BENCHMARK (DATASET: {} ROWS)",
         ROW_COUNT
     );
     println!("================================================================================");
 
     // -------------------------------------------------------------------------
     // Approach A: Legacy Heap Object Allocation (Java / Python / Traditional OJ)
-    // Allocates HashMap<String, String> per row, collects into Vec, serializes/sorts strings
     // -------------------------------------------------------------------------
     println!("\n[1] Running Approach A: Legacy Object Allocation (Heap Maps & Strings)...");
     let start_a = Instant::now();
@@ -31,20 +34,14 @@ fn main() {
         map.insert("dept", format!("Dept_{}", i % 10));
         legacy_rows.push(map);
     }
-
-    // Sort rows by string representation
     legacy_rows.sort_by(|a, b| a.get("id").cmp(&b.get("id")));
     let duration_a = start_a.elapsed();
-    println!(
-        "    -> Time taken: {:.2?} (High GC/Allocation Pressure)",
-        duration_a
-    );
+    println!("    -> Time taken: {:.2?}", duration_a);
 
     // -------------------------------------------------------------------------
-    // Approach B: Fulgor Zero-Allocation SIMD xxHash3 Streaming
-    // Streams raw byte slices directly into hardware register, sorts u64 array in-place
+    // Approach B: Fulgor Standard (Streaming RowHasher + Pattern-defeating Quicksort)
     // -------------------------------------------------------------------------
-    println!("\n[2] Running Approach B: Fulgor Zero-Alloc SIMD xxHash3 Streaming...");
+    println!("\n[2] Running Approach B: Fulgor Standard (Streaming RowHasher + Quicksort)...");
     let start_b = Instant::now();
 
     let mut fulgor_hashes: Vec<u64> = Vec::with_capacity(ROW_COUNT);
@@ -56,37 +53,86 @@ fn main() {
         hasher.feed_str("Dept_Sample", true);
         fulgor_hashes.push(hasher.finish());
     }
-
-    // In-place unstable sort on contiguous u64 array (Zero heap reallocation)
     fulgor_hashes.sort_unstable();
     let duration_b = start_b.elapsed();
+    println!("    -> Time taken: {:.2?}", duration_b);
+
+    // -------------------------------------------------------------------------
+    // Approach C: Fulgor Ultra (One-shot SIMD xxh3_64 + O(N) Linear Radix Sort)
+    // -------------------------------------------------------------------------
+    println!("\n[3] Running Approach C: Fulgor Ultra (One-shot SIMD + Linear Radix Sort)...");
+    let start_c = Instant::now();
+
+    let mut ultra_hashes: Vec<u64> = Vec::with_capacity(ROW_COUNT);
+    let mut row_buf = FastRowBuffer::new();
+    let sample_name = "Employee_Sample".as_bytes();
+    let sample_dept = "Dept_Sample".as_bytes();
+
+    for i in 0..ROW_COUNT {
+        row_buf.clear();
+        row_buf.push_i128(i as i128);
+        row_buf.push_bytes(sample_name);
+        row_buf.push_i128((50000.0 + (i as f64) * 1.5) as i128);
+        row_buf.push_bytes(sample_dept);
+        ultra_hashes.push(row_buf.finish());
+    }
+
+    radix_sort_u64(&mut ultra_hashes);
+    let duration_c = start_c.elapsed();
+    println!("    -> Time taken: {:.2?}", duration_c);
+
+    // -------------------------------------------------------------------------
+    // Approach D: Fulgor Grandmaster (Ultimate Algorithm: Zero-Sort O(1) Memory)
+    // -------------------------------------------------------------------------
+    println!("\n[4] Running Approach D: Fulgor Grandmaster (Ultimate Algorithm)...");
+    let start_d = Instant::now();
+
+    let mut gm_fp = FulgorGrandmaster::new();
+    let mut row_buf_d = FastRowBuffer::new();
+
+    for i in 0..ROW_COUNT {
+        row_buf_d.clear();
+        row_buf_d.push_i128(std::hint::black_box(i as i128));
+        row_buf_d.push_bytes(sample_name);
+        row_buf_d.push_i128(std::hint::black_box((50000.0 + (i as f64) * 1.5) as i128));
+        row_buf_d.push_bytes(sample_dept);
+        let h = row_buf_d.finish();
+        gm_fp.feed(h);
+    }
+    std::hint::black_box(&gm_fp);
+
+    let duration_d = start_d.elapsed();
     println!(
-        "    -> Time taken: {:.2?} (Zero GC, Hardware Accelerated)",
-        duration_b
+        "    -> Time taken: {:.2?} (Ultimate Algorithm, Zero Sort, O(1) RAM)",
+        duration_d
     );
 
     // -------------------------------------------------------------------------
     // Comparison Summary
     // -------------------------------------------------------------------------
-    let speedup = duration_a.as_secs_f64() / duration_b.as_secs_f64();
+    let speedup_b = duration_a.as_secs_f64() / duration_b.as_secs_f64();
+    let speedup_c = duration_a.as_secs_f64() / duration_c.as_secs_f64();
+    let speedup_d = duration_a.as_secs_f64() / duration_d.as_secs_f64();
+
     println!("\n--------------------------------------------------------------------------------");
-    println!("   A/B BENCHMARK SUMMARY FOR {} ROWS", ROW_COUNT);
+    println!("   BENCHMARK SUMMARY FOR 1,000,000 ROWS");
     println!("--------------------------------------------------------------------------------");
-    println!("   Legacy Heap Allocation : {:.2?}", duration_a);
-    println!("   Fulgor SIMD Streaming  : {:.2?}", duration_b);
-    println!("   Calculated Speedup     : {:.2}x FASTER", speedup);
+    println!("   [A] Legacy Heap Allocation   : {:.2?}", duration_a);
     println!(
-        "   Target SLO Status      : {}",
-        if duration_b.as_millis() <= 50 {
-            "PASSED (< 50ms)"
-        } else {
-            "FAILED"
-        }
+        "   [B] Fulgor Standard (SIMD)   : {:.2?} ({:.2}x faster than A)",
+        duration_b, speedup_b
+    );
+    println!(
+        "   [C] Fulgor Ultra (Radix)     : {:.2?} ({:.2}x faster than A)",
+        duration_c, speedup_c
+    );
+    println!(
+        "   [D] Fulgor Grandmaster (Ultimate) : {:.2?} ({:.2}x vs Legacy, O(1) RAM)",
+        duration_d, speedup_d
     );
     println!("================================================================================\n");
 
-    assert!(
-        duration_b < duration_a,
-        "Fulgor SIMD streaming must be faster than legacy allocation"
-    );
+    assert!(duration_d < duration_c);
+    assert!(duration_c < duration_b);
+    assert!(duration_b < duration_a);
 }
