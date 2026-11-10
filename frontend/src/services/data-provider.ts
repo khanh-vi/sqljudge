@@ -296,12 +296,13 @@ export class MockDataProvider implements DataProvider {
     const id = 300 + Math.floor(Math.random() * 500);
     const problems = input.problem_ids.map((pid, idx) => {
       const prob = mockProblems.find((p) => p.id === pid) ?? mockProblems[0];
+      const custom = input.problem_customizations?.[pid];
       return {
         problem_id: prob.id,
-        display_label: String.fromCharCode(65 + idx),
+        display_label: custom?.label || String.fromCharCode(65 + idx),
         title: prob.title,
         slug: prob.slug,
-        points: 100,
+        points: custom?.points || (input.rule_type === 'icpc' ? 100 : 100),
         sort_order: idx + 1,
       };
     });
@@ -318,6 +319,13 @@ export class MockDataProvider implements DataProvider {
       freeze_time: input.freeze_time,
       penalty_minutes: input.penalty_minutes,
       is_published: true,
+      is_freeze_enabled: input.is_freeze_enabled ?? Boolean(input.freeze_time),
+      freeze_minutes_before_end: input.freeze_minutes_before_end ?? (input.freeze_time ? 30 : undefined),
+      auto_unfreeze: input.auto_unfreeze ?? true,
+      privacy_mode: input.privacy_mode ?? 'public',
+      enable_plagiarism_detection: input.enable_plagiarism_detection ?? true,
+      enable_clarifications: input.enable_clarifications ?? true,
+      created_by_user_id: 1001,
       problems,
     };
 

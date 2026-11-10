@@ -191,6 +191,13 @@ export interface Contest {
   penalty_minutes: number;
   is_published: boolean;
   is_joined?: boolean;
+  is_freeze_enabled?: boolean;
+  freeze_minutes_before_end?: number;
+  auto_unfreeze?: boolean;
+  privacy_mode?: 'public' | 'password' | 'classroom';
+  enable_plagiarism_detection?: boolean;
+  enable_clarifications?: boolean;
+  created_by_user_id?: number;
   problems: ContestProblem[];
 }
 
@@ -316,4 +323,13 @@ export interface CreateContestInput {
   freeze_time?: string;
   penalty_minutes: number;
   problem_ids: number[];
+  is_freeze_enabled?: boolean;
+  freeze_minutes_before_end?: number;
+  auto_unfreeze?: boolean;
+  privacy_mode?: 'public' | 'password' | 'classroom';
+  access_password?: string;
+  class_code?: string;
+  enable_plagiarism_detection?: boolean;
+  enable_clarifications?: boolean;
+  problem_customizations?: Record<number, { label: string; points: number }>;
 }

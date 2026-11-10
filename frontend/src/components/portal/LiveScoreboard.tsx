@@ -22,6 +22,7 @@ import {
   Lock,
   Unlock,
   ShieldCheck,
+  Eye,
 } from 'lucide-react';
 interface LiveScoreboardProps {
   contest: Contest;
@@ -39,7 +40,9 @@ export function LiveScoreboard({
   const [timeRemaining, setTimeRemaining] = React.useState('01:28:44');
   const [role, setRole] = React.useState<UserRole>('admin');
   const [isJoined, setIsJoined] = React.useState(false);
+  const [showUnmaskedView, setShowUnmaskedView] = React.useState(false);
 
+  const hasFreezeConfigured = Boolean(contest.freeze_time) && contest.is_freeze_enabled !== false;
   React.useEffect(() => {
     setRole(getStoredUserRole());
     setIsJoined(isContestJoinedLocally(contest.slug));
@@ -160,23 +163,60 @@ export function LiveScoreboard({
       </div>
 
       {/* Frozen Scoreboard Alert Banner (Frosted glass backdrop-blur overlay) */}
-      {isFrozen && (
-        <div className="rounded-lg border border-blue-500/25 bg-blue-500/10 backdrop-blur-md p-3 flex items-center justify-between text-xs text-blue-700 dark:text-blue-300">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400">
-              <Snowflake className="h-4 w-4" />
+      {/* Frozen Scoreboard Alert Banner (With Subadmin Override View) */}
+      {hasFreezeConfigured && (
+        isPrivileged && showUnmaskedView ? (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 backdrop-blur-md p-3 flex items-center justify-between text-xs text-amber-700 dark:text-amber-300">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                <Eye className="h-4 w-4" />
+              </div>
+              <div>
+                <span className="font-bold font-mono">Bảng điểm Thật (Subadmin / Creator Override):</span>
+                <span className="ml-1.5 text-slate-700 dark:text-zinc-300 text-[11px]">
+                  Thí sinh đang thấy bảng đóng băng (❄️). Bạn (người tạo kỳ thi / subadmin) đang xem kết quả thật đã được giải mã.
+                </span>
+              </div>
             </div>
-            <div>
-              <span className="font-bold font-mono">Scoreboard Frozen:</span>
-              <span className="ml-1.5 text-slate-700 dark:text-zinc-300 text-[11px]">
-                Submissions made during the final 30 minutes are masked with a frost indicator (❄️).
-              </span>
+            <button
+              type="button"
+              onClick={() => setShowUnmaskedView(false)}
+              className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 font-bold cursor-pointer transition-colors"
+            >
+              Xem góc nhìn Thí sinh
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-lg border border-blue-500/25 bg-blue-500/10 backdrop-blur-md p-3 flex items-center justify-between text-xs text-blue-700 dark:text-blue-300">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1 rounded bg-blue-500/20 text-blue-600 dark:text-blue-400">
+                <Snowflake className="h-4 w-4" />
+              </div>
+              <div>
+                <span className="font-bold font-mono">Bảng xếp hạng đang Đóng băng:</span>
+                <span className="ml-1.5 text-slate-700 dark:text-zinc-300 text-[11px]">
+                  Kết quả nộp bài trong {contest.freeze_minutes_before_end || 30} phút cuối được che tạm thời (❄️ ?k).
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {isPrivileged && (
+                <button
+                  type="button"
+                  onClick={() => setShowUnmaskedView(true)}
+                  className="text-[11px] font-mono px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 text-[#005baa] dark:text-blue-300 font-bold cursor-pointer flex items-center gap-1 transition-colors"
+                  title="Subadmin có quyền xem bảng điểm thật trong thời gian đóng băng"
+                >
+                  <Eye className="h-3 w-3" />
+                  <span>Bảng thật (Subadmin)</span>
+                </button>
+              )}
+              <Badge variant="outline" className="border-blue-500/40 text-[#005baa] dark:text-blue-400 text-[10px] font-mono shrink-0">
+                Frozen Mode
+              </Badge>
             </div>
           </div>
-          <Badge variant="outline" className="border-blue-500/40 text-[#005baa] dark:text-blue-400 text-[10px] font-mono shrink-0">
-            Frozen Mode
-          </Badge>
-        </div>
+        )
       )}
 
       {/* Search & Stream Controls */}
@@ -355,6 +395,22 @@ export function LiveScoreboard({
                       }
 
                       if (cell.status === 'frozen') {
+                        if (isPrivileged && showUnmaskedView) {
+                          return (
+                            <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
+                              <div
+                                className="w-full h-10 rounded bg-emerald-600 text-white font-bold shadow-xs flex flex-col items-center justify-center border border-amber-400"
+                                title="Đúng (Đã giải mã bảng thật cho Subadmin)"
+                              >
+                                <span className="flex items-center gap-0.5 text-xs">
+                                  <Eye className="h-2.5 w-2.5 text-amber-300" />
+                                  +{cell.attempts}
+                                </span>
+                                <span className="text-[9px] opacity-80">142m</span>
+                              </div>
+                            </td>
+                          );
+                        }
                         return (
                           <td key={prob.problem_id} className="p-1 text-center min-w-[92px] w-24 h-12 border-r border-slate-100 dark:border-white/[0.04] last:border-0">
                             <div
