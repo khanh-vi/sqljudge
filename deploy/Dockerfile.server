@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for SQL Judge Pure-Rust Backend (sqljudge-server)
-FROM rust:1.85-slim-bookworm AS builder
+FROM rust:1.89-slim-bookworm AS builder
 
 WORKDIR /app
 
