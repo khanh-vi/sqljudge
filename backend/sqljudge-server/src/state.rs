@@ -7,7 +7,7 @@ use fulgor_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Semaphore};
 
 use crate::auth::hash_password;
 use crate::models::{
@@ -52,6 +52,8 @@ pub struct AppState {
     pub job_sender: flume::Sender<SubmissionJob>,
     pub event_broadcaster: broadcast::Sender<SubmissionEvent>,
     pub rate_limiter: RateLimiter,
+    /// Shared single-slot limit for all Azure SQL executions in this process.
+    pub mssql_semaphore: Arc<Semaphore>,
 
     // Thread-safe in-memory entity stores
     pub users: Arc<RwLock<HashMap<i64, UserRecord>>>,
@@ -73,6 +75,7 @@ impl AppState {
             job_sender,
             event_broadcaster,
             rate_limiter: RateLimiter::new(),
+            mssql_semaphore: Arc::new(Semaphore::new(1)),
             users: Arc::new(RwLock::new(HashMap::new())),
             users_by_username: Arc::new(RwLock::new(HashMap::new())),
             audit_logs: Arc::new(RwLock::new(Vec::new())),

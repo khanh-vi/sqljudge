@@ -101,8 +101,45 @@ cargo run -p fulgor-server
 # API listening on http://0.0.0.0:8080
 ```
 
-## 4. Azure SQL Connectivity Probe
+## 4. Internal Azure SQL Judging Trial
 
-For the Render API service, set `MSSQL_CONNECTION_STRING` as a secret environment variable. Use the Azure SQL server hostname, database name, SQL login, and password; require encryption with certificate validation (`Encrypt=True;TrustServerCertificate=False`). Add the Render service's outbound IP range to the Azure SQL server firewall.
+The internal trial keeps services separate: Vercel hosts the UI, Render runs the API and a single in-process judge worker, Azure SQL executes T-SQL against a dedicated empty sandbox database, and Neon is not part of the execution path. Do not use an application or production database.
 
-`POST /api/v1/admin/sandboxes` checks this connection with a bounded `SELECT 1`. A successful probe confirms TDS connectivity only; judged T-SQL submissions still use the in-memory SQLite runner until the remote MSSQL sandbox executor is implemented.
+### Configure Azure and Render
+
+1. Create a dedicated database such as `SQL-JUDGE-SANDBOX` on the Azure SQL server. Use synthetic test data only.
+2. Create a dedicated SQL database principal for the sandbox. Grant only the database permissions needed to create the per-submission schema and its fixture tables. Do not put a server administrator credential in Render.
+3. Add the Render service's outbound IP ranges to the Azure SQL server firewall.
+4. In Render, set `MSSQL_CONNECTION_STRING` as a secret environment variable and set `MSSQL_JUDGE_ENABLED=true`. Require TLS certificate validation with `Encrypt=True;TrustServerCertificate=False`.
+5. Run one Render instance. The server automatically limits judge workers to one while `MSSQL_JUDGE_ENABLED=true`.
+
+Example connection string format (enter the real password only in Render):
+
+```text
+server=tcp:<server>.database.windows.net,1433;database=SQL-JUDGE-SANDBOX;user id=<sandbox-login>;password=<secret>;encrypt=true;trust server certificate=false;
+```
+
+### Verify the internal route
+
+First, use the admin token to call `POST /api/v1/admin/sandboxes`. This checks TLS, authentication, and `SELECT 1`; it does not prove query grading.
+
+Then call the admin-only `POST /api/v1/admin/sandboxes/engineering-staff-roster/run` route:
+
+```bash
+curl -X POST "https://<render-service>.onrender.com/api/v1/admin/sandboxes/engineering-staff-roster/run" \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d "{\"dialect\":\"mssql\",\"source_code\":\"SELECT id, name, Department FROM Employees WHERE Department = N'Engineering';\"}"
+```
+
+The sample query should return `Accepted`. The public `/api/v1/problems/:slug/run` route rejects MSSQL, and formal T-SQL submissions require an admin token while the feature flag is enabled. A timeout drops the dedicated TDS connection; this Tiberius version does not expose a public TDS Attention API.
+
+Only one Azure SQL execution is allowed per Render process. Admin dry-run requests receive `429 MSSQL_SANDBOX_BUSY` while the worker or another dry-run holds the slot. Keep the Render service at one instance during this internal trial.
+
+An opt-in Azure integration smoke test is available with `MSSQL_TEST_CONNECTION_STRING`:
+
+```bash
+cargo test -p fulgor-judge --test mssql_azure -- --ignored
+```
+
+Do not enable public T-SQL submissions until timeout-session termination and sandbox isolation have been verified against Azure SQL.

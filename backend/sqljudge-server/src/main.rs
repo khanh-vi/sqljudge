@@ -4,13 +4,14 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::Verdict;
+use fulgor_core::{Dialect, FulgorError, Verdict};
 use fulgor_judge::execute_sandbox;
 use sqljudge_server::create_app;
 use sqljudge_server::security::RateLimiter;
 use sqljudge_server::state::{AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
-use tokio::sync::broadcast;
+use std::sync::Arc;
+use tokio::sync::{broadcast, Semaphore};
 use tracing::info;
 
 #[tokio::main]
@@ -24,13 +25,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = AppState::new(job_tx, event_tx.clone());
 
-    // Spawn 4 in-process judge workers
-    for worker_id in 0..4 {
+    let worker_count = if sqljudge_server::mssql_judge_enabled() {
+        1
+    } else {
+        4
+    };
+    for worker_id in 0..worker_count {
         let rx = job_rx.clone();
         let events = event_tx.clone();
         let limiter = state.rate_limiter.clone();
+        let mssql_semaphore = Arc::clone(&state.mssql_semaphore);
         tokio::spawn(async move {
-            run_worker_loop(worker_id, rx, events, limiter).await;
+            run_worker_loop(worker_id, rx, events, limiter, mssql_semaphore).await;
         });
     }
 
@@ -54,6 +60,7 @@ async fn run_worker_loop(
     job_rx: flume::Receiver<SubmissionJob>,
     event_tx: broadcast::Sender<SubmissionEvent>,
     rate_limiter: RateLimiter,
+    mssql_semaphore: Arc<Semaphore>,
 ) {
     info!("Fulgor Judge Worker #{} started", worker_id);
 
@@ -66,37 +73,47 @@ async fn run_worker_loop(
             output: None,
         });
 
-        // Test dataset
-        let dataset = fulgor_core::DatasetSpec {
-            id: 1,
-            problem_id: job.problem.id,
-            dialect: job.dialect,
-            schema_namespace: "sample".to_string(),
-            is_public: true,
-            weight_score: 100,
-            ddl_script:
-                "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT, Department TEXT);"
-                    .to_string(),
-            seed_script:
-                "INSERT INTO Employees VALUES (1, 'Alice', 'Engineering'), (2, 'Bob', 'HR');"
-                    .to_string(),
-            expected_columns: vec![
-                "id".to_string(),
-                "name".to_string(),
-                "Department".to_string(),
-            ],
-            expected_row_count: 1,
-            expected_hashes: vec![],
-            expected_preview: Some(vec![vec![
-                "1".to_string(),
-                "Alice".to_string(),
-                "Engineering".to_string(),
-            ]]),
-        };
+        let namespace = sqljudge_server::fixtures::new_sandbox_namespace();
+        let dataset = sqljudge_server::fixtures::sample_dataset(
+            job.dialect,
+            job.problem.id,
+            job.problem.mode,
+            &namespace,
+        );
 
-        match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, "sample") {
+        match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, &namespace) {
             Ok((verified_sql, _)) => {
-                match execute_sandbox(verified_sql, job.problem, dataset).await {
+                let execution = match job.dialect {
+                    Dialect::Mssql if sqljudge_server::mssql_judge_enabled() => {
+                        match std::env::var("MSSQL_CONNECTION_STRING") {
+                            Ok(connection_string) => {
+                                match Arc::clone(&mssql_semaphore).acquire_owned().await {
+                                    Ok(_permit) => {
+                                        fulgor_judge::sandbox::mssql::run_mssql_sandbox(
+                                            verified_sql,
+                                            job.problem,
+                                            dataset,
+                                            &connection_string,
+                                        )
+                                        .await
+                                    }
+                                    Err(_) => Err(FulgorError::ConfigurationError(
+                                        "MSSQL sandbox execution limit is unavailable".to_string(),
+                                    )),
+                                }
+                            }
+                            Err(_) => Err(FulgorError::ConfigurationError(
+                                "MSSQL sandbox connection is not configured".to_string(),
+                            )),
+                        }
+                    }
+                    Dialect::Mssql => Err(FulgorError::ConfigurationError(
+                        "MSSQL judging is disabled".to_string(),
+                    )),
+                    _ => execute_sandbox(verified_sql, job.problem, dataset).await,
+                };
+
+                match execution {
                     Ok(output) => {
                         let _ = event_tx.send(SubmissionEvent {
                             submission_id: job.id,
@@ -106,7 +123,7 @@ async fn run_worker_loop(
                             output: Some(output),
                         });
                     }
-                    Err(_e) => {
+                    Err(_error) => {
                         let _ = event_tx.send(SubmissionEvent {
                             submission_id: job.id,
                             verdict: Verdict::RuntimeError,

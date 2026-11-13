@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed. Scope: internal trial only; no public T-SQL judging until sandbox isolation is reviewed.
+Approved for implementation. Scope: internal trial only; no public T-SQL judging until sandbox isolation is reviewed.
 
 ## Context
 
@@ -31,7 +31,7 @@ Dry-run MSSQL execution must also be internal-only. Expose it through an admin-g
 - Dedicated SQL principal scoped to the sandbox database. No server administrator credential in Render. Grant only the permissions required to create/drop per-job schemas and tables, read fixtures, and execute the test query.
 - Generated schema identifiers must be server-generated, bounded, and validated; never derive SQL identifiers directly from user text.
 - Preserve AST firewall and `VerifiedSql` execution invariant. Reject unsupported statement classes before Azure execution; do not allow multi-statement batches, cross-database references, schema changes outside the assigned namespace, or transaction-control commands.
-- Enforce query timeout, maximum returned rows, and bounded worker concurrency. Cancel timed-out TDS requests and discard the connection if protocol state is uncertain.
+- Enforce query timeout, maximum returned rows, and bounded worker concurrency with a shared single-permit semaphore covering both worker and admin dry-run requests. Use one non-pooled TDS connection per execution and drop the socket on timeout; never reuse the timed-out connection. Verify in the Azure smoke test that the server session terminates. Tiberius 0.12 exposes no public TDS Attention API, so this trial does not claim protocol-native Attention cancellation.
 - Use a cleanup guard for schema/session cleanup. Log job ID, duration, and sanitized error category only; never log SQL credentials or query text.
 - Keep the feature disabled if the connection string is absent or invalid; do not silently fall back to SQLite for an enabled MSSQL request. Return an explicit configuration/runtime error instead.
 

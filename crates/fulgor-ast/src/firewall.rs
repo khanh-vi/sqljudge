@@ -1,7 +1,7 @@
 //! Semantic firewall and static security analyzer.
 
 use fulgor_core::{Dialect, FulgorError, ProblemMode, ProblemSpec};
-use sqlparser::ast::{FromTable, Query, Statement, TableFactor, With};
+use sqlparser::ast::{FromTable, Query, SetExpr, Statement, TableFactor, With};
 use sqlparser::dialect::{MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use std::collections::HashSet;
 
@@ -89,6 +89,14 @@ pub fn inspect_statement(
                         .to_string(),
                 ));
             }
+        }
+    }
+
+    if let Statement::Query(query) = stmt {
+        if query_has_select_into(query) {
+            return Err(FulgorError::SecurityViolation(
+                "SELECT INTO is prohibited in sandbox queries.".to_string(),
+            ));
         }
     }
 
@@ -316,4 +324,49 @@ fn normalize_and_hash_tokens(raw: &str) -> u64 {
     }
 
     xxhash_rust::xxh3::xxh3_64(normalized.as_bytes())
+}
+
+fn query_has_select_into(query: &Query) -> bool {
+    query.with.as_ref().is_some_and(|with| {
+        with.cte_tables
+            .iter()
+            .any(|cte| query_has_select_into(&cte.query))
+    }) || set_expr_has_select_into(&query.body)
+}
+
+fn set_expr_has_select_into(expr: &SetExpr) -> bool {
+    match expr {
+        SetExpr::Select(select) => select.into.is_some(),
+        SetExpr::Query(query) => query_has_select_into(query),
+        SetExpr::SetOperation { left, right, .. } => {
+            set_expr_has_select_into(left) || set_expr_has_select_into(right)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fulgor_core::Dialect;
+
+    #[test]
+    fn mssql_query_only_rejects_select_into() {
+        let problem = ProblemSpec {
+            allowed_tables: vec!["Employees".to_string()],
+            ..Default::default()
+        };
+        let result = crate::verify_and_rewrite(
+            "SELECT * INTO NewEmployees FROM Employees",
+            &problem,
+            Dialect::Mssql,
+            "sandbox",
+        );
+
+        assert!(matches!(
+            result,
+            Err(FulgorError::SecurityViolation(message))
+                if message == "SELECT INTO is prohibited in sandbox queries."
+        ));
+    }
 }

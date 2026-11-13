@@ -150,6 +150,40 @@ pub async fn submit_solution(
         )
     })?;
 
+    if dialect == Dialect::Mssql {
+        let rejection = if !crate::mssql_judge_enabled() {
+            Some((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MSSQL_JUDGE_DISABLED",
+                "Internal Azure SQL judging is disabled.",
+            ))
+        } else if !auth_user.role.is_admin() {
+            Some((
+                StatusCode::FORBIDDEN,
+                "MSSQL_INTERNAL_ADMIN_ONLY",
+                "T-SQL submissions are restricted to administrators during internal testing.",
+            ))
+        } else if std::env::var_os("MSSQL_CONNECTION_STRING").is_none() {
+            Some((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "MSSQL_SANDBOX_NOT_CONFIGURED",
+                "Azure SQL sandbox connection is not configured.",
+            ))
+        } else {
+            None
+        };
+        if let Some((status, error_code, message)) = rejection {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                status,
+                Json(serde_json::json!({
+                    "error_code": error_code,
+                    "message": message
+                })),
+            ));
+        }
+    }
+
     let problem_record = {
         let problems = crate::state::read_lock(&state.problems);
         problems.values().find(|p| p.id == payload.problem_id).cloned().ok_or_else(|| {

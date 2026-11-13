@@ -16,7 +16,9 @@ tokio-postgres = { workspace = true }
 deadpool-postgres = { workspace = true }
 mysql_async = { workspace = true }
 xxhash-rust = { workspace = true }
+futures-util = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }
 tokio-util = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }

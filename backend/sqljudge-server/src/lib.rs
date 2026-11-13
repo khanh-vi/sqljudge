@@ -3,6 +3,7 @@
 //! Core modules and router definitions for SQL Judge Axum Server.
 
 pub mod auth;
+pub mod fixtures;
 pub mod models;
 pub mod routes;
 pub mod security;
@@ -39,6 +40,10 @@ pub fn create_app(state: AppState) -> Router {
         .route(
             "/api/v1/admin/sandboxes",
             post(routes::admin::check_sandboxes),
+        )
+        .route(
+            "/api/v1/admin/sandboxes/:slug/run",
+            post(routes::problems::run_mssql_query),
         )
         // Contests & Gated Arena
         .route("/api/v1/contests", get(routes::contests::list_contests))
@@ -91,4 +96,9 @@ pub fn create_app(state: AppState) -> Router {
 
 pub async fn health_check() -> &'static str {
     "OK"
+}
+
+/// Returns whether the internal Azure SQL judging path is enabled.
+pub fn mssql_judge_enabled() -> bool {
+    std::env::var("MSSQL_JUDGE_ENABLED").is_ok_and(|value| value.eq_ignore_ascii_case("true"))
 }

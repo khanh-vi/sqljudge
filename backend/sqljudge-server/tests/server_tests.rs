@@ -345,3 +345,51 @@ async fn test_subadmin_plagiarism_and_gradebook_export() {
     assert!(csv_str.contains("MSSV"));
     assert!(csv_str.contains("22520001"));
 }
+
+#[tokio::test]
+async fn mssql_admin_sandbox_route_rejects_non_admins() {
+    let app = setup_test_app();
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let payload = serde_json::json!({
+        "dialect": "mssql",
+        "source_code": "SELECT id, name, Department FROM Employees"
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/admin/sandboxes/engineering-staff-roster/run")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn public_dry_run_rejects_mssql_before_execution() {
+    let app = setup_test_app();
+    let payload = serde_json::json!({
+        "dialect": "mssql",
+        "source_code": "SELECT id, name, Department FROM Employees"
+    });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/problems/engineering-staff-roster/run")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
