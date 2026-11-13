@@ -2,6 +2,10 @@
 
 use fulgor_core::{Dialect, FulgorError};
 use std::time::Duration;
+use tiberius::{Client, Config, EncryptionLevel};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_util::compat::TokioAsyncWriteCompatExt;
 use tracing::info;
 
 /// TDS Packet Header Type for Attention signal in MS SQL Server.
@@ -72,6 +76,41 @@ impl WireCancellationHandler {
     }
 }
 
+/// Opens an encrypted TDS connection and verifies the configured SQL Server with `SELECT 1`.
+///
+/// The connection string is never logged or included in returned errors.
+pub async fn check_mssql_connection(connection_string: &str) -> Result<(), FulgorError> {
+    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+    timeout(CONNECTION_TIMEOUT, async {
+        let mut config = Config::from_ado_string(connection_string).map_err(|_| {
+            FulgorError::ConfigurationError("Invalid MSSQL connection string".to_string())
+        })?;
+        config.encryption(EncryptionLevel::Required);
+        let tcp = TcpStream::connect(config.get_addr()).await.map_err(|_| {
+            FulgorError::ConnectionError("MSSQL endpoint is unreachable".to_string())
+        })?;
+        tcp.set_nodelay(true).map_err(|_| {
+            FulgorError::ConnectionError("Failed to configure MSSQL socket".to_string())
+        })?;
+        let mut client = Client::connect(config, tcp.compat_write())
+            .await
+            .map_err(|_| {
+                FulgorError::ConnectionError("MSSQL TLS or authentication failed".to_string())
+            })?;
+        client
+            .simple_query("SELECT 1")
+            .await
+            .map_err(|_| FulgorError::ConnectionError("MSSQL health query failed".to_string()))?
+            .into_first_result()
+            .await
+            .map_err(|_| FulgorError::ConnectionError("MSSQL health query failed".to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))?
+}
+
 /// Generates a physical scratch table name for MySQL DML mutations.
 ///
 /// Addresses Trap 2 in `NOTE.md`: MySQL fails with Error 1137 (Can't reopen table)
@@ -85,6 +124,12 @@ pub fn mysql_scratch_table_name(worker_id: usize, table_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn invalid_mssql_port_is_rejected() {
+        let result = check_mssql_connection("server=tcp:localhost,invalid").await;
+        assert!(matches!(result, Err(FulgorError::ConfigurationError(_))));
+    }
 
     #[test]
     fn test_mysql_scratch_table_naming() {

@@ -29,7 +29,7 @@ anyhow = "1.0"
 
 # Async & Networking
 tokio = { version = "1.38", features = ["full"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["compat"] }
 flume = "0.11"
 futures-util = "0.3"
 async-stream = "0.3"
@@ -43,7 +43,7 @@ tower-http = { version = "0.5", features = ["cors", "trace"] }
 # SQL & Database Drivers
 sqlparser = { version = "0.44", default-features = false }
 rusqlite = { version = "0.31", features = ["bundled", "hooks"] }
-tiberius = { version = "0.12", default-features = false, features = ["chrono", "tds73", "bigdecimal"] }
+tiberius = { version = "0.12", default-features = false, features = ["chrono", "tds73", "bigdecimal", "rustls"] }
 bb8 = "0.8"
 bb8-tiberius = "0.15"
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }

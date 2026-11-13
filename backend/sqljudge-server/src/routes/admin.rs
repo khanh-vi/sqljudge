@@ -7,7 +7,9 @@ use axum::{
 };
 use chrono::Utc;
 use fulgor_core::UserRole;
+use fulgor_judge::sandbox::network::check_mssql_connection;
 use serde::{Deserialize, Serialize};
+use std::env;
 
 use crate::auth::AdminUser;
 use crate::models::RoleAuditLog;
@@ -135,13 +137,32 @@ pub struct SandboxHealthResponse {
     pub status: String,
     pub active_nodes: usize,
     pub default_engine: String,
+    pub mssql_status: String,
 }
 
-/// POST /api/v1/admin/sandboxes — checks status of connected sandbox nodes.
+/// POST /api/v1/admin/sandboxes — checks the configured Azure SQL sandbox connection.
 pub async fn check_sandboxes(_admin: AdminUser) -> Json<SandboxHealthResponse> {
-    Json(SandboxHealthResponse {
-        status: "healthy".to_string(),
-        active_nodes: 4,
-        default_engine: "sqlite-memory-authorizer".to_string(),
-    })
+    let Ok(connection_string) = env::var("MSSQL_CONNECTION_STRING") else {
+        return Json(SandboxHealthResponse {
+            status: "not_configured".to_string(),
+            active_nodes: 0,
+            default_engine: "sqlite-memory-authorizer".to_string(),
+            mssql_status: "not_configured".to_string(),
+        });
+    };
+
+    match check_mssql_connection(&connection_string).await {
+        Ok(()) => Json(SandboxHealthResponse {
+            status: "healthy".to_string(),
+            active_nodes: 1,
+            default_engine: "sqlite-memory-authorizer".to_string(),
+            mssql_status: "connected".to_string(),
+        }),
+        Err(_) => Json(SandboxHealthResponse {
+            status: "unhealthy".to_string(),
+            active_nodes: 0,
+            default_engine: "sqlite-memory-authorizer".to_string(),
+            mssql_status: "connection_failed".to_string(),
+        }),
+    }
 }

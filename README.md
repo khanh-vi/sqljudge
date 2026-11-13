@@ -100,3 +100,9 @@ cargo test -p fulgor-judge --bench diff_bench --release -- --nocapture
 cargo run -p fulgor-server
 # API listening on http://0.0.0.0:8080
 ```
+
+## 4. Azure SQL Connectivity Probe
+
+For the Render API service, set `MSSQL_CONNECTION_STRING` as a secret environment variable. Use the Azure SQL server hostname, database name, SQL login, and password; require encryption with certificate validation (`Encrypt=True;TrustServerCertificate=False`). Add the Render service's outbound IP range to the Azure SQL server firewall.
+
+`POST /api/v1/admin/sandboxes` checks this connection with a bounded `SELECT 1`. A successful probe confirms TDS connectivity only; judged T-SQL submissions still use the in-memory SQLite runner until the remote MSSQL sandbox executor is implemented.
