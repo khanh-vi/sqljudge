@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
+    "@neondatabase/serverless": "^1.2.0",
     "@xyflow/react": "^12.4.4",
     "canvas-confetti": "^1.9.4",
     "class-variance-authority": "^0.7.1",
