@@ -96,8 +96,10 @@ cargo test -p fulgor-judge --bench diff_bench --release -- --nocapture
 
 ### Start the Fulgor API Server
 
-```bash
-cargo run -p fulgor-server
+```powershell
+$env:JWT_SECRET = "<random-secret-at-least-32-bytes>"
+$env:INITIAL_ADMIN_PASSWORD = "<unique-password-at-least-16-bytes>"
+cargo run -p sqljudge-server
 # API listening on http://0.0.0.0:8080
 ```
 
@@ -110,8 +112,11 @@ The internal trial keeps services separate: Vercel hosts the UI, Render runs the
 1. Create a dedicated database such as `SQL-JUDGE-SANDBOX` on the Azure SQL server. Use synthetic test data only.
 2. Create a dedicated SQL database principal for the sandbox. Grant only the database permissions needed to create the per-submission schema and its fixture tables. Do not put a server administrator credential in Render.
 3. Add the Render service's outbound IP ranges to the Azure SQL server firewall.
-4. In Render, set `MSSQL_CONNECTION_STRING` as a secret environment variable and set `MSSQL_JUDGE_ENABLED=true`. Require TLS certificate validation with `Encrypt=True;TrustServerCertificate=False`.
-5. Run one Render instance. The server automatically limits judge workers to one while `MSSQL_JUDGE_ENABLED=true`.
+4. In Render, set `JWT_SECRET` to a randomly generated value of at least 32 bytes and `INITIAL_ADMIN_PASSWORD` to a unique password of at least 16 bytes. The initial administrator username is `admin`; demo accounts do not use a fixed production password.
+5. Set `MSSQL_CONNECTION_STRING` as a secret environment variable. Keep `MSSQL_JUDGE_ENABLED=false` until the deployment starts with the new auth secrets and the Azure connectivity check succeeds.
+6. Run one Render instance. The server automatically limits judge workers to one while `MSSQL_JUDGE_ENABLED=true`.
+
+`INITIAL_ADMIN_PASSWORD` is for the SQL Judge `admin` account. The Azure SQL user and password are separate and belong only in `MSSQL_CONNECTION_STRING`.
 
 Example connection string format (enter the real password only in Render):
 
@@ -121,15 +126,35 @@ server=tcp:<server>.database.windows.net,1433;database=SQL-JUDGE-SANDBOX;user id
 
 ### Verify the internal route
 
-First, use the admin token to call `POST /api/v1/admin/sandboxes`. This checks TLS, authentication, and `SELECT 1`; it does not prove query grading.
+Get an admin JWT by logging in with the configured initial admin password:
 
-Then call the admin-only `POST /api/v1/admin/sandboxes/engineering-staff-roster/run` route:
+```powershell
+$login = Invoke-RestMethod -Method Post `
+  -Uri "https://sqljudge.onrender.com/api/v1/auth/login" `
+  -ContentType "application/json" `
+  -Body (@{ username = "admin"; password = "<INITIAL_ADMIN_PASSWORD>" } | ConvertTo-Json)
 
-```bash
-curl -X POST "https://<render-service>.onrender.com/api/v1/admin/sandboxes/engineering-staff-roster/run" \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -d "{\"dialect\":\"mssql\",\"source_code\":\"SELECT id, name, Department FROM Employees WHERE Department = N'Engineering';\"}"
+if ($login.user.role -ne "admin") { throw "This account is not an admin." }
+$token = $login.token
+```
+
+Keep `$token` private. Check Azure connectivity:
+
+```powershell
+Invoke-RestMethod -Method Post `
+  -Uri "https://sqljudge.onrender.com/api/v1/admin/sandboxes" `
+  -Headers @{ Authorization = "Bearer $token" }
+```
+
+The connectivity check uses `SELECT 1`; it does not prove query grading. Then try a real T-SQL query:
+
+```powershell
+$body = @{ dialect = "mssql"; source_code = "SELECT id, name, Department FROM Employees WHERE Department = N'Engineering';" } | ConvertTo-Json -Compress
+Invoke-RestMethod -Method Post `
+  -Uri "https://sqljudge.onrender.com/api/v1/admin/sandboxes/engineering-staff-roster/run" `
+  -Headers @{ Authorization = "Bearer $token" } `
+  -ContentType "application/json" `
+  -Body $body
 ```
 
 The sample query should return `Accepted`. The public `/api/v1/problems/:slug/run` route rejects MSSQL, and formal T-SQL submissions require an admin token while the feature flag is enabled. A timeout drops the dedicated TDS connection; this Tiberius version does not expose a public TDS Attention API.

@@ -38,8 +38,8 @@ Dry-run MSSQL execution must also be internal-only. Expose it through an admin-g
 ## Deployment flow
 
 1. Create an empty dedicated Azure SQL sandbox database in the existing server or a separate server reserved for testing. Configure SQL authentication with a least-privileged database principal and TLS.
-2. Add the Render outbound IP range to the Azure SQL firewall. Store the connection string and `MSSQL_JUDGE_ENABLED=true` as Render secrets/environment values; do not commit either value.
-3. Deploy the API on Render with one instance and one judge worker. Keep the internal-only feature flag off until the admin connectivity probe reports healthy.
+2. Add the Render outbound IP range to the Azure SQL firewall. Store `JWT_SECRET` (random, at least 32 bytes), `INITIAL_ADMIN_PASSWORD` (at least 16 bytes), and `MSSQL_CONNECTION_STRING` as Render secrets. Keep `MSSQL_JUDGE_ENABLED=false` during auth/bootstrap validation.
+3. Deploy the API on Render with one instance and one judge worker. The production binary must refuse startup if either auth secret is missing or too short; the initial `admin` account uses `INITIAL_ADMIN_PASSWORD`, and production demo accounts have no fixed password.
 4. Enable the flag and verify an admin-only MSSQL dry-run plus a full queued submission. Confirm no test objects remain after success, SQL error, and timeout.
 5. Keep public T-SQL submissions disabled. Turn off the flag immediately if cleanup, cancellation, or isolation checks fail.
 

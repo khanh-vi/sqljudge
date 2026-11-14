@@ -14,10 +14,17 @@ use http_body_util::BodyExt;
 use sqljudge_server::auth::create_jwt;
 use sqljudge_server::create_app;
 use sqljudge_server::state::{AppState, SubmissionEvent, SubmissionJob};
+use std::sync::OnceLock;
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 
+static TEST_AUTH_ENV: OnceLock<()> = OnceLock::new();
+
 fn setup_test_app() -> axum::Router {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
     let (job_tx, _job_rx) = flume::bounded::<SubmissionJob>(100);
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
     let state = AppState::new(job_tx, event_tx);

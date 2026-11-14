@@ -18,6 +18,22 @@ use tracing::info;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
 
+    sqljudge_server::auth::jwt::validate_jwt_secret()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    let initial_admin_password = std::env::var("INITIAL_ADMIN_PASSWORD").map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "INITIAL_ADMIN_PASSWORD is not configured",
+        )
+    })?;
+    if initial_admin_password.len() < 16 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "INITIAL_ADMIN_PASSWORD must contain at least 16 bytes",
+        )
+        .into());
+    }
+    drop(initial_admin_password);
     info!("Initializing SQL Judge Server (Powered by Fulgor Engine v1.0)...");
 
     let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(10_000);

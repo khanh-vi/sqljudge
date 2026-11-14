@@ -92,9 +92,11 @@ impl AppState {
 
     fn seed_initial_data(&self) {
         let now = Utc::now();
-        let default_pw_hash = hash_password("Password123!").unwrap_or_default();
-
-        // 1. Seed default accounts: Admin, Subadmin, and Member
+        let admin_password =
+            std::env::var("INITIAL_ADMIN_PASSWORD").unwrap_or_else(|_| default_seed_password());
+        let demo_password = default_seed_password();
+        let admin_pw_hash = hash_password(&admin_password).unwrap_or_default();
+        let default_pw_hash = hash_password(&demo_password).unwrap_or_default();
         let mut users = write_lock(&self.users);
         let mut users_by_name = write_lock(&self.users_by_username);
 
@@ -105,7 +107,7 @@ impl AppState {
             student_code: None,
             full_name: "Super Administrator".to_string(),
             organization: "University of Information Technology (UIT)".to_string(),
-            password_hash: default_pw_hash.clone(),
+            password_hash: admin_pw_hash,
             role: UserRole::Admin,
             promoted_by: None,
             promoted_at: None,
@@ -260,4 +262,13 @@ impl AppState {
         };
         problems.insert("engineering-staff-roster".to_string(), problem);
     }
+}
+#[cfg(debug_assertions)]
+fn default_seed_password() -> String {
+    "Password123!".to_string()
+}
+
+#[cfg(not(debug_assertions))]
+fn default_seed_password() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
