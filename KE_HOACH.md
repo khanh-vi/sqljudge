@@ -1,83 +1,108 @@
 # Kế hoạch nhóm SQL Judge
 
-Cập nhật: 07/11/2026 · Nhóm trưởng: KVi
+Cập nhật: 16/11/2026 · Nhóm trưởng: KVi
 
 ## Tổng quan
 
-Đợt này nhóm tập trung làm 4 tính năng chính chạy thật tốt: ôn tập, chấm bài, lớp học, kỳ thi (giống wecode, LeetCode). Nhóm làm từ 6/11 đến 14/12, mỗi người phụ trách một tính năng chính.
+Đợt này nhóm vẫn làm 4 tính năng chính: ôn tập, chấm bài, lớp học, kỳ thi. Hạn giữ nguyên: demo nội bộ 21/11, chốt tính năng 5/12, demo cuối 14/12.
+
+Hai thay đổi so với kế hoạch ngày 07/11:
+
+- **Nền tảng mới.** Từ 07/11 đến 14/11, Huy viết lại dự án: server bằng Rust (`backend/`, `crates/`), giao diện bằng Next.js (`frontend/`). Bản Django chuyển vào `legacy/django`, vẫn chạy được và vẫn có trong CI.
+- **Chấm bằng SQL Server.** Môn học dạy trên SSMS nên sinh viên viết T-SQL (`TOP`, `GETDATE()`, `N'...'`). Bài nộp sẽ được chấm trên SQL Server thật (Azure SQL), không chấm trên SQLite hay MySQL nữa. Huy đã làm sẵn phần chạy bài trên Azure SQL, hiện mới mở cho admin.
 
 Tình trạng hiện tại ([repo](https://github.com/khanh-vi/sqljudge)):
 
-- **Ôn tập:** đã có danh sách đề, bộ lọc, tiến độ theo độ khó. Mới có 3 đề mẫu, chưa có gợi ý và lời giải cho người học.
-- **Chấm bài:** đã có sandbox SQLite, Chạy thử, Nộp bài, chấm lại trong admin. Mới có 10 test cho luồng nộp bài, chưa có giới hạn bộ nhớ trong sandbox, bài nộp có thể kẹt khi worker chết.
-- **Lớp học:** đã có lớp, bài tập có hạn nộp, bảng điểm, xuất CSV. Giáo viên vẫn phải soạn đề trong `/admin`.
-- **Kỳ thi:** đã có ICPC/IOI, đóng băng, bảng xếp hạng tự làm mới mỗi 10 giây. Giáo viên vẫn phải tạo kỳ thi trong `/admin`.
-- 72 test đều chạy qua (`python manage.py test`), CI bằng GitHub Actions đã có trên `main`.
+- **Chấm bài:** đã có lớp chặn câu lệnh nguy hiểm, giới hạn thời gian và số dòng, cập nhật kết quả trực tiếp, chạy T-SQL trên Azure SQL. Còn thiếu:
+  - T-SQL mới mở cho admin và chỉ chạy được 1 bài một lúc.
+  - Mọi bài đang chấm trên cùng một bảng `Employees` viết cứng ([fixtures.rs](backend/sqljudge-server/src/fixtures.rs)).
+  - Chưa kiểm chứng việc dừng bài quá giờ và dọn dữ liệu trên Azure.
+- **Lưu dữ liệu:** server giữ mọi thứ trong RAM, tắt là mất. Đã có file migration Postgres ([0001_sqljudge_genesis.sql](migrations/0001_sqljudge_genesis.sql)) và Neon nhưng chưa nối.
+- **Giao diện:**
+  - Đủ các trang và đã khôi phục phong cách bản cũ (nhánh `ui/restore-legacy-design`), mặc định chọn SQL Server.
+  - Vẫn chạy bằng dữ liệu mẫu và chưa có trang đăng nhập.
+- **Lớp học:** có giao diện nhưng server chưa có API lớp học; bảng điểm CSV đang trả dữ liệu viết cứng.
+- **Kỳ thi:** có ICPC/IOI, đóng băng, giao diện tạo kỳ thi. Server chưa có API tạo kỳ thi, bảng xếp hạng chưa tính từ bài nộp thật.
 
 ## Phân công
 
-Mỗi người phụ trách một tính năng chính từ server đến giao diện, gồm cả kiểm thử. Tên B, C, D là tạm.
+Huy đã làm phần lớn việc nền tảng nên đợt này **chỉ giữ phần chấm bài SQL Server**, là phần chỉ Huy nắm rõ. Lưu dữ liệu, triển khai và giao diện chuyển sang người khác. Huy review các PR đụng vào `crates/` và luồng chấm bài thay vì tự viết.
+
+KVi giữ vai **tích hợp và demo**: nối phần của mọi người lại, giữ cho cả hệ thống chạy được trên máy bằng một lệnh, và xác nhận một việc là "xong" khi nó chạy được từ đầu đến cuối trên máy đó.
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
 | --- | --- | --- | --- | --- |
-| KVi | Ôn tập | Ngân hàng ít nhất 20 đề chia theo chủ đề (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE), có test bẫy lỗi, viết bằng SQL chung để sau này chạy được trên SQL Server (tránh `LIMIT` và hàm riêng của SQLite); gợi ý và lời giải hiện sau khi AC; review và merge mọi PR; tổng hợp báo cáo | Lời giải mẫu của mọi đề chạy đúng trên mọi test; rà giao diện trên điện thoại và độ tương phản | `.github/`, `submissions/views.py`, `config/settings.py`, `problems/models.py`, `problems/sample_data.py`, `templates/base.html`, `static/css/style.css` |
-| B | Chấm bài | Cache kết quả lời giải mẫu thay vì chạy lại mỗi lần chấm; đặt giới hạn độ dài và bộ nhớ trong sandbox; xử lý bài nộp bị kẹt ở trạng thái đang chấm khi worker chết; tô màu ngay trong bảng kết quả khi Chạy thử | Thêm test cho luồng nộp bài và các bài nộp phá hoại; thử nhiều bài nộp cùng lúc | `judge/`, `submissions/tasks.py`, `submissions/models.py`, `submissions/tests.py`, `templates/submissions/` |
-| C | Kỳ thi | Trang tạo và sửa kỳ thi cho giáo viên ngoài `/admin`; cache bảng xếp hạng vài giây; Docker, dữ liệu demo và bản demo cuối đợt | Thử bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `contests/`, `templates/contests/`, `static/js/scoreboard.js`, `Dockerfile`, `docker-compose.yml` |
-| D | Lớp học | Trang soạn đề và testcase cho giáo viên ngoài `/admin`; phát hiện bài làm giống nhau trong cùng bài tập và trang báo cáo cho giáo viên; ghi chú ngắn trên trang đề cho biết bài chấm trên SQLite và các khác biệt thường gặp với MSSQL (`TOP` → `LIMIT`, `GETDATE()` → `CURRENT_TIMESTAMP`, `ISNULL()` → `COALESCE()`) | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm | `classrooms/`, `templates/classrooms/`, `problems/views.py`, `problems/forms.py` (mới), `templates/problems/`, `static/js/problem.js` |
+| KVi | Tích hợp, demo + ôn tập | Môi trường chạy trên máy bằng một lệnh (`docker compose up`: Postgres, SQL Server, server, giao diện) kèm hướng dẫn "Chạy trên máy"; dữ liệu demo (tài khoản mẫu, đề, một lớp học, một kỳ thi có sẵn bài nộp); trang đăng nhập / đăng ký; nối trang Luyện tập và Làm bài với server thật; danh sách kiểm tra từ đầu đến cuối chạy trước mỗi mốc, kịch bản demo 14/12; cùng Huy chốt định dạng đề T-SQL và viết thành tài liệu; viết 10 đề T-SQL (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE) có test bẫy lỗi và duyệt 10 đề của Thịnh; review mọi PR bằng cách kéo nhánh về chạy thử; giữ bảng tiến độ trên GitHub; tổng hợp báo cáo | Người mới clone repo làm theo hướng dẫn chạy được trong một lệnh; lời giải mẫu của mọi đề chạy đúng trên SSMS và trên hệ thống; danh sách kiểm tra chạy trọn trên máy; rà giao diện trên điện thoại | `deploy/docker-compose.yml`, `scripts/` (dữ liệu demo), `frontend/src/services/data-provider.ts`, trang đăng nhập và `frontend/src/app/(portal)/problems/`, `docs/`, `.github/` |
+| Huy | Chấm bài SQL Server | Chấm theo dữ liệu của từng đề thay cho bảng `Employees` viết cứng; cho phép chạy lời giải mẫu để tạo đáp án (trang soạn đề của Thịnh cần, xong trước 25/11); chấm nhiều bài cùng lúc (thay giới hạn 1 bài bằng vài kết nối song song); kiểm chứng dừng bài quá giờ, dọn schema tạm và cách ly giữa các bài trên Azure; mở chấm T-SQL cho sinh viên sau khi kiểm chứng xong; chạy được cả với SQL Server trong Docker trên máy (cùng code với Azure, chỉ khác chuỗi kết nối) để demo không phụ thuộc Azure | Test với Azure SQL thật: đúng, sai, lỗi cú pháp, quá giờ, bài phá hoại (`xp_cmdshell`, `WHILE 1=1`, đụng bảng ngoài schema); thử nhiều bài nộp cùng lúc | `crates/fulgor-judge/src/sandbox/mssql.rs`, `crates/fulgor-ast/`, `backend/sqljudge-server/src/main.rs` (vòng lặp chấm), `backend/sqljudge-server/src/fixtures.rs` |
+| Trí | Kỳ thi + lưu dữ liệu | Nền lưu dữ liệu xuống Postgres (Neon) trước 21/11: kết nối, chạy migration, lưu tài khoản, đề, bài nộp (phần chung cả nhóm dùng); sau 21/11 chuyển dữ liệu kỳ thi sang database; API tạo kỳ thi; bảng xếp hạng tính từ bài nộp thật, đóng băng; nối các trang kỳ thi và bảng xếp hạng trên giao diện với server thật; triển khai bản demo trên mạng (Vercel, Render, Azure); kiểm tra hạn mức miễn phí của Azure SQL | Tắt rồi mở server, dữ liệu vẫn còn; bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `backend/sqljudge-server/src/state.rs` (thay bằng tầng database), `migrations/`, `backend/sqljudge-server/src/routes/contests.rs`, `frontend/src/app/(portal)/contests/`, `deploy/Dockerfile.server` |
+| Thịnh | Lớp học | API lớp học và bài tập; tự chuyển dữ liệu lớp học sang database; bảng điểm và xuất CSV từ bài nộp thật; nối các trang lớp học và bảng điểm trên giao diện với server thật; trang soạn đề và testcase cho giáo viên (cả API lẫn giao diện); viết 10 đề T-SQL bằng chính trang soạn đề này | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm; 10 đề nhập qua trang soạn đề chấm đúng | `backend/sqljudge-server/src/routes/` (thêm `classes.rs`), `frontend/src/app/(portal)/classes/`, trang soạn đề mới trong `frontend/src/app/(portal)/problems/` |
+
+Nếu Trí hoặc Thịnh chưa quen Rust: PR đầu tiên làm cùng Huy (Huy hướng dẫn và review, không viết thay), các PR sau tự làm theo mẫu đó.
 
 Chỗ có thể đụng nhau:
 
-- C thêm cấu hình cache cho bảng xếp hạng vào `config/settings.py`: KVi duyệt phần sửa file này. Rate limit đếm trong database nên không phụ thuộc cache.
-- KVi thêm trường gợi ý và lời giải vào model `Problem`: merge trước 23/11 rồi D mới thêm hai trường đó vào trang soạn đề.
-- Nếu D trễ, phát hiện bài làm giống nhau là việc cắt đầu tiên, vì đây không phải luồng chính của lớp học.
-
-`static/css/style.css` và `templates/base.html` là file chung của cả nhóm. Mỗi người thêm style của tính năng mình vào một khối riêng có chú thích tên tính năng; KVi giữ phần style chung (màu, font, bố cục).
+- **Tầng lưu dữ liệu của Trí** là nền cho mọi người. Trước 21/11 Trí chỉ làm phần chung (kết nối, migration, tài khoản, đề, bài nộp) và merge sớm nhất có thể. Sau đó mỗi người tự chuyển dữ liệu của tính năng mình sang database: Trí làm kỳ thi, Thịnh làm lớp học. Trong lúc chờ, Thịnh viết API lớp học trên kho dữ liệu trong RAM hiện có.
+- **Trang soạn đề cần bộ chấm:** để tạo đáp án, trang soạn đề phải chạy lời giải mẫu trên SQL Server. Huy làm phần này trước 25/11 để Thịnh không bị chờ.
+- **Định dạng đề** do KVi và Huy chốt trước 18/11. KVi và Thịnh viết đề, Huy dùng cho bộ chấm, Thịnh dùng cho trang soạn đề, nên không ai tự đổi định dạng mà không báo nhóm. Nếu trang soạn đề chưa xong trước 1/12, Thịnh viết 10 đề thẳng theo định dạng file như KVi để không trễ mốc 5/12.
+- **Chạy trên máy và chạy trên mạng:** KVi giữ `deploy/docker-compose.yml` (chạy trên máy, dùng SQL Server trong Docker). Trí giữ cấu hình triển khai trên mạng (Render, Vercel, Azure). Ai thêm biến môi trường mới thì cập nhật cả hai nơi và báo nhóm.
+- **Mỗi người tự nối giao diện của tính năng mình với server thật:** KVi làm đăng nhập, Luyện tập, Làm bài; Trí làm kỳ thi và bảng xếp hạng; Thịnh làm lớp học và bảng điểm. `frontend/src/services/data-provider.ts` là file chung, ai thêm API mới thì thêm hàm tương ứng vào file này trong cùng PR.
+- **`frontend/src/app/globals.css`** do KVi giữ phần style chung. Style riêng của tính năng thêm vào một khối có chú thích tên tính năng.
 
 ## Đã cắt khỏi đợt này
 
-Các việc sau không phục vụ trực tiếp 4 tính năng chính, để lại sau khi đợt này xong:
-
-- Chấm bài trên SQL Server (làm đầu tiên sau đợt này, cho các đề T-SQL của ngành Hệ thống thông tin), sau đó đến PostgreSQL và MySQL
-- Bảng xếp hạng qua WebSocket (polling 10 giây vẫn dùng tốt)
-- Trang cá nhân học sinh
-- Đường nối khóa ngoại trên sơ đồ CSDL, gợi ý tên bảng và cột trong editor
-- Đổi và quên mật khẩu
+- Chấm MySQL và PostgreSQL. Giao diện đã ẩn hai lựa chọn này vì bộ chấm hiện chỉ chạy chúng bằng SQLite.
+- Phát hiện bài làm giống nhau (hiện chỉ trả dữ liệu mẫu).
+- Đổi và quên mật khẩu.
+- Sơ đồ CSDL kéo thả. Giao diện vẫn có sơ đồ bảng với khoá chính và khoá ngoại.
 
 ## Lịch trình
 
 | Thời gian | Người | Việc |
 | --- | --- | --- |
-| 6/11 – 9/11 | KVi | CI (đã xong) |
-| 9/11 – 13/11 | KVi | Rate limit (đã xong) |
-| 9/11 – 16/11 | B | Cache lời giải mẫu |
-| 9/11 – 19/11 | D | Phát hiện bài làm giống nhau |
-| 9/11 – 21/11 | C | Trang tạo kỳ thi |
-| 13/11 – 5/12 | KVi | Ngân hàng 20 đề, rà giao diện |
-| 16/11 – 21/11 | B | Giới hạn sandbox, bài nộp bị kẹt |
-| 16/11 – 23/11 | KVi | Gợi ý và lời giải sau khi AC |
-| 19/11 – 28/11 | D | Trang soạn đề, ghi chú khác biệt với MSSQL trên trang đề |
+| 16/11 – 18/11 | KVi, Huy | Chốt định dạng đề T-SQL |
+| 16/11 – 21/11 | Huy | Chấm theo dữ liệu từng đề |
+| 16/11 – 21/11 | Trí | Tầng lưu dữ liệu, phần chung (tài khoản, đề, bài nộp) |
+| 16/11 – 21/11 | KVi | Môi trường chạy trên máy bằng một lệnh, trang đăng nhập / đăng ký, nối Luyện tập và Làm bài với server |
+| 16/11 – 21/11 | Trí | Kiểm tra hạn mức miễn phí Azure SQL |
+| 16/11 – 21/11 | Thịnh | API lớp học và bài tập (trên RAM) |
 | **21/11** | Cả nhóm | **Demo nội bộ** |
-| 21/11 – 28/11 | C | Thử tải bảng xếp hạng, cache |
-| 21/11 – 5/12 | B | Test chấm bài, thử tải, tô màu kết quả |
-| 28/11 – 5/12 | D | Test lớp học và bảng điểm |
-| 28/11 – 12/12 | C | Docker, dữ liệu demo |
+| 21/11 – 25/11 | Huy | Chạy lời giải mẫu để tạo đáp án (cho trang soạn đề) |
+| 21/11 – 28/11 | Huy | Chấm nhiều bài cùng lúc, kiểm chứng an toàn trên Azure, mở cho sinh viên |
+| 21/11 – 28/11 | Trí | Chuyển dữ liệu kỳ thi sang database, API tạo kỳ thi, bảng xếp hạng từ bài nộp thật, nối các trang kỳ thi |
+| 21/11 – 28/11 | Thịnh | Trang soạn đề (API và giao diện), chuyển dữ liệu lớp học sang database |
+| 21/11 – 5/12 | KVi | 10 đề T-SQL, duyệt đề của Thịnh, dữ liệu demo |
+| **28/11** | Cả nhóm | **Kiểm tra: chấm SQL Server đã mở cho sinh viên chưa** |
+| 28/11 – 5/12 | Trí | Triển khai bản demo, thử tải bảng xếp hạng |
+| 28/11 – 5/12 | Huy | Thử nhiều bài nộp cùng lúc, sửa lỗi bộ chấm |
+| 28/11 – 5/12 | Thịnh | Bảng điểm, CSV, nối các trang lớp học; 10 đề T-SQL nhập qua trang soạn đề |
 | **5/12** | Cả nhóm | **Chốt tính năng** |
 | 6/12 – 12/12 | Cả nhóm | Kiểm thử, sửa lỗi, viết báo cáo |
+| 6/12 – 12/12 | KVi | Kịch bản demo 14/12, chạy thử demo trên máy |
 | **14/12** | Cả nhóm | **Demo cuối đợt** |
 
-Ngày 21/11 cả nhóm demo nội bộ phần đã làm để phát hiện vấn đề sớm. Chốt tính năng ngày 5/12; tuần cuối chỉ kiểm thử, sửa lỗi, viết báo cáo và chuẩn bị demo ngày 14/12. Nếu có hạn nộp môn học khác, dời các mốc theo hạn đó.
+Trước mỗi mốc (21/11, 28/11, 5/12), KVi chạy danh sách kiểm tra từ đầu đến cuối trên máy mình. Việc nào chưa chạy được thì chưa tính là xong.
+
+Ở buổi demo nội bộ 21/11, hệ thống phải chạy trên máy KVi bằng một lệnh, với server thật, không dùng dữ liệu mẫu:
+
+1. Đăng nhập trên giao diện.
+2. Mở một đề lấy từ database.
+3. Nộp bài T-SQL bằng tài khoản admin và được chấm đúng trên dữ liệu của chính đề đó.
+4. Tắt rồi mở lại server, bài nộp vẫn còn.
+
+Phương án dự phòng: nếu tới 28/11 chấm SQL Server vẫn chưa đủ an toàn để mở cho sinh viên, bản demo 14/12 tạm chấm bằng SQLite (code đã chạy được) và ghi rõ trong báo cáo. Nếu tới 21/11 server mới vẫn chưa lưu được dữ liệu, cả nhóm họp lại để quyết định có quay về bản Django trong `legacy/django` cho mốc 14/12 không.
 
 ## Quy trình làm việc chung
 
 Mọi thay đổi vào `main` đều qua PR có người review, không ai push thẳng lên `main`.
 
-- **Branch:** mỗi việc một branch, đặt tên `<mảng>/<việc>`, ví dụ `judge/cache-loi-giai`, `contests/trang-tao-ky-thi`.
-- **PR:** nhỏ, mỗi PR một tính năng; mô tả đã làm gì và cách kiểm tra. Mở draft sớm để cả nhóm thấy tiến độ.
-- **Review:** KVi review mọi PR, thêm một thành viên khác review chéo để ai cũng hiểu code của người khác.
-- **Test:** tính năng mới kèm test trong `tests.py` của app đó; CI phải xanh mới được merge.
-- **Migration:** chỉ tạo migration sau khi đã cập nhật `main` mới nhất, để không bị hai migration cùng số.
-- **Giữ GitHub gọn gàng:** bật branch protection cho `main` (bắt buộc 1 review + CI xanh), mỗi việc trong bảng phân công tạo thành một GitHub Issue gán cho người phụ trách.
+- **Branch:** mỗi việc một branch, đặt tên `<mảng>/<việc>` bằng tiếng Anh, ví dụ `judge/per-problem-datasets`, `contests/create-api`.
+- **PR:** nhỏ, mỗi PR một việc; mô tả đã làm gì và cách kiểm tra. Mở draft sớm để cả nhóm thấy tiến độ.
+- **Review:** KVi review mọi PR và kéo nhánh về chạy thử trên máy trước khi merge. Huy review thêm các PR đụng vào `crates/` hoặc luồng chấm bài. Thêm một thành viên khác review chéo để ai cũng hiểu code của người khác.
+- **Test:** tính năng mới kèm test. CI phải xanh mới được merge (Rust: `cargo fmt`, `cargo clippy`, `cargo test`; giao diện: typecheck, build, `npm test`). Test cần Azure SQL thật thì để chạy tay, không chạy trong CI.
+- **Thay đổi lớn:** đổi công nghệ, đổi cấu trúc thư mục hay đổi định dạng dữ liệu phải bàn với cả nhóm trước khi làm.
+- **Bí mật:** chuỗi kết nối Azure, mật khẩu admin, `JWT_SECRET` chỉ đặt trong biến môi trường của Render, không commit vào repo.
+- **Giữ GitHub gọn gàng:** bật branch protection cho `main` ngay trong tuần này (bắt buộc 1 review + CI xanh). Mỗi việc trong bảng phân công tạo thành một GitHub Issue gán cho người phụ trách. KVi giữ bảng tiến độ (GitHub Project) với các cột Đang làm / Chờ review / Xong.
 
 Còn chưa chốt:
 
-- [ ] Chốt hạn nộp cuối cùng để chỉnh lịch trình.
+- [ ] Hạn mức miễn phí của Azure SQL có đủ cho số lượt nộp của cả lớp không (Trí kiểm tra trước 21/11).
