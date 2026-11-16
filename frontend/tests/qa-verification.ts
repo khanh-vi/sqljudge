@@ -75,7 +75,7 @@ async function runQaSuite() {
 
   // Test 4: Submission Execution & Simulated SSE Progress Stream
   console.log('\n--- Test Suite 4: Submission Execution & SSE Stream ---');
-  const { submissionId } = await provider.submitQuery(1, 'mssql', 'SELECT 1;');
+  const { submissionId } = await provider.submitQuery(1, 'mssql', 'SELECT MALOP, MAHV FROM HOCVIEN ORDER BY MALOP, MAHV;');
   assert(submissionId > 0, `Generated submissionId: ${submissionId}`);
 
   let progressStepCount = 0;
@@ -95,6 +95,18 @@ async function runQaSuite() {
   await promise;
   assert(progressStepCount === 4, `SSE stream emitted 4 progress events (received: ${progressStepCount})`);
   assert(finalVerdict === 'Accepted', `Final stream verdict is Accepted (received: ${finalVerdict})`);
+
+  // A query that fails Run must also fail Submit (same mock grading rules).
+  const wrong = await provider.submitQuery(1, 'sqlite', 'SELECT MALOP, MAHV FROM HOCVIEN;');
+  const wrongDone = Promise.withResolvers<string>();
+  const stopWrong = provider.subscribeSubmissionProgress(wrong.submissionId, (event) => {
+    if (event.verdict !== 'Judging') {
+      stopWrong();
+      wrongDone.resolve(event.verdict);
+    }
+  });
+  const wrongVerdict = await wrongDone.promise;
+  assert(wrongVerdict === 'WrongAnswer', `Query without ORDER BY is rejected on submit (received: ${wrongVerdict})`);
 
   // Test 5: Contests & ICPC Scoreboard Matrix
   console.log('\n--- Test Suite 5: Contests & Scoreboard Matrix ---');
