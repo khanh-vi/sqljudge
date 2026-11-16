@@ -19,7 +19,7 @@ export function ContestCard({ contest: c, now, joined }: { contest: Contest; now
       <div className="card-body">
         <div className="meta" style={{ margin: 0 }}>
           <ContestStatusBadge status={status} />
-          <span className="badge">{c.rule_type.toUpperCase()}</span>
+          <span className={`badge rule-${c.rule_type}`}>{c.rule_type.toUpperCase()}</span>
           {c.privacy_mode === 'classroom' && <span className="badge badge-info">Lớp học</span>}
           {c.privacy_mode === 'password' && <span className="badge badge-info">Có mật khẩu</span>}
           {!c.is_published && <span className="badge badge-warn">Ẩn</span>}

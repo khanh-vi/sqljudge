@@ -7,7 +7,7 @@ import type { Contest, Problem, SchemaMetadata, SqlDialect, TableMetadata } from
 import { getDataProvider } from '@/services/data-provider';
 import { useSqlValidator } from '@/workers/use-sql-validator';
 import { DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useNow } from '@/lib/ui';
-import { Countdown, DifficultyBadge } from '@/components/ui-kit';
+import { Countdown, DialectBadge, DifficultyBadge, TagChip, tint } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
@@ -166,10 +166,10 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           <div className="meta">
             <DifficultyBadge value={problem.difficulty} />
             <span className="badge">{MODE_LABEL[problem.mode]}</span>
-            <span className="badge"><Database /> {DIALECT_LABEL[dialect]}</span>
+            <DialectBadge dialect={dialect} icon={<Database />} />
             <span className="badge"><Clock /> {problem.time_limit_ms} ms</span>
             {problem.strict_order && <span className="badge badge-warn">Xét thứ tự dòng</span>}
-            {problem.tags.map((t) => <span key={t.slug} className="tag">{t.name}</span>)}
+            {problem.tags.map((t) => <TagChip key={t.slug} tag={t} href={`/problems?tag=${t.slug}`} />)}
           </div>
 
           {tab === 'statement' ? (
@@ -203,7 +203,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
                 <>
                   <div className="schema">
                     {visibleTables.map((t) => (
-                      <div className="schema-table" key={t.name}>
+                      <div className="schema-table" key={t.name} style={tint(t.name)}>
                         <header><Table />{t.name}</header>
                         <ul>
                           {t.columns.map((c) => (
@@ -236,7 +236,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
               </p>
               {visibleTables.map((t) => (
                 <div className="sample-table" key={t.name}>
-                  <h4><Table />{t.name} <span className="muted">· {t.sample_rows?.length ?? 0} dòng</span></h4>
+                  <h4 style={tint(t.name)}><Table />{t.name} <span className="muted">· {t.sample_rows?.length ?? 0} dòng</span></h4>
                   <div className="data-wrap">
                     <table className="data-table">
                       <thead><tr>{t.columns.map((c) => <th key={c.name}>{c.name}</th>)}</tr></thead>

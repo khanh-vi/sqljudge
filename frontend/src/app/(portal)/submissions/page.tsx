@@ -3,8 +3,9 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { getDataProvider } from '@/services/data-provider';
-import { CURRENT_USERNAME, DIALECT_LABEL, formatDateTimeSec, useAsync } from '@/lib/ui';
-import { Loading, Verdict } from '@/components/ui-kit';
+import { Inbox } from 'lucide-react';
+import { CURRENT_USERNAME, formatDateTimeSec, useAsync } from '@/lib/ui';
+import { DialectBadge, Loading, PageIcon, Verdict } from '@/components/ui-kit';
 
 export default function SubmissionsPage() {
   const provider = getDataProvider();
@@ -15,9 +16,12 @@ export default function SubmissionsPage() {
   return (
     <div className="container">
       <div className="page-head">
-        <div>
-          <h1>{scope === 'mine' ? 'Bài nộp của tôi' : 'Tất cả bài nộp'}</h1>
-          <p className="subtitle">Lịch sử nộp bài (không gồm các lần chạy thử).</p>
+        <div className="title-row">
+          <PageIcon tone="violet"><Inbox /></PageIcon>
+          <div>
+            <h1>{scope === 'mine' ? 'Bài nộp của tôi' : 'Tất cả bài nộp'}</h1>
+            <p className="subtitle">Lịch sử nộp bài (không gồm các lần chạy thử).</p>
+          </div>
         </div>
         <div className="chips">
           <button type="button" className={`chip${scope === 'mine' ? ' active' : ''}`} onClick={() => setScope('mine')}>Của tôi</button>
@@ -41,7 +45,7 @@ export default function SubmissionsPage() {
                     <td><Link className="mono" href={`/submissions/${s.id}`}>#{s.id}</Link></td>
                     <td className="title-cell">
                       <Link href={`/submissions/${s.id}`}>{s.problem_title}</Link>
-                      <div className="muted small"><span className="mono">{s.problem_code}</span> · {DIALECT_LABEL[s.dialect]}</div>
+                      <div className="muted small" style={{ display: 'flex', gap: '.4rem', alignItems: 'center', marginTop: '.15rem' }}><span className="mono">{s.problem_code}</span><DialectBadge dialect={s.dialect} /></div>
                     </td>
                     {scope === 'all' && <td><Link href={`/users/${s.username}`}>{s.username}</Link></td>}
                     <td><Verdict value={s.verdict} withLabel /></td>

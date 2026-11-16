@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Users } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, useAsync, useRole } from '@/lib/ui';
-import { Empty, Loading } from '@/components/ui-kit';
+import { Empty, Loading, PageIcon, tint } from '@/components/ui-kit';
 
 export default function ClassesPage() {
   const provider = getDataProvider();
@@ -25,9 +25,12 @@ export default function ClassesPage() {
   return (
     <div className="container">
       <div className="page-head">
-        <div>
-          <h1>Lớp học của tôi</h1>
-          <p className="subtitle">Làm bài tập giáo viên giao và xem điểm của bạn.</p>
+        <div className="title-row">
+          <PageIcon tone="blue"><Users /></PageIcon>
+          <div>
+            <h1>Lớp học của tôi</h1>
+            <p className="subtitle">Làm bài tập giáo viên giao và xem điểm của bạn.</p>
+          </div>
         </div>
       </div>
 
@@ -45,7 +48,7 @@ export default function ClassesPage() {
       {classes && classes.length > 0 && (
         <div className="cards">
           {classes.map((c) => (
-            <Link key={c.id} className="card class-card" href={`/classes/${encodeURIComponent(c.code)}`}>
+            <Link key={c.id} className="card class-card" style={tint(c.code)} href={`/classes/${encodeURIComponent(c.code)}`}>
               <div className="card-body">
                 <div className="meta" style={{ margin: 0 }}>
                   {isOrganizer(role) ? <span className="badge badge-accent">Giáo viên</span> : <span className="badge">Học sinh</span>}
@@ -53,7 +56,7 @@ export default function ClassesPage() {
                 </div>
                 <h3>{c.name}</h3>
                 <p className="muted small" style={{ margin: 0 }}>{c.instructor_name} · {c.student_count} học sinh · {c.assignments.length} bài tập</p>
-                <div className="foot"><span className="mono">{c.code}</span><span>{c.problem_count} đề</span></div>
+                <div className="foot"><span className="class-code">{c.code}</span><span>{c.problem_count} đề</span></div>
               </div>
             </Link>
           ))}

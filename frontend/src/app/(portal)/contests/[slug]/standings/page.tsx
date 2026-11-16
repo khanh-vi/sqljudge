@@ -113,7 +113,7 @@ export default function StandingsPage() {
             <tbody>
               {board.map((row) => (
                 <tr key={row.user_id} className={row.username === CURRENT_USERNAME ? 'me' : undefined}>
-                  <td className="rank">{row.rank}</td>
+                  <td className="rank"><span>{row.rank}</span></td>
                   <td className="who">
                     <div className="user-cell">
                       <Avatar name={row.full_name || row.username} />

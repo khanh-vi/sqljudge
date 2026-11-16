@@ -8,7 +8,7 @@ import type { ProblemDifficulty } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { mockTags } from '@/fixtures/problems.fixture';
 import { CURRENT_USERNAME, DIFFICULTY_LABEL, contestStatus, useAsync, useNow } from '@/lib/ui';
-import { DifficultyBadge, Loading, StatusIcon } from '@/components/ui-kit';
+import { DifficultyBadge, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
 const RING_R: Record<ProblemDifficulty, number> = { easy: 56, medium: 44, hard: 32 };
@@ -170,15 +170,15 @@ function ProblemList() {
                 </thead>
                 <tbody>
                   {filtered.map((p) => (
-                    <tr key={p.id}>
+                    <tr key={p.id} className={p.is_solved ? 'is-solved' : undefined}>
                       <td><StatusIcon state={state(p)} /></td>
                       <td className="title-cell">
                         <Link href={`/problems/${p.slug}`}>{p.title}</Link>
-                        <div className="muted small mono">{p.code}</div>
+                        <div className="small pcode">{p.code}</div>
                       </td>
                       <td className="hide-sm">
                         {p.tags.map((t) => (
-                          <Link key={t.slug} className="tag" href={`/problems?tag=${encodeURIComponent(t.slug)}`}>{t.name}</Link>
+                          <TagChip key={t.slug} tag={t} href={`/problems?tag=${encodeURIComponent(t.slug)}`} />
                         ))}
                       </td>
                       <td><DifficultyBadge value={p.difficulty} /></td>
@@ -235,9 +235,10 @@ function ProblemList() {
                     key={t.slug}
                     type="button"
                     className={`chip${tag === t.slug ? ' active' : ''}`}
+                    style={{ '--tint': t.color_hex } as React.CSSProperties}
                     onClick={() => setParam('tag', tag === t.slug ? '' : t.slug)}
                   >
-                    {t.name} <span className="count">{t.n}</span>
+                    <span className="dot" />{t.name} <span className="count">{t.n}</span>
                   </button>
                 ))}
               </div>

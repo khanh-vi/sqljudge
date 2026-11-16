@@ -26,9 +26,9 @@ function toggleTheme() {
 }
 
 const NAV = [
-  { href: '/problems', label: 'Luyện tập', icon: List },
-  { href: '/contests', label: 'Kỳ thi', icon: Trophy },
-  { href: '/classes', label: 'Lớp học', icon: Users },
+  { href: '/problems', label: 'Luyện tập', icon: List, tone: 'emerald' },
+  { href: '/contests', label: 'Kỳ thi', icon: Trophy, tone: 'amber' },
+  { href: '/classes', label: 'Lớp học', icon: Users, tone: 'blue' },
 ];
 
 const PREVIEW_ROLES: UserRole[] = ['member', 'subadmin', 'admin'];
@@ -61,8 +61,8 @@ export function Topbar() {
       </Link>
 
       <nav className="nav" aria-label="Điều hướng chính">
-        {NAV.map(({ href, label, icon: Icon }) => (
-          <Link key={href} className={`nav-link${pathname.startsWith(href) ? ' active' : ''}`} href={href}>
+        {NAV.map(({ href, label, icon: Icon, tone }) => (
+          <Link key={href} data-tone={tone} className={`nav-link${pathname.startsWith(href) ? ' active' : ''}`} href={href}>
             <Icon />
             {label}
           </Link>

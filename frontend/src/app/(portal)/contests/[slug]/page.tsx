@@ -62,7 +62,7 @@ export default function ContestDetailPage() {
           <div>
             <div className="meta" style={{ marginBottom: '.5rem' }}>
               <ContestStatusBadge status={status} />
-              <span className="badge">{contest.rule_type.toUpperCase()}</span>
+              <span className={`badge rule-${contest.rule_type}`}>{contest.rule_type.toUpperCase()}</span>
               {contest.privacy_mode === 'classroom' && <span className="badge badge-info">Lớp học</span>}
             </div>
             <h1 style={{ margin: 0 }}>{contest.title}</h1>

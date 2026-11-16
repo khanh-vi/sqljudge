@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ArrowRight, Database, Shield, Table, Trophy, Users, Zap } from 'lucide-react';
+import { ArrowRight, CircleCheck, Database, ListChecks, Send, Shield, Table, Target, Trophy, Users, Zap } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { contestStatus, useAsync, useNow } from '@/lib/ui';
 import { isContestJoinedLocally } from '@/services/auth-role';
@@ -56,10 +56,11 @@ export default function HomePage() {
 
       <div className="stats-band">
         <div className="stats">
-          <div className="stat"><div className="value grad-text">{data?.problems.length ?? '–'}</div><div className="label">Đề luyện tập</div></div>
-          <div className="stat"><div className="value">{data?.submissions.length ?? '–'}</div><div className="label">Lượt nộp bài</div></div>
-          <div className="stat"><div className="value">{data ? accepted : '–'}</div><div className="label">Bài được chấp nhận</div></div>
+          <div className="stat"><div className="ico"><ListChecks /></div><div className="value grad-text">{data?.problems.length ?? '–'}</div><div className="label">Đề luyện tập</div></div>
+          <div className="stat"><div className="ico"><Send /></div><div className="value">{data?.submissions.length ?? '–'}</div><div className="label">Lượt nộp bài</div></div>
+          <div className="stat"><div className="ico"><CircleCheck /></div><div className="value">{data ? accepted : '–'}</div><div className="label">Bài được chấp nhận</div></div>
           <div className="stat">
+            <div className="ico"><Target /></div>
             <div className="value">{data ? solved : '–'}<span className="muted" style={{ fontSize: '1.1rem' }}>/{data?.problems.length ?? '–'}</span></div>
             <div className="label">Đề bạn đã giải</div>
           </div>

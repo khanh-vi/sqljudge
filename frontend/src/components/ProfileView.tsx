@@ -1,10 +1,11 @@
 'use client';
 
+import * as React from 'react';
 import Link from 'next/link';
 import { User } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { DIFFICULTY_LABEL, ROLE_LABEL, formatDate, formatShort, useAsync } from '@/lib/ui';
-import { Avatar, Empty, Loading, Verdict } from '@/components/ui-kit';
+import { Avatar, Empty, Loading, Rating, Verdict, ratingTier } from '@/components/ui-kit';
 
 const RING = [
   { key: 'easy', r: 56, color: 'ok' },
@@ -33,14 +34,15 @@ export function ProfileView({ username }: { username: string }) {
 
   return (
     <div className="container">
+      <div className="profile-cover" aria-hidden="true" />
       <div className="page-head">
-        <div className="profile-head">
+        <div className="profile-head on-cover">
           <Avatar name={user.full_name || user.username} />
           <div>
             <h1>{user.full_name}</h1>
             <p className="subtitle">
               <span className="mono">@{user.username}</span>
-              {user.student_code && <> · MSSV {user.student_code}</>} · {ROLE_LABEL[user.role]}
+              {user.student_code && <> · MSSV {user.student_code}</>} · {ROLE_LABEL[user.role]} · <span className="tier-name" style={{ '--tint': ratingTier(user.rating).color, color: 'var(--tint)', fontWeight: 600 } as React.CSSProperties}>{ratingTier(user.rating).name}</span>
             </p>
           </div>
         </div>
@@ -113,8 +115,8 @@ export function ProfileView({ username }: { username: string }) {
         <aside className="card side"><div className="card-body">
           <dl className="facts-list">
             <div><dt>Đơn vị</dt><dd>{user.organization}</dd></div>
-            <div><dt>Điểm xếp hạng</dt><dd>{user.rating}</dd></div>
-            <div><dt>Cao nhất</dt><dd>{user.max_rating}</dd></div>
+            <div><dt>Điểm xếp hạng</dt><dd><Rating value={user.rating} /></dd></div>
+            <div><dt>Cao nhất</dt><dd><Rating value={user.max_rating} /></dd></div>
             <div><dt>Đã giải</dt><dd>{user.solved_count} đề</dd></div>
             <div><dt>Số lần nộp</dt><dd>{user.submission_count}</dd></div>
             <div><dt>Tham gia</dt><dd>{formatDate(user.join_date)}</dd></div>

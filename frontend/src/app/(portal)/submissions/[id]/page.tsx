@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { Code, Copy, Inbox } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { DIALECT_LABEL, VERDICT_LABEL, formatDateTimeSec, useAsync } from '@/lib/ui';
-import { Empty, Loading, Verdict } from '@/components/ui-kit';
+import { Empty, Loading, Verdict, DialectBadge } from '@/components/ui-kit';
 import { DiffDetail } from '@/components/ResultPanel';
 
 export default function SubmissionDetailPage() {
@@ -48,7 +48,7 @@ export default function SubmissionDetailPage() {
           <div className="meta" style={{ margin: 0 }}>
             <Verdict value={sub.verdict} />
             <span className="badge">{VERDICT_LABEL[sub.verdict]}</span>
-            <span className="badge">{DIALECT_LABEL[sub.dialect]}</span>
+            <DialectBadge dialect={sub.dialect} />
             <span className="badge badge-accent">{sub.score} điểm</span>
             {sub.execution_time_ms != null && <span className="badge">{sub.execution_time_ms} ms</span>}
           </div>

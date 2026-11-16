@@ -2,10 +2,10 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Search } from 'lucide-react';
+import { Award, Search } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { CURRENT_USERNAME, useAsync } from '@/lib/ui';
-import { Avatar, Loading } from '@/components/ui-kit';
+import { Avatar, Loading, PageIcon, Rating, ratingTier } from '@/components/ui-kit';
 
 export default function UsersPage() {
   const provider = getDataProvider();
@@ -20,9 +20,12 @@ export default function UsersPage() {
   return (
     <div className="container">
       <div className="page-head">
-        <div>
-          <h1>Bảng xếp hạng thành viên</h1>
-          <p className="subtitle">Xếp theo điểm xếp hạng, sau đó theo số đề đã giải.</p>
+        <div className="title-row">
+          <PageIcon tone="pink"><Award /></PageIcon>
+          <div>
+            <h1>Bảng xếp hạng thành viên</h1>
+            <p className="subtitle">Xếp theo điểm xếp hạng, sau đó theo số đề đã giải. Màu của điểm cho biết bậc xếp hạng.</p>
+          </div>
         </div>
       </div>
       <div className="toolbar">
@@ -42,15 +45,15 @@ export default function UsersPage() {
               <tbody>
                 {users.map(({ u, rank }) => (
                   <tr key={u.id} className={u.username === CURRENT_USERNAME ? 'me' : undefined}>
-                    <td className="rank">{rank}</td>
+                    <td className="rank"><span>{rank}</span></td>
                     <td className="who">
                       <div className="user-cell">
                         <Avatar name={u.full_name} />
-                        <div><Link href={`/users/${u.username}`}>{u.full_name}</Link><div className="muted small">@{u.username}</div></div>
+                        <div><Link href={`/users/${u.username}`}>{u.full_name}</Link><div className="muted small">@{u.username} · <span className="tier-name" style={{ '--tint': ratingTier(u.rating).color } as React.CSSProperties}>{ratingTier(u.rating).name}</span></div></div>
                       </div>
                     </td>
                     <td className="hide-sm mono">{u.student_code ?? '–'}</td>
-                    <td><strong>{u.rating}</strong></td>
+                    <td><Rating value={u.rating} /></td>
                     <td>{u.solved_count}</td>
                     <td className="hide-sm muted">{u.submission_count}</td>
                   </tr>

@@ -6,7 +6,7 @@ import { getDataProvider } from '@/services/data-provider';
 import { isContestJoinedLocally } from '@/services/auth-role';
 import { contestStatus, isOrganizer, useAsync, useNow, useRole } from '@/lib/ui';
 import { ContestCard } from '@/components/ContestCard';
-import { Empty, Loading } from '@/components/ui-kit';
+import { Empty, Loading, PageIcon } from '@/components/ui-kit';
 
 export default function ContestsPage() {
   const provider = getDataProvider();
@@ -25,9 +25,12 @@ export default function ContestsPage() {
   return (
     <div className="container">
       <div className="page-head">
-        <div>
-          <h1>Kỳ thi</h1>
-          <p className="subtitle">Thi đấu theo thể thức ICPC hoặc IOI với bảng xếp hạng trực tiếp.</p>
+        <div className="title-row">
+          <PageIcon tone="amber"><Trophy /></PageIcon>
+          <div>
+            <h1>Kỳ thi</h1>
+            <p className="subtitle">Thi đấu theo thể thức ICPC hoặc IOI với bảng xếp hạng trực tiếp.</p>
+          </div>
         </div>
         {isOrganizer(role) && <Link className="btn btn-primary" href="/contests/create"><Plus />Tạo kỳ thi</Link>}
       </div>
