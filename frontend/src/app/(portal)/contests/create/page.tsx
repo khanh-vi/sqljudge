@@ -38,7 +38,7 @@ export default function CreateContestPage() {
   const [privacy, setPrivacy] = React.useState<'public' | 'password' | 'classroom'>('public');
   const [password, setPassword] = React.useState('');
   const [classCode, setClassCode] = React.useState(mockClassrooms[0]?.code ?? '');
-  const [dialects, setDialects] = React.useState<SqlDialect[]>(['sqlite']);
+  const [dialects, setDialects] = React.useState<SqlDialect[]>(['mssql']);
   const [plagiarism, setPlagiarism] = React.useState(true);
   const [clarifications, setClarifications] = React.useState(true);
   const [picked, setPicked] = React.useState<Picked>({});

@@ -132,8 +132,8 @@ export default function HomePage() {
               <h3>An toàn &amp; nhanh</h3>
               <p>Mỗi bài nộp chạy trong một CSDL riêng, có giới hạn thời gian, chặn lệnh nguy hiểm.</p>
               <div className="visual" style={{ display: 'grid', gap: '.5rem' }}>
-                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">WITH RECURSIVE c(x) AS (… vô hạn …)</span><span className="verdict v-TLE">TLE</span></div>
-                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">ATTACH DATABASE &apos;/etc/passwd&apos; …</span><span className="verdict v-RE">Bị chặn</span></div>
+                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">WHILE 1 = 1 SELECT 1;</span><span className="verdict v-TLE">TLE</span></div>
+                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">EXEC xp_cmdshell &apos;dir C:\&apos;;</span><span className="verdict v-RE">Bị chặn</span></div>
                 <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">DROP TABLE employees;</span><span className="verdict v-AC">Chỉ CSDL tạm</span></div>
               </div>
             </div></div>

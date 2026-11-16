@@ -6,13 +6,14 @@ import { Clock, Code, Database, FileText, RefreshCw, Play, Send, Table } from 'l
 import type { Contest, Problem, SchemaMetadata, SqlDialect, TableMetadata } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { useSqlValidator } from '@/workers/use-sql-validator';
-import { DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useNow } from '@/lib/ui';
+import { DEFAULT_DIALECT, DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useNow } from '@/lib/ui';
 import { Countdown, DialectBadge, DifficultyBadge, TagChip, tint } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
 
-const DIALECT_KEY = 'sqljudge-dialect';
+// Khoá mới (v2) để ai từng chọn SQLite trước đây cũng bắt đầu lại với SQL Server.
+const DIALECT_KEY = 'sqljudge-dialect-v2';
 
 function readStorage(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -36,7 +37,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const provider = getDataProvider();
   const now = useNow();
   const [tab, setTab] = React.useState<'statement' | 'samples'>('statement');
-  const [dialect, setDialect] = React.useState<SqlDialect>('sqlite');
+  const [dialect, setDialect] = React.useState<SqlDialect>(DEFAULT_DIALECT);
   const [code, setCode] = React.useState('');
   const [codeVersion, setCodeVersion] = React.useState(0);
   const [ready, setReady] = React.useState(false);
