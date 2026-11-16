@@ -1,763 +1,269 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { Lock } from 'lucide-react';
+import type { CreateContestInput, ScoringRule, SqlDialect } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { mockProblems } from '@/fixtures/problems.fixture';
 import { mockClassrooms } from '@/fixtures/classes.fixture';
-import { SqlDialect, ScoringRule, CreateContestInput } from '@/types/fulgor';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import {
-  Trophy,
-  PlusCircle,
-  ArrowLeft,
-  Check,
-  Clock,
-  Database,
-  Send,
-  Lock,
-  Globe,
-  School,
-  Snowflake,
-  ShieldCheck,
-  HelpCircle,
-  Sliders,
-  ChevronUp,
-  ChevronDown,
-  Sparkles,
-  Info,
-} from 'lucide-react';
+import { DIALECTS, DIALECT_LABEL, DIFFICULTY_LABEL, isOrganizer, slugify, useRole } from '@/lib/ui';
+import { Empty, Loading } from '@/components/ui-kit';
+
+/** Chuỗi cho ô datetime-local theo giờ máy người dùng. */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+type Picked = Record<number, { label: string; points: number }>;
 
 export default function CreateContestPage() {
   const router = useRouter();
   const provider = getDataProvider();
+  const role = useRole();
 
-  // Basic Information State
-  const [title, setTitle] = React.useState('Kỳ thi Thực hành SQL HK1-2026');
-  const [slug, setSlug] = React.useState('ky-thi-thuc-hanh-sql-hk1-2026');
-  const [description, setDescription] = React.useState(
-    'Kỳ thi thực hành trực tuyến dành cho sinh viên ngành Hệ thống thông tin và Khoa học máy tính UIT.'
-  );
-
-  // Scoring Rule & Penalty
+  const [title, setTitle] = React.useState('');
+  const [slug, setSlug] = React.useState('');
+  const [slugTouched, setSlugTouched] = React.useState(false);
+  const [description, setDescription] = React.useState('');
   const [ruleType, setRuleType] = React.useState<ScoringRule>('icpc');
-  const [penaltyMinutes, setPenaltyMinutes] = React.useState(20);
-
-  // Scoreboard Freeze Options (Key Requirement)
-  const [isFreezeEnabled, setIsFreezeEnabled] = React.useState(true);
-  const [freezeMinutesBeforeEnd, setFreezeMinutesBeforeEnd] = React.useState(30);
+  const [penalty, setPenalty] = React.useState(20);
+  const [start, setStart] = React.useState('');
+  const [end, setEnd] = React.useState('');
+  const [freeze, setFreeze] = React.useState(true);
+  const [freezeMinutes, setFreezeMinutes] = React.useState(30);
   const [autoUnfreeze, setAutoUnfreeze] = React.useState(true);
+  const [privacy, setPrivacy] = React.useState<'public' | 'password' | 'classroom'>('public');
+  const [password, setPassword] = React.useState('');
+  const [classCode, setClassCode] = React.useState(mockClassrooms[0]?.code ?? '');
+  const [dialects, setDialects] = React.useState<SqlDialect[]>(['mssql']);
+  const [plagiarism, setPlagiarism] = React.useState(true);
+  const [clarifications, setClarifications] = React.useState(true);
+  const [picked, setPicked] = React.useState<Picked>({});
+  const [errors, setErrors] = React.useState<string[]>([]);
+  const [saving, setSaving] = React.useState(false);
 
-  // Privacy & Access Control
-  const [privacyMode, setPrivacyMode] = React.useState<'public' | 'password' | 'classroom'>('public');
-  const [accessPassword, setAccessPassword] = React.useState('');
-  const [selectedClassCode, setSelectedClassCode] = React.useState('IT004.O21.1');
+  // Giờ mặc định: bắt đầu sau 1 ngày, kéo dài 2 giờ (đặt sau khi chạy trên trình duyệt để đúng giờ máy).
+  React.useEffect(() => {
+    const s = new Date(Date.now() + 24 * 3600 * 1000);
+    s.setMinutes(0, 0, 0);
+    setStart(toLocalInput(s));
+    setEnd(toLocalInput(new Date(s.getTime() + 2 * 3600 * 1000)));
+  }, []);
 
-  // Permitted Dialects
-  const [allowedDialects, setAllowedDialects] = React.useState<SqlDialect[]>([
-    'mssql',
-    'postgres',
-    'mysql',
-    'sqlite',
-  ]);
+  if (role === null) return <div className="container narrow"><Loading /></div>;
+  if (!isOrganizer(role)) {
+    return (
+      <div className="container narrow">
+        <div className="card">
+          <Empty icon={<Lock />} title="Chỉ giáo viên và quản trị viên được tạo kỳ thi">
+            Đổi vai trò xem thử trong menu tài khoản (góc trên bên phải) để thử tính năng này.
+          </Empty>
+        </div>
+      </div>
+    );
+  }
 
-  // Anti-Cheating & Clarifications
-  const [enablePlagiarismDetection, setEnablePlagiarismDetection] = React.useState(true);
-  const [enableClarifications, setEnableClarifications] = React.useState(true);
-  const [submissionCooldownSec, setSubmissionCooldownSec] = React.useState(10);
-
-  // Problem Suite Selection & Customization (Labels & Points)
-  const [selectedProblemIds, setSelectedProblemIds] = React.useState<number[]>([1, 2, 3, 4]);
-  const [problemCustomizations, setProblemCustomizations] = React.useState<
-    Record<number, { label: string; points: number }>
-  >({
-    1: { label: 'A', points: 100 },
-    2: { label: 'B', points: 100 },
-    3: { label: 'C', points: 100 },
-    4: { label: 'D', points: 100 },
-  });
-
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const [successMsg, setSuccessMsg] = React.useState('');
-
-  // Auto-generate slug when title changes
-  const handleTitleChange = (newTitle: string) => {
-    setTitle(newTitle);
-    const generatedSlug = newTitle
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/g, 'd')
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)+/g, '');
-    setSlug(generatedSlug || 'new-contest');
-  };
-
-  // Quick Preset Templates (Codeforces / VNOI style)
-  const applyPreset = (preset: 'icpc-standard' | 'ioi-lab' | 'speedrun') => {
-    if (preset === 'icpc-standard') {
-      setTitle('Fulgor National SQL Cup 2026 (ICPC Format)');
-      setSlug('fulgor-national-sql-cup-2026-preset');
-      setDescription('Giải thi đấu lập trình SQL sinh viên toàn quốc theo thể thức ICPC.');
-      setRuleType('icpc');
-      setPenaltyMinutes(20);
-      setIsFreezeEnabled(true);
-      setFreezeMinutesBeforeEnd(30);
-      setAutoUnfreeze(true);
-      setPrivacyMode('public');
-    } else if (preset === 'ioi-lab') {
-      setTitle('Kiểm tra Thực hành Cơ sở dữ liệu (IOI Scoring)');
-      setSlug('kiem-tra-thuc-hanh-csdl-ioi');
-      setDescription('Bài kiểm tra thực hành phòng máy tính điểm từng phần cho sinh viên.');
-      setRuleType('ioi');
-      setPenaltyMinutes(0);
-      setIsFreezeEnabled(false);
-      setPrivacyMode('classroom');
-    } else if (preset === 'speedrun') {
-      setTitle('SQL Speedrun Sprint 60m');
-      setSlug('sql-speedrun-sprint-60m');
-      setDescription('Thử thách giải nhanh 4 câu truy vấn tốc độ cao trong 60 phút.');
-      setRuleType('icpc');
-      setPenaltyMinutes(10);
-      setIsFreezeEnabled(true);
-      setFreezeMinutesBeforeEnd(15);
-      setAutoUnfreeze(true);
-      setPrivacyMode('public');
-    }
-  };
-
-  const toggleDialect = (d: SqlDialect) => {
-    if (allowedDialects.includes(d)) {
-      if (allowedDialects.length > 1) {
-        setAllowedDialects(allowedDialects.filter((item) => item !== d));
+  // Đề sắp theo nhãn (A, B, C…).
+  const order = Object.keys(picked).map(Number).sort((a, b) => picked[a].label.localeCompare(picked[b].label));
+  const togglePick = (id: number) => {
+    setPicked((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else {
+        // Nhãn chữ cái đầu tiên chưa dùng (A, B, C…), để bỏ chọn rồi chọn lại không bị trùng nhãn.
+        const used = new Set(Object.values(prev).map((x) => x.label));
+        let code = 65;
+        while (used.has(String.fromCharCode(code))) code++;
+        next[id] = { label: String.fromCharCode(code), points: 100 };
       }
-    } else {
-      setAllowedDialects([...allowedDialects, d]);
-    }
-  };
-
-  const toggleProblem = (id: number) => {
-    if (selectedProblemIds.includes(id)) {
-      if (selectedProblemIds.length > 1) {
-        const nextIds = selectedProblemIds.filter((item) => item !== id);
-        setSelectedProblemIds(nextIds);
-        // Re-index remaining labels
-        const nextCustom: Record<number, { label: string; points: number }> = {};
-        nextIds.forEach((pid, idx) => {
-          nextCustom[pid] = {
-            label: String.fromCharCode(65 + idx),
-            points: problemCustomizations[pid]?.points || 100,
-          };
-        });
-        setProblemCustomizations(nextCustom);
-      }
-    } else {
-      const nextIds = [...selectedProblemIds, id];
-      setSelectedProblemIds(nextIds);
-      const nextCustom = { ...problemCustomizations };
-      nextCustom[id] = {
-        label: String.fromCharCode(65 + nextIds.length - 1),
-        points: 100,
-      };
-      setProblemCustomizations(nextCustom);
-    }
-  };
-
-  const updateProblemPoints = (id: number, points: number) => {
-    setProblemCustomizations((prev) => ({
-      ...prev,
-      [id]: {
-        label: prev[id]?.label || 'A',
-        points: Math.max(10, points),
-      },
-    }));
-  };
-
-  const moveProblem = (index: number, direction: 'up' | 'down') => {
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= selectedProblemIds.length) return;
-
-    const copy = [...selectedProblemIds];
-    const temp = copy[index];
-    copy[index] = copy[targetIndex];
-    copy[targetIndex] = temp;
-
-    setSelectedProblemIds(copy);
-    // Re-assign A, B, C labels in new order
-    const nextCustom: Record<number, { label: string; points: number }> = {};
-    copy.forEach((pid, idx) => {
-      nextCustom[pid] = {
-        label: String.fromCharCode(65 + idx),
-        points: problemCustomizations[pid]?.points || 100,
-      };
+      return next;
     });
-    setProblemCustomizations(nextCustom);
   };
+  const toggleDialect = (d: SqlDialect) =>
+    setDialects((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !slug.trim()) return;
+    const errs: string[] = [];
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    if (!title.trim()) errs.push('Nhập tên kỳ thi.');
+    if (!slug.trim()) errs.push('Nhập mã kỳ thi.');
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) errs.push('Chọn thời gian bắt đầu và kết thúc.');
+    else if (endMs <= startMs) errs.push('Thời gian kết thúc phải sau thời gian bắt đầu.');
+    if (freeze && Number.isFinite(endMs) && freezeMinutes * 60000 >= endMs - startMs) errs.push('Thời gian đóng băng phải ngắn hơn thời lượng kỳ thi.');
+    if (!order.length) errs.push('Chọn ít nhất một đề.');
+    if (!dialects.length) errs.push('Chọn ít nhất một loại SQL.');
+    if (privacy === 'password' && !password.trim()) errs.push('Nhập mật khẩu cho kỳ thi.');
+    setErrors(errs);
+    if (errs.length) return;
 
-    setIsSubmitting(true);
+    const input: CreateContestInput = {
+      title: title.trim(),
+      slug: slug.trim(),
+      description_md: description.trim(),
+      rule_type: ruleType,
+      allowed_dialects: dialects,
+      start_time: new Date(startMs).toISOString(),
+      end_time: new Date(endMs).toISOString(),
+      freeze_time: freeze ? new Date(endMs - freezeMinutes * 60000).toISOString() : undefined,
+      penalty_minutes: ruleType === 'icpc' ? penalty : 0,
+      problem_ids: order,
+      is_freeze_enabled: freeze,
+      freeze_minutes_before_end: freeze ? freezeMinutes : undefined,
+      auto_unfreeze: autoUnfreeze,
+      privacy_mode: privacy,
+      access_password: privacy === 'password' ? password : undefined,
+      class_code: privacy === 'classroom' ? classCode : undefined,
+      enable_plagiarism_detection: plagiarism,
+      enable_clarifications: clarifications,
+      problem_customizations: picked,
+    };
+    setSaving(true);
     try {
-      const now = new Date();
-      const startTime = new Date(now.getTime() + 10 * 60000).toISOString();
-      const durationMin = 180;
-      const endTime = new Date(now.getTime() + (durationMin + 10) * 60000).toISOString();
-      const freezeTime = isFreezeEnabled
-        ? new Date(now.getTime() + (durationMin + 10 - freezeMinutesBeforeEnd) * 60000).toISOString()
-        : undefined;
-
-      const input: CreateContestInput = {
-        title,
-        slug,
-        description_md: description,
-        rule_type: ruleType,
-        allowed_dialects: allowedDialects,
-        start_time: startTime,
-        end_time: endTime,
-        freeze_time: freezeTime,
-        penalty_minutes: ruleType === 'icpc' ? penaltyMinutes : 0,
-        problem_ids: selectedProblemIds,
-        is_freeze_enabled: isFreezeEnabled,
-        freeze_minutes_before_end: isFreezeEnabled ? freezeMinutesBeforeEnd : undefined,
-        auto_unfreeze: autoUnfreeze,
-        privacy_mode: privacyMode,
-        access_password: privacyMode === 'password' ? accessPassword : undefined,
-        class_code: privacyMode === 'classroom' ? selectedClassCode : undefined,
-        enable_plagiarism_detection: enablePlagiarismDetection,
-        enable_clarifications: enableClarifications,
-        problem_customizations: problemCustomizations,
-      };
-
-      const result = await provider.createContest(input);
-      setSuccessMsg('Kỳ thi đã được khởi tạo thành công! Đang chuyển hướng...');
-      setTimeout(() => {
-        router.push(`/contests/${result.slug}`);
-      }, 1000);
+      const res = await provider.createContest(input);
+      router.push(`/contests/${res.slug}`);
     } catch (err) {
-      console.error('Failed to create contest', err);
-    } finally {
-      setIsSubmitting(false);
+      setErrors([err instanceof Error ? err.message : 'Tạo kỳ thi thất bại.']);
+      setSaving(false);
     }
   };
 
   return (
-    <div className="w-full space-y-6 font-sans">
-      {/* Top Breadcrumb */}
-      <div className="flex items-center gap-2 text-xs font-mono text-zinc-500">
-        <Link href="/contests" className="hover:text-zinc-900 dark:hover:text-zinc-100 flex items-center gap-1">
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Contests
-        </Link>
-        <span>/</span>
-        <span className="text-zinc-900 dark:text-zinc-300 font-semibold">Subadmin Contest Management</span>
+    <div className="container narrow">
+      <nav className="breadcrumb"><Link href="/contests">Kỳ thi</Link><span className="sep">/</span><span>Tạo kỳ thi</span></nav>
+      <div className="page-head">
+        <div>
+          <h1>Tạo kỳ thi</h1>
+          <p className="subtitle">Chọn đề, thể thức và thời gian. Kỳ thi hiện ngay trong danh sách sau khi tạo.</p>
+        </div>
       </div>
 
-      {/* Header Bar with Subadmin Identity */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-zinc-200/80 dark:border-white/[0.08]">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 font-mono flex items-center gap-2">
-              <PlusCircle className="h-5 w-5 text-[#005baa] dark:text-amber-400" />
-              Tổ chức Kỳ thi (Subadmin Contest Setter)
-            </h1>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 font-bold">
-              Subadmin Role
-            </span>
+      {errors.length > 0 && <div className="msg msg-error">{errors.join(' ')}</div>}
+
+      <form className="form" onSubmit={submit} noValidate>
+        <div className="card"><div className="card-body form">
+          <div className="field">
+            <label htmlFor="title">Tên kỳ thi</label>
+            <input id="title" value={title} placeholder="Kỳ thi thực hành SQL HK1-2026" onChange={(e) => {
+              setTitle(e.target.value);
+              if (!slugTouched) setSlug(slugify(e.target.value));
+            }} />
           </div>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 font-sans">
-            Thiết lập thể lệ thi đấu, cơ chế đóng băng bảng điểm, quyền truy cập phòng máy và chống gian lận.
-          </p>
-        </div>
+          <div className="field">
+            <label htmlFor="slug">Mã kỳ thi</label>
+            <input id="slug" className="mono" value={slug} onChange={(e) => { setSlugTouched(true); setSlug(slugify(e.target.value)); }} />
+            <span className="helptext">Dùng trong đường dẫn: /contests/{slug || 'ma-ky-thi'}</span>
+          </div>
+          <div className="field">
+            <label htmlFor="desc">Thể lệ</label>
+            <textarea id="desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Quy định, cách tính điểm, tài liệu được dùng…" />
+          </div>
+        </div></div>
 
-        {/* Quick Presets (VNOI / Codeforces templates) */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-xs font-mono text-zinc-400 mr-1 hidden md:inline">Mẫu có sẵn:</span>
-          <button
-            type="button"
-            onClick={() => applyPreset('icpc-standard')}
-            className="px-2.5 py-1 rounded-md text-[11px] font-mono border border-zinc-200 dark:border-white/10 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
-          >
-            ICPC Chuẩn
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPreset('ioi-lab')}
-            className="px-2.5 py-1 rounded-md text-[11px] font-mono border border-zinc-200 dark:border-white/10 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer"
-          >
-            Lab IOI Điểm từng phần
-          </button>
-          <button
-            type="button"
-            onClick={() => applyPreset('speedrun')}
-            className="px-2.5 py-1 rounded-md text-[11px] font-mono border border-zinc-200 dark:border-white/10 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 transition-colors cursor-pointer hidden sm:inline"
-          >
-            Speedrun 60m
-          </button>
-        </div>
-      </div>
-
-      {successMsg && (
-        <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-mono text-xs font-bold flex items-center gap-2">
-          <Check className="h-4 w-4" />
-          {successMsg}
-        </div>
-      )}
-
-      {/* Main 2-Column Widescreen Form (7 Cols / 5 Cols) */}
-      <form onSubmit={handleSubmit}>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* ========================================================= */}
-          {/* LEFT COLUMN (7 Cols): General Info & Problem Bank Picker  */}
-          {/* ========================================================= */}
-          <div className="lg:col-span-7 space-y-6">
-            {/* 1. General Information Card */}
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 space-y-4 shadow-sm">
-              <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                <Trophy className="h-4 w-4 text-amber-500" />
-                1. Thông tin Kỳ thi
-              </h2>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                    Tên Kỳ thi / Bài thi *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={title}
-                    onChange={(e) => handleTitleChange(e.target.value)}
-                    placeholder="VD: Kỳ thi Thực hành SQL HK1-2026"
-                    className="w-full rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-200 focus:outline-none focus:border-[#005baa] dark:focus:border-amber-500/50 font-mono"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                    Định danh URL Slug *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value)}
-                    placeholder="ky-thi-thuc-hanh-sql"
-                    className="w-full rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-200 focus:outline-none focus:border-[#005baa] dark:focus:border-amber-500/50 font-mono"
-                  />
-                </div>
+        <div className="card"><div className="card-head"><h3>Thời gian &amp; thể thức</h3></div><div className="card-body form">
+          <div className="form-row">
+            <div className="field"><label htmlFor="start">Bắt đầu</label><input id="start" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} /></div>
+            <div className="field"><label htmlFor="end">Kết thúc</label><input id="end" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></div>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label htmlFor="rule">Thể thức</label>
+              <select id="rule" value={ruleType} onChange={(e) => setRuleType(e.target.value as ScoringRule)}>
+                <option value="icpc">ICPC – đúng/sai, tính penalty</option>
+                <option value="ioi">IOI – điểm từng phần theo test</option>
+              </select>
+            </div>
+            {ruleType === 'icpc' && (
+              <div className="field">
+                <label htmlFor="penalty">Phạt mỗi lần sai (phút)</label>
+                <input id="penalty" type="number" min={0} value={penalty} onChange={(e) => setPenalty(Number(e.target.value))} />
               </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                  Mô tả & Hướng dẫn cho Thí sinh
-                </label>
-                <textarea
-                  rows={3}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Quy định làm bài, tài liệu được sử dụng, ghi chú phương ngữ..."
-                  className="w-full rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 p-3 text-xs text-zinc-900 dark:text-zinc-200 focus:outline-none focus:border-[#005baa] dark:focus:border-amber-500/50 font-sans"
-                />
+            )}
+          </div>
+          <div className="field field-check">
+            <label><input type="checkbox" checked={freeze} onChange={(e) => setFreeze(e.target.checked)} />Đóng băng bảng xếp hạng phút cuối</label>
+          </div>
+          {freeze && (
+            <div className="form-row">
+              <div className="field">
+                <label htmlFor="freeze">Đóng băng trước khi kết thúc (phút)</label>
+                <input id="freeze" type="number" min={1} value={freezeMinutes} onChange={(e) => setFreezeMinutes(Number(e.target.value))} />
+              </div>
+              <div className="field field-check" style={{ alignSelf: 'end' }}>
+                <label><input type="checkbox" checked={autoUnfreeze} onChange={(e) => setAutoUnfreeze(e.target.checked)} />Tự mở băng khi kết thúc</label>
               </div>
             </div>
+          )}
+        </div></div>
 
-            {/* 2. Problem Bank Selection & Point Customization */}
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 space-y-4 shadow-sm">
-              <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-white/[0.06]">
-                <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                  <Database className="h-4 w-4 text-emerald-500" />
-                  2. Chọn Đề thi từ Ngân hàng Bài tập
-                </h2>
-                <span className="text-xs font-mono text-zinc-500">
-                  Đã chọn: <strong className="text-amber-500">{selectedProblemIds.length}</strong> bài thi
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {mockProblems.map((p) => {
-                  const isSelected = selectedProblemIds.includes(p.id);
-                  const selectedIndex = selectedProblemIds.indexOf(p.id);
-                  const custom = problemCustomizations[p.id];
-
-                  return (
-                    <div
-                      key={p.id}
-                      className={`p-3 rounded-lg border transition-all ${
-                        isSelected
-                          ? 'bg-blue-50/50 dark:bg-zinc-800/60 border-blue-200 dark:border-white/10'
-                          : 'bg-zinc-50/50 dark:bg-zinc-950/40 border-zinc-200/60 dark:border-white/[0.04] opacity-80'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div
-                          onClick={() => toggleProblem(p.id)}
-                          className="flex items-center gap-3 cursor-pointer flex-1"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => {}}
-                            className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500 h-4 w-4 shrink-0"
-                          />
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold text-amber-500">
-                                {p.code}
-                              </span>
-                              <span className="font-semibold text-xs text-zinc-900 dark:text-zinc-100">
-                                {p.title}
-                              </span>
-                            </div>
-                            <span className="text-[10px] text-zinc-500 font-mono">
-                              Schema: {p.environment_slug} • Limit: {p.time_limit_ms}ms
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Selected Problem Controls: Points & Re-ordering */}
-                        {isSelected ? (
-                          <div className="flex items-center gap-2">
-                            {/* Problem Label Pill */}
-                            <span className="h-7 w-7 rounded bg-amber-500 text-black font-bold font-mono text-xs flex items-center justify-center shrink-0">
-                              {custom?.label || String.fromCharCode(65 + selectedIndex)}
-                            </span>
-
-                            {/* Points Input */}
-                            <div className="flex items-center gap-1 font-mono text-xs">
-                              <input
-                                type="number"
-                                min={10}
-                                step={10}
-                                value={custom?.points || 100}
-                                onChange={(e) => updateProblemPoints(p.id, Number(e.target.value))}
-                                className="w-16 h-7 rounded border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900 px-1.5 text-center text-xs font-bold text-zinc-800 dark:text-zinc-200 focus:outline-none"
-                              />
-                              <span className="text-[10px] text-zinc-500">đ</span>
-                            </div>
-
-                            {/* Move Up/Down buttons */}
-                            <div className="flex flex-col gap-0.5">
-                              <button
-                                type="button"
-                                disabled={selectedIndex === 0}
-                                onClick={() => moveProblem(selectedIndex, 'up')}
-                                className="p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-20 cursor-pointer"
-                                title="Move up"
-                              >
-                                <ChevronUp className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={selectedIndex === selectedProblemIds.length - 1}
-                                onClick={() => moveProblem(selectedIndex, 'down')}
-                                className="p-0.5 text-zinc-400 hover:text-zinc-100 disabled:opacity-20 cursor-pointer"
-                                title="Move down"
-                              >
-                                <ChevronDown className="h-3 w-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <Badge
-                            variant={
-                              p.difficulty === 'easy'
-                                ? 'success'
-                                : p.difficulty === 'medium'
-                                ? 'warning'
-                                : 'danger'
-                            }
-                            className="capitalize font-mono text-[10px] py-0 px-2"
-                          >
-                            {p.difficulty}
-                          </Badge>
+        <div className="card"><div className="card-head"><h3>Đề thi</h3><span className="muted small">{order.length} đề đã chọn</span></div><div className="card-body">
+          <div className="field">
+            <div className="choices">
+              {mockProblems.map((p) => {
+                const sel = picked[p.id];
+                return (
+                  <label key={p.id} style={{ gap: '.5rem' }}>
+                    <input type="checkbox" checked={Boolean(sel)} onChange={() => togglePick(p.id)} />
+                    <span style={{ flex: 1, minWidth: 0 }}>{p.title} <span className="muted small mono">{p.code} · {DIFFICULTY_LABEL[p.difficulty]}</span></span>
+                    {sel && (
+                      <>
+                        <input aria-label="Nhãn" value={sel.label} maxLength={2} style={{ width: 52 }}
+                          onChange={(e) => setPicked({ ...picked, [p.id]: { ...sel, label: e.target.value.toUpperCase() } })} />
+                        {ruleType === 'ioi' && (
+                          <input aria-label="Điểm" type="number" min={1} value={sel.points} style={{ width: 80 }}
+                            onChange={(e) => setPicked({ ...picked, [p.id]: { ...sel, points: Number(e.target.value) } })} />
                         )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                      </>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+            <span className="helptext">Đề được sắp theo nhãn (A, B, C…), bạn có thể đổi nhãn{ruleType === 'ioi' ? ' và điểm tối đa của từng đề' : ''}.</span>
+          </div>
+        </div></div>
+
+        <div className="card"><div className="card-head"><h3>Quyền tham gia &amp; luật thi</h3></div><div className="card-body form">
+          <div className="field">
+            <span className="label">Ai được tham gia</span>
+            <div className="checks">
+              <label><input type="radio" name="privacy" checked={privacy === 'public'} onChange={() => setPrivacy('public')} />Mọi người</label>
+              <label><input type="radio" name="privacy" checked={privacy === 'password'} onChange={() => setPrivacy('password')} />Có mật khẩu</label>
+              <label><input type="radio" name="privacy" checked={privacy === 'classroom'} onChange={() => setPrivacy('classroom')} />Chỉ học sinh một lớp</label>
             </div>
           </div>
-
-          {/* ========================================================= */}
-          {/* RIGHT COLUMN (5 Cols Sticky): Freeze, Scoring & Rules    */}
-          {/* ========================================================= */}
-          <div className="lg:col-span-5 space-y-6 lg:sticky lg:top-20">
-            {/* 3. Scoreboard Freeze Options (Key User Directive) */}
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 space-y-4 shadow-sm">
-              <div className="flex items-center justify-between pb-2 border-b border-zinc-100 dark:border-white/[0.06]">
-                <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                  <Snowflake className="h-4 w-4 text-blue-500" />
-                  3. Đóng băng Bảng xếp hạng (Scoreboard Freeze)
-                </h2>
-              </div>
-
-              <div className="space-y-3.5">
-                {/* Main Freeze Toggle Checkbox */}
-                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-blue-200 dark:border-blue-500/25 bg-blue-50/50 dark:bg-blue-500/10 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isFreezeEnabled}
-                    onChange={(e) => setIsFreezeEnabled(e.target.checked)}
-                    className="mt-0.5 rounded border-blue-400 text-blue-600 focus:ring-blue-500 h-4 w-4 cursor-pointer"
-                  />
-                  <div className="space-y-0.5">
-                    <span className="text-xs font-mono font-bold text-blue-900 dark:text-blue-300 block">
-                      Kích hoạt Đóng băng Scoreboard (Freeze)
-                    </span>
-                    <span className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed block font-sans">
-                      Ẩn kết quả nộp bài của thí sinh trong giai đoạn cuối để tạo kịch tính (hiển thị ký hiệu ❄️ ?k).
-                    </span>
-                  </div>
-                </label>
-
-                {/* Sub-options if freeze is enabled */}
-                {isFreezeEnabled && (
-                  <div className="space-y-3 pl-2 border-l-2 border-blue-400 dark:border-blue-500/40 pt-1">
-                    {/* Freeze Timing Presets */}
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 font-semibold block">
-                        Thời gian đóng băng trước khi hết giờ:
-                      </label>
-                      <div className="grid grid-cols-3 gap-2">
-                        {[15, 30, 60].map((mins) => (
-                          <button
-                            key={mins}
-                            type="button"
-                            onClick={() => setFreezeMinutesBeforeEnd(mins)}
-                            className={`py-1.5 px-2 rounded-md font-mono text-xs font-bold transition-all cursor-pointer ${
-                              freezeMinutesBeforeEnd === mins
-                                ? 'bg-blue-600 text-white shadow-xs'
-                                : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-white/5'
-                            }`}
-                          >
-                            {mins} phút cuối
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Auto-unfreeze or Reveal Ceremony */}
-                    <div className="space-y-1 pt-1">
-                      <label className="flex items-center gap-2 text-xs font-mono text-zinc-700 dark:text-zinc-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={autoUnfreeze}
-                          onChange={(e) => setAutoUnfreeze(e.target.checked)}
-                          className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5"
-                        />
-                        <span>Tự động mở băng ngay khi hết giờ</span>
-                      </label>
-                    </div>
-
-                    {/* Subadmin Special Privilege Notice */}
-                    <div className="p-2.5 rounded bg-zinc-50 dark:bg-zinc-950/80 border border-zinc-200 dark:border-white/[0.06] text-[11px] text-zinc-500 dark:text-zinc-400 font-sans flex items-start gap-1.5">
-                      <Info className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-                      <span>
-                        Là người tạo kỳ thi, bạn có quyền bật tính năng <strong>xem bảng điểm thật (unmasked)</strong> bất kỳ lúc nào trong phòng thi.
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
+          {privacy === 'password' && (
+            <div className="field"><label htmlFor="pw">Mật khẩu</label><input id="pw" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+          )}
+          {privacy === 'classroom' && (
+            <div className="field">
+              <label htmlFor="cls">Lớp</label>
+              <select id="cls" value={classCode} onChange={(e) => setClassCode(e.target.value)}>
+                {mockClassrooms.map((c) => <option key={c.code} value={c.code}>{c.code} – {c.name}</option>)}
+              </select>
             </div>
-
-            {/* 4. Scoring Rules & Timing */}
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 space-y-4 shadow-sm">
-              <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                <Clock className="h-4 w-4 text-blue-500" />
-                4. Thể lệ & Tính điểm
-              </h2>
-
-              <div className="space-y-3">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                    Định dạng Thể lệ (Scoring Rule)
-                  </label>
-                  <select
-                    value={ruleType}
-                    onChange={(e) => setRuleType(e.target.value as ScoringRule)}
-                    className="w-full h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-2.5 text-xs text-zinc-900 dark:text-zinc-200 font-mono cursor-pointer"
-                  >
-                    <option value="icpc">ICPC (Binary AC + Thời gian phạt)</option>
-                    <option value="ioi">IOI (Chấm điểm theo bộ test case)</option>
-                  </select>
-                </div>
-
-                {ruleType === 'icpc' && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                      Thời gian phạt mỗi lần nộp sai (phút)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={60}
-                      value={penaltyMinutes}
-                      onChange={(e) => setPenaltyMinutes(Number(e.target.value))}
-                      className="w-full rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-200 font-mono"
-                    />
-                  </div>
-                )}
-
-                {/* Privacy & Access Restriction */}
-                <div className="space-y-1.5 pt-2 border-t border-zinc-100 dark:border-white/[0.06]">
-                  <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                    Quyền Tham gia (Access Mode)
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { id: 'public', label: 'Công khai', icon: Globe },
-                      { id: 'password', label: 'Mã phòng', icon: Lock },
-                      { id: 'classroom', label: 'Lớp học', icon: School },
-                    ].map((mode) => {
-                      const Icon = mode.icon;
-                      return (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          onClick={() => setPrivacyMode(mode.id as 'public' | 'password' | 'classroom')}
-                          className={`py-1.5 px-2 rounded-md font-mono text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                            privacyMode === mode.id
-                              ? 'bg-[#005baa] text-white dark:bg-amber-500 dark:text-black font-bold shadow-xs'
-                              : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-white/5'
-                          }`}
-                        >
-                          <Icon className="h-3 w-3" />
-                          <span>{mode.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {privacyMode === 'password' && (
-                    <input
-                      type="password"
-                      value={accessPassword}
-                      onChange={(e) => setAccessPassword(e.target.value)}
-                      placeholder="Nhập mã PIN / mật khẩu phòng thi..."
-                      className="w-full mt-2 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-200 font-mono"
-                    />
-                  )}
-
-                  {privacyMode === 'classroom' && (
-                    <select
-                      value={selectedClassCode}
-                      onChange={(e) => setSelectedClassCode(e.target.value)}
-                      className="w-full mt-2 h-8 rounded-md border border-zinc-200 dark:border-white/[0.08] bg-zinc-50 dark:bg-zinc-950 px-2.5 text-xs text-zinc-900 dark:text-zinc-200 font-mono cursor-pointer"
-                    >
-                      {mockClassrooms.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code} • {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                {/* Dialects Checklist */}
-                <div className="space-y-1.5 pt-2 border-t border-zinc-100 dark:border-white/[0.06]">
-                  <label className="text-xs font-mono text-zinc-700 dark:text-zinc-300 font-semibold block">
-                    Phương ngữ SQL được phép
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {[
-                      { id: 'mssql', label: 'T-SQL (SQL Server)' },
-                      { id: 'postgres', label: 'PostgreSQL' },
-                      { id: 'mysql', label: 'MySQL 8.4' },
-                      { id: 'sqlite', label: 'SQLite 3' },
-                    ].map((d) => (
-                      <label
-                        key={d.id}
-                        className="flex items-center gap-2 text-xs font-mono text-zinc-700 dark:text-zinc-300 cursor-pointer bg-zinc-50 dark:bg-zinc-950 p-2 rounded-md border border-zinc-200 dark:border-white/[0.06]"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={allowedDialects.includes(d.id as SqlDialect)}
-                          onChange={() => toggleDialect(d.id as SqlDialect)}
-                          className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5"
-                        />
-                        <span className="truncate">{d.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Integrity & Clarification Toggles */}
-                <div className="space-y-2 pt-2 border-t border-zinc-100 dark:border-white/[0.06] text-xs font-mono text-zinc-700 dark:text-zinc-300">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={enablePlagiarismDetection}
-                      onChange={(e) => setEnablePlagiarismDetection(e.target.checked)}
-                      className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5"
-                    />
-                    <span className="flex items-center gap-1">
-                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                      Phát hiện sao chép AST xxHash3
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={enableClarifications}
-                      onChange={(e) => setEnableClarifications(e.target.checked)}
-                      className="rounded border-zinc-300 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5"
-                    />
-                    <span className="flex items-center gap-1">
-                      <HelpCircle className="h-3.5 w-3.5 text-blue-500" />
-                      Cho phép thí sinh hỏi đáp (Q&A)
-                    </span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Publish Actions Summary Card */}
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 space-y-3.5 shadow-sm">
-              <div className="space-y-1.5 text-xs font-mono text-zinc-500">
-                <div className="flex justify-between">
-                  <span>Số bài thi:</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-bold">{selectedProblemIds.length} bài</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Thể lệ:</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-bold uppercase">{ruleType}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Đóng băng Scoreboard:</span>
-                  <span className={isFreezeEnabled ? 'text-blue-500 font-bold' : 'text-zinc-400'}>
-                    {isFreezeEnabled ? `${freezeMinutesBeforeEnd} phút cuối` : 'Không đóng băng'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Phương ngữ:</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-bold">{allowedDialects.length} hệ CSDL</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 pt-2 border-t border-zinc-100 dark:border-white/[0.06]">
-                <Link href="/contests" className="flex-1">
-                  <Button variant="outline" type="button" className="w-full text-xs font-mono h-9">
-                    Hủy bỏ
-                  </Button>
-                </Link>
-                <Button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="flex-1 text-xs font-mono font-bold bg-[#005baa] hover:bg-[#0047b3] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-black h-9 cursor-pointer gap-1.5 shadow-xs"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>{isSubmitting ? 'Đang tạo...' : 'Xuất bản Kỳ thi'}</span>
-                </Button>
-              </div>
+          )}
+          <div className="field">
+            <span className="label">Loại SQL được dùng</span>
+            <div className="checks">
+              {DIALECTS.map((d) => (
+                <label key={d}><input type="checkbox" checked={dialects.includes(d)} onChange={() => toggleDialect(d)} />{DIALECT_LABEL[d]}</label>
+              ))}
             </div>
           </div>
+          <div className="checks">
+            <label><input type="checkbox" checked={plagiarism} onChange={(e) => setPlagiarism(e.target.checked)} />Phát hiện bài làm giống nhau</label>
+            <label><input type="checkbox" checked={clarifications} onChange={(e) => setClarifications(e.target.checked)} />Cho phép hỏi đáp trong giờ thi</label>
+          </div>
+        </div></div>
+
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Đang tạo…' : 'Tạo kỳ thi'}</button>
+          <Link className="btn btn-ghost" href="/contests">Huỷ</Link>
         </div>
       </form>
     </div>

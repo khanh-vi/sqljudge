@@ -1,25 +1,7 @@
-import { notFound } from 'next/navigation';
-import { getDataProvider } from '@/services/data-provider';
-import { SqlWorkspaceShell } from '@/components/workspace/SqlWorkspaceShell';
+import { redirect } from 'next/navigation';
 
-interface WorkspacePageProps {
-  params: Promise<{ slug: string }>;
-}
-
-export default async function WorkspacePage({ params }: WorkspacePageProps) {
-  // Comply strictly with Next.js 15 async params invariant
+// Đường dẫn cũ /workspace/<đề> chuyển sang /problems/<đề> (giống giao diện cũ).
+export default async function WorkspaceRedirect({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const provider = getDataProvider();
-
-  const problem = await provider.getProblemBySlug(slug);
-  if (!problem) {
-    notFound();
-  }
-
-  const schema = await provider.getSchemaMetadata(problem.environment_slug);
-  if (!schema) {
-    notFound();
-  }
-
-  return <SqlWorkspaceShell problem={problem} schema={schema} />;
+  redirect(`/problems/${slug}`);
 }

@@ -15,6 +15,7 @@ import {
   StudentGrade,
   Submission,
   SubmissionProgressEvent,
+  SubmissionVerdict,
   UserProfile,
   CreateContestInput,
 } from '../types/fulgor';
@@ -119,7 +120,7 @@ export class MockDataProvider implements DataProvider {
   async getProblemBySlug(slug: string): Promise<Problem | null> {
     await sleep(40);
     const problem = mockProblems.find((p) => p.slug === slug || p.code.toLowerCase() === slug.toLowerCase());
-    return problem ?? mockProblems[0];
+    return problem ?? null;
   }
 
   async getSchemaMetadata(environmentSlug: string): Promise<SchemaMetadata | null> {
@@ -129,6 +130,11 @@ export class MockDataProvider implements DataProvider {
 
   async runQuery(_slug: string, _dialect: SqlDialect, sql: string): Promise<ResultSetDiff> {
     await sleep(350);
+    return this.diffFor(sql);
+  }
+
+  /** Kết quả giả lập theo nội dung câu SQL; Chạy thử và Nộp bài dùng chung để kết quả nhất quán. */
+  private diffFor(sql: string): ResultSetDiff {
     const upper = sql.toUpperCase();
 
     // Deterministic preview matching logic for instant educational feedback
@@ -155,7 +161,7 @@ export class MockDataProvider implements DataProvider {
     this.submissionsHistory.unshift({
       id: submissionId,
       user_id: 1001,
-      username: 'currentUser',
+      username: 'sql_ninja',
       problem_id: problemId,
       problem_code: prob.code,
       problem_title: prob.title,
@@ -178,18 +184,24 @@ export class MockDataProvider implements DataProvider {
   ): () => void {
     let cancelled = false;
 
-    const timeline = [
-      { delay: 300, current: 1, total: 4, verdict: 'Judging' as const, diff: undefined },
-      { delay: 700, current: 2, total: 4, verdict: 'Judging' as const, diff: undefined },
-      { delay: 1100, current: 3, total: 4, verdict: 'Judging' as const, diff: undefined },
-      {
-        delay: 1500,
-        current: 4,
-        total: 4,
-        verdict: 'Accepted' as const,
-        diff: diffAccepted,
-      },
-    ];
+    const pending = this.submissionsHistory.find((s) => s.id === submissionId);
+    const finalDiff = this.diffFor(pending?.source_code ?? '');
+    const accepted = finalDiff.diff_summary.status === 'AC';
+
+    type Step = { delay: number; current: number; total: number; verdict: SubmissionVerdict; diff?: ResultSetDiff };
+    const timeline: Step[] = accepted
+      ? [
+          { delay: 300, current: 1, total: 4, verdict: 'Judging' },
+          { delay: 700, current: 2, total: 4, verdict: 'Judging' },
+          { delay: 1100, current: 3, total: 4, verdict: 'Judging' },
+          { delay: 1500, current: 4, total: 4, verdict: 'Accepted', diff: finalDiff },
+        ]
+      : [
+          // Sai ở test thứ 2 → dừng chấm, 1/4 test đúng.
+          { delay: 300, current: 1, total: 4, verdict: 'Judging' },
+          { delay: 700, current: 2, total: 4, verdict: 'Judging' },
+          { delay: 1000, current: 2, total: 4, verdict: 'WrongAnswer', diff: finalDiff },
+        ];
 
     const timeouts = timeline.map((step) =>
       setTimeout(() => {
@@ -205,9 +217,11 @@ export class MockDataProvider implements DataProvider {
           // Update local history
           const sub = this.submissionsHistory.find((s) => s.id === submissionId);
           if (sub) {
+            const done = step.verdict !== 'Judging';
+            const passed = step.verdict === 'Accepted' ? step.total : step.current - 1;
             sub.verdict = step.verdict;
-            sub.passed_test_count = step.current;
-            sub.score = step.verdict === 'Accepted' ? 100 : 75;
+            sub.passed_test_count = passed;
+            sub.score = done ? Math.round((passed / step.total) * 100) : 0;
             sub.diff_payload = step.diff;
           }
         }
@@ -227,7 +241,7 @@ export class MockDataProvider implements DataProvider {
 
   async getContestBySlug(slug: string): Promise<Contest | null> {
     await sleep(40);
-    return mockContests.find((c) => c.slug === slug) ?? mockContests[0];
+    return mockContests.find((c) => c.slug === slug) ?? null;
   }
 
   async getContestStandings(_slug: string): Promise<ContestStanding[]> {
@@ -263,9 +277,9 @@ export class MockDataProvider implements DataProvider {
     return mockClassrooms;
   }
 
-  async getStudentGrades(_classCode: string): Promise<StudentGrade[]> {
+  async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
     await sleep(60);
-    return mockStudentGrades;
+    return mockStudentGrades.filter((g) => g.class_code === classCode);
   }
 
   async getSubmissions(limit = 20): Promise<Submission[]> {
@@ -288,7 +302,7 @@ export class MockDataProvider implements DataProvider {
   async getUserByUsername(username: string): Promise<UserProfile | null> {
     await sleep(30);
     const user = mockUsers.find((u) => u.username.toLowerCase() === username.toLowerCase());
-    return user || mockUsers[0];
+    return user ?? null;
   }
 
   async createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }> {

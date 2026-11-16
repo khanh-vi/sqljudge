@@ -1,26 +1,9 @@
-import { notFound } from 'next/navigation';
-import { getDataProvider } from '@/services/data-provider';
-import { UserProfileView } from '@/components/portal/UserProfileView';
+'use client';
 
-interface UserPublicProfilePageProps {
-  params: Promise<{ username: string }>;
-}
+import { useParams } from 'next/navigation';
+import { ProfileView } from '@/components/ProfileView';
 
-export default async function UserPublicProfilePage({ params }: UserPublicProfilePageProps) {
-  // Comply with Next.js 15 async params
-  const { username } = await params;
-  const provider = getDataProvider();
-
-  const [user, submissions] = await Promise.all([
-    provider.getUserByUsername(username),
-    provider.getSubmissions(15),
-  ]);
-
-  if (!user) {
-    notFound();
-  }
-
-  const userSubmissions = submissions.filter((s) => s.username.toLowerCase() === user.username.toLowerCase());
-
-  return <UserProfileView user={user} recentSubmissions={userSubmissions.length > 0 ? userSubmissions : submissions} />;
+export default function UserPage() {
+  const { username } = useParams<{ username: string }>();
+  return <ProfileView username={decodeURIComponent(username)} />;
 }

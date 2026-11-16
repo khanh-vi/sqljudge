@@ -1,11 +1,24 @@
-# SQL Judge Frontend (Next.js 15 + Tailwind CSS v4 + Fulgor WASM)
+# SQL Judge Frontend (Next.js 15 + Monaco)
 
-Modern, ultra-responsive hybrid web interface for SQL Judge powered by Next.js 15 (App Router), Monaco Editor, React Flow, and the Fulgor WASM compiler.
+Giao diện web của SQL Judge, viết bằng Next.js 15 (App Router) và Monaco Editor. Giao diện giữ hệ thiết kế của bản Django cũ: font Be Vietnam Pro, màu nhấn xanh ngọc, trang làm bài hai cột kiểu LeetCode, mặc định nền sáng (nút mặt trời/mặt trăng để chuyển tối).
 
-## Key Features
-- **Hybrid Architecture:** VNOI/LQDOJ competitive portal layout combined with a LeetCode/DataLemur 3-pane SQL Workspace.
-- **Monaco Editor Integration:** Full SQL syntax highlighting, dialect switching (`mssql`, `postgres`, `mysql`, `sqlite`), and schema-driven autocomplete.
-- **Client-Side AST Verification:** WebAssembly worker running `compiler/fulgor-wasm` for real-time red squiggly syntax markers and security firewall validation.
-- **Visual ResultSet Diff:** Side-by-side & unified diff table rendering cell-level discrepancies (wrong values, float epsilon errors, null mismatches).
-- **Live Contest Standings:** ICPC/IOI matrix scoreboard with live updates and 30-minute freeze state.
-- **Classroom Management:** University course section tracking and MSSV grade CSV export.
+## Chạy thử
+
+```bash
+npm ci
+npm run dev        # http://localhost:3000, dùng dữ liệu mẫu trong src/fixtures
+npm test           # bộ kiểm tra data provider và dữ liệu mẫu
+npm run build      # kiểm tra build production
+```
+
+Đặt `NEXT_PUBLIC_API_MODE=live` (và `NEXT_PUBLIC_AXUM_URL`, mặc định `http://localhost:8080`) để gọi server Rust thay cho dữ liệu mẫu.
+
+## Cấu trúc
+
+- `src/app/globals.css`: toàn bộ hệ thiết kế (màu, font, bảng, nút…). Không dùng Tailwind.
+- `src/app/(portal)/`: các trang (luyện tập, làm bài, kỳ thi, bảng xếp hạng, lớp học, bài nộp, thành viên, quản trị).
+- `src/components/`: thanh trên cùng, editor SQL, bảng kết quả, thẻ kỳ thi…
+- `src/lib/ui.ts`: nhãn tiếng Việt, định dạng ngày giờ (múi giờ Asia/Ho_Chi_Minh), trạng thái kỳ thi, vai trò.
+- `src/services/data-provider.ts`: lớp dữ liệu, chọn giữa dữ liệu mẫu và API thật.
+
+Ở chế độ dữ liệu mẫu, menu tài khoản có mục "Xem thử với vai trò" để chuyển giữa học sinh, giáo viên và quản trị.

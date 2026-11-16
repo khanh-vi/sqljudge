@@ -1,267 +1,165 @@
+'use client';
+
 import Link from 'next/link';
+import { ArrowRight, CircleCheck, Database, ListChecks, Send, Shield, Table, Target, Trophy, Users, Zap } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import {
-  Trophy,
-  Database,
-  ArrowRight,
-  Sparkles,
-  CheckCircle2,
-  Clock,
-  Code2,
-  Flame,
-} from 'lucide-react';
+import { contestStatus, useAsync, useNow } from '@/lib/ui';
+import { isContestJoinedLocally } from '@/services/auth-role';
+import { HomeMockup } from '@/components/HomeMockup';
+import { ContestCard } from '@/components/ContestCard';
 
-export default async function PortalDashboardPage() {
+export default function HomePage() {
   const provider = getDataProvider();
-  const [problems, contests, submissions] = await Promise.all([
-    provider.getProblems(),
-    provider.getContests(),
-    provider.getSubmissions(5),
-  ]);
+  const now = useNow(30000);
+  const { data } = useAsync(async () => {
+    const [problems, contests, submissions] = await Promise.all([
+      provider.getProblems(),
+      provider.getContests(),
+      provider.getSubmissions(1000),
+    ]);
+    return { problems, contests, submissions };
+  }, []);
 
-  const activeContest = contests[0];
+  const live = data && now !== null
+    ? data.contests
+        .filter((c) => contestStatus(c, now) !== 'ended')
+        .sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time))
+    : [];
+  const first = live[0];
+  const solved = data?.problems.filter((p) => p.is_solved).length ?? 0;
+  const accepted = data?.submissions.filter((s) => s.verdict === 'Accepted').length ?? 0;
 
   return (
-    <div className="space-y-6 font-sans">
-      {/* 1. Hero Announcement & Active Contest Banner */}
-      <div className="relative overflow-hidden rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-6 sm:p-8 shadow-sm dark:shadow-xl transition-colors">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 rounded-full bg-blue-50 dark:bg-amber-500/10 border border-blue-200 dark:border-amber-500/20 px-3 py-1 text-xs font-mono font-medium text-[#005baa] dark:text-amber-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#005baa] dark:bg-amber-400 animate-pulse" />
-              SQL Judge Platform • Fulgor Engine v1.0
-            </div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100 sm:text-3xl font-mono">
-              High-Performance Multi-Dialect SQL Arena
-            </h1>
-            <p className="max-w-2xl text-xs sm:text-sm text-slate-600 dark:text-zinc-400 leading-relaxed font-sans">
-              Master relational database queries across Microsoft SQL Server (T-SQL), PostgreSQL, MySQL, and SQLite.
-              Zero-allocation SIMD xxHash3 streaming diff with client-side WebAssembly firewall.
-            </p>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2.5 w-full md:w-auto font-mono text-xs">
-            <Link href="/problems">
-              <Button className="w-full sm:w-auto gap-2 bg-[#005baa] hover:bg-[#0047b3] dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-black font-bold h-9 shadow-xs">
-                <Database className="h-4 w-4" />
-                Problem Bank
-              </Button>
-            </Link>
-            <Link href={`/contests/${activeContest.slug}/standings`}>
-              <Button variant="outline" className="w-full sm:w-auto gap-2 border-slate-200 dark:border-white/10 bg-white dark:bg-zinc-900/80 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 h-9">
-                <Trophy className="h-4 w-4 text-amber-500" />
-                Scoreboard
-              </Button>
-            </Link>
+    <>
+      <section className="hero">
+        {first && now !== null ? (
+          <Link className="pill" href={`/contests/${first.slug}`}>
+            <b>{contestStatus(first, now) === 'running' ? 'Đang thi' : 'Sắp thi'}</b>{first.title} <ArrowRight />
+          </Link>
+        ) : (
+          <Link className="pill" href="/problems"><b>Mới</b>Sơ đồ CSDL &amp; so sánh bảng kết quả <ArrowRight /></Link>
+        )}
+
+        <h1>Viết SQL. Chấm ngay.<br /><span className="grad-text">Biết chính xác sai ở đâu.</span></h1>
+        <p className="lead">
+          Nền tảng luyện và thi SQL cho học sinh, sinh viên: đề có test ẩn, bài tập của lớp,
+          kỳ thi với bảng xếp hạng trực tiếp. Mỗi bài nộp chạy trên dữ liệu thật trong chưa đầy một giây.
+        </p>
+        <div className="hero-actions">
+          <Link className="btn btn-glow btn-lg" href="/problems">Bắt đầu luyện tập <ArrowRight /></Link>
+          <Link className="btn btn-lg" href="/contests"><Trophy /> Vào kỳ thi</Link>
+        </div>
+        <p className="hero-note">Miễn phí · Không cần cài đặt · Chạy ngay trên trình duyệt</p>
+
+        <HomeMockup />
+      </section>
+
+      <div className="stats-band">
+        <div className="stats">
+          <div className="stat"><div className="ico"><ListChecks /></div><div className="value grad-text">{data?.problems.length ?? '–'}</div><div className="label">Đề luyện tập</div></div>
+          <div className="stat"><div className="ico"><Send /></div><div className="value">{data?.submissions.length ?? '–'}</div><div className="label">Lượt nộp bài</div></div>
+          <div className="stat"><div className="ico"><CircleCheck /></div><div className="value">{data ? accepted : '–'}</div><div className="label">Bài được chấp nhận</div></div>
+          <div className="stat">
+            <div className="ico"><Target /></div>
+            <div className="value">{data ? solved : '–'}<span className="muted" style={{ fontSize: '1.1rem' }}>/{data?.problems.length ?? '–'}</span></div>
+            <div className="label">Đề bạn đã giải</div>
           </div>
         </div>
       </div>
 
-      {/* 2. Grid: Contests & Top Elo Rankings */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Left 2 Cols: Running Contests & Problem Highlights */}
-        <div className="lg:col-span-2 space-y-5">
-          {/* Featured Contest Card */}
-          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 shadow-sm dark:shadow-xl space-y-3.5 transition-colors">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Trophy className="h-4 w-4 text-amber-500" />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100 font-mono">
-                  Featured Contest
-                </h2>
-              </div>
-              <span className="font-mono text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 px-2 py-0.5 rounded">
-                Live ICPC Format
-              </span>
-            </div>
-
-            <div className="border border-slate-200/80 dark:border-white/[0.06] rounded-lg p-4 bg-slate-50 dark:bg-zinc-950/60 space-y-3">
-              <div className="flex items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <h3 className="font-bold text-sm text-slate-900 dark:text-zinc-100 font-mono">
-                    {activeContest.title}
-                  </h3>
-                  <p className="text-xs text-slate-600 dark:text-zinc-400 line-clamp-2 leading-relaxed">
-                    {activeContest.description_md}
-                  </p>
-                </div>
-                <Link href={`/contests/${activeContest.slug}/standings`}>
-                  <Button size="sm" variant="default" className="text-xs font-mono font-bold shrink-0 bg-emerald-600 hover:bg-emerald-500 text-white h-8 shadow-xs">
-                    Arena
-                    <ArrowRight className="h-3 w-3 ml-1" />
-                  </Button>
-                </Link>
-              </div>
-
-              {/* Specs Metric Row */}
-              <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/60 dark:border-white/[0.05] font-mono text-[11px] text-slate-500 dark:text-zinc-400 text-center">
-                <div>
-                  <span className="text-[10px] text-slate-400 dark:text-zinc-500 block uppercase">Duration</span>
-                  <span className="text-slate-800 dark:text-zinc-200 font-bold">5 Hours</span>
-                </div>
-                <div className="border-x border-slate-200/60 dark:border-white/[0.06]">
-                  <span className="text-[10px] text-slate-400 dark:text-zinc-500 block uppercase">Freeze</span>
-                  <span className="text-[#005baa] dark:text-blue-400 font-bold">Last 30m</span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 dark:text-zinc-500 block uppercase">Penalty</span>
-                  <span className="text-slate-800 dark:text-zinc-200 font-bold">20 min/WA</span>
-                </div>
-              </div>
-            </div>
+      <div className="container">
+        <section className="section" style={{ paddingTop: 56 }}>
+          <div className="section-head">
+            <span className="kicker">// tính năng</span>
+            <h2>Mọi thứ để học SQL <span className="grad-text">thật sự hiểu</span></h2>
+            <p>Không chỉ báo đúng hay sai. SQL Judge cho bạn thấy bảng kết quả, dòng thiếu, dòng thừa, và vì sao.</p>
           </div>
 
-          {/* Quick Problemset Access */}
-          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 shadow-sm dark:shadow-xl space-y-3 transition-colors">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 text-[#005baa] dark:text-amber-500" />
-                <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100 font-mono">
-                  Curated SQL Challenges
-                </h2>
+          <div className="bento">
+            <div className="card glow-border b-4"><div className="card-body">
+              <div className="ico"><Table /></div>
+              <h3>So sánh bảng kết quả từng dòng</h3>
+              <p>Sai ở test mẫu? Bạn thấy ngay dòng nào bị thiếu, dòng nào thừa, sai thứ tự hay sai số cột.</p>
+              <div className="visual diff-demo">
+                <div><div className="cap">Kết quả của bạn</div>
+                  <table><tbody><tr><th>name</th><th>so_nv</th></tr><tr><td>IT</td><td>2</td></tr><tr><td>Kế toán</td><td>1</td></tr></tbody></table></div>
+                <div><div className="cap">Mong đợi</div>
+                  <table><tbody><tr><th>name</th><th>so_nv</th></tr><tr><td>IT</td><td>2</td></tr><tr><td>Kế toán</td><td>1</td></tr><tr className="bad"><td>Marketing</td><td>0</td></tr></tbody></table></div>
               </div>
-              <Link href="/problems" className="text-xs font-mono text-[#005baa] dark:text-amber-400 hover:underline">
-                View all ({problems.length}) →
-              </Link>
-            </div>
+            </div></div>
 
-            <div className="divide-y divide-slate-200 dark:divide-white/[0.04] border border-slate-200/80 dark:border-white/[0.06] rounded-lg overflow-hidden bg-slate-50/50 dark:bg-zinc-950/40">
-              {problems.slice(0, 4).map((p) => (
-                <Link
-                  key={p.id}
-                  href={`/workspace/${p.slug}`}
-                  className="p-3 flex items-center justify-between gap-4 hover:bg-blue-50/50 dark:hover:bg-zinc-800/40 transition-colors group block"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-[#005baa] dark:text-amber-400">
-                        {p.code}
-                      </span>
-                      <span className="text-xs sm:text-sm font-medium group-hover:underline text-slate-900 dark:text-zinc-200 group-hover:text-[#005baa] dark:group-hover:text-amber-300 transition-colors">
-                        {p.title}
-                      </span>
-                      {p.is_solved && (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1 items-center">
-                      <span
-                        className={`text-[10px] font-mono font-bold uppercase px-1.5 py-0.2 rounded ${
-                          p.difficulty === 'easy'
-                            ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-500/10'
-                            : p.difficulty === 'medium'
-                            ? 'text-amber-700 bg-amber-50 dark:text-amber-400 dark:bg-amber-500/10'
-                            : 'text-rose-700 bg-rose-50 dark:text-rose-400 dark:bg-rose-500/10'
-                        }`}
-                      >
-                        {p.difficulty}
-                      </span>
-                      {p.tags.slice(0, 2).map((t) => (
-                        <span
-                          key={t.id}
-                          className="text-[10px] px-1.5 py-0.2 rounded bg-white dark:bg-zinc-800 text-slate-600 dark:text-zinc-400 font-mono border border-slate-200 dark:border-white/5"
-                        >
-                          {t.name}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+            <div className="card glow-border b-2"><div className="card-body">
+              <div className="ico violet"><Shield /></div>
+              <h3>Test ẩn bắt lỗi kinh điển</h3>
+              <p>NULL, bảng rỗng, giá trị trùng, JOIN thay vì LEFT JOIN, viết cứng id…</p>
+              <div className="visual test-row"><span>#1 AC</span><span className="x">#2 WA</span><span>#3 AC</span><span className="x">#4 WA</span></div>
+            </div></div>
 
-                  <span className="text-xs font-mono text-slate-500 group-hover:text-[#005baa] dark:text-zinc-400 dark:group-hover:text-amber-400 flex items-center gap-1 shrink-0">
-                    Solve →
-                  </span>
-                </Link>
-              ))}
-            </div>
+            <div className="card glow-border b-2"><div className="card-body">
+              <div className="ico amber"><Users /></div>
+              <h3>Lớp học &amp; bài tập</h3>
+              <p>Giáo viên tạo lớp, giao bài có hạn nộp, xuất bảng điểm ra Excel.</p>
+              <div className="visual join-demo grad-text">K7M2XQ9P</div>
+            </div></div>
+
+            <div className="card glow-border b-4"><div className="card-body">
+              <div className="ico"><Trophy /></div>
+              <h3>Kỳ thi với bảng xếp hạng trực tiếp</h3>
+              <p>Thể thức ICPC hoặc IOI, penalty, người giải đầu tiên, đóng băng phút cuối, mở băng khi trao giải.</p>
+              <div className="visual mini-board">
+                <div><span className="r">1</span><span>thisinh_a</span><span className="c first">+</span><span className="c ac">+1</span><span className="c q">?1</span></div>
+                <div><span className="r">2</span><span>thisinh_b</span><span className="c ac">+</span><span className="c first">+2</span><span /></div>
+                <div><span className="r">3</span><span>hocsinh</span><span className="c ac">+</span><span className="c wa">−3</span><span /></div>
+              </div>
+            </div></div>
+
+            <div className="card glow-border b-3"><div className="card-body">
+              <div className="ico violet"><Database /></div>
+              <h3>Sơ đồ CSDL ngay trên đề</h3>
+              <p>Bảng, cột, kiểu dữ liệu, khoá chính và khoá ngoại hiển thị trực quan. Không cần đọc CREATE TABLE.</p>
+              <div className="visual schema" style={{ gridTemplateColumns: 'repeat(2,minmax(0,1fr))' }}>
+                <div className="schema-table"><header><Table />departments</header><ul>
+                  <li><span><span className="key key-pk">PK</span></span><span>id</span><span className="type">integer</span></li>
+                  <li><span /><span>name</span><span className="type">text</span></li></ul></div>
+                <div className="schema-table"><header><Table />employees</header><ul>
+                  <li><span><span className="key key-pk">PK</span></span><span>id</span><span className="type">integer</span></li>
+                  <li><span><span className="key key-fk">FK</span></span><span>department_id</span><span className="type">integer</span><span className="fk-ref">→ departments.id</span></li></ul></div>
+              </div>
+            </div></div>
+
+            <div className="card glow-border b-3"><div className="card-body">
+              <div className="ico amber"><Zap /></div>
+              <h3>An toàn &amp; nhanh</h3>
+              <p>Mỗi bài nộp chạy trong một CSDL riêng, có giới hạn thời gian, chặn lệnh nguy hiểm.</p>
+              <div className="visual" style={{ display: 'grid', gap: '.5rem' }}>
+                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">WHILE 1 = 1 SELECT 1;</span><span className="verdict v-TLE">TLE</span></div>
+                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">EXEC xp_cmdshell &apos;dir C:\&apos;;</span><span className="verdict v-RE">Bị chặn</span></div>
+                <div className="test-detail" style={{ margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono small">DROP TABLE employees;</span><span className="verdict v-AC">Chỉ CSDL tạm</span></div>
+              </div>
+            </div></div>
           </div>
-        </div>
+        </section>
 
-        {/* Right Col: Top Rated Elo Standings & Telemetry */}
-        <div className="space-y-5">
-          {/* Top Rated Students */}
-          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 shadow-sm dark:shadow-xl space-y-3 transition-colors">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-amber-500" />
-                Grandmaster Elo
-              </h2>
-              <span className="text-[11px] text-slate-400 dark:text-zinc-500 font-mono">Rating</span>
+        {live.length > 0 && now !== null && (
+          <section className="section">
+            <div className="page-head">
+              <div><span className="kicker">// kỳ thi</span><h2 style={{ margin: '.3rem 0 0', fontSize: '1.6rem', fontWeight: 800 }}>Đang và sắp diễn ra</h2></div>
+              <Link href="/contests">Xem tất cả <ArrowRight /></Link>
             </div>
+            <div className="cards">
+              {live.map((c) => <ContestCard key={c.id} contest={c} now={now} joined={isContestJoinedLocally(c.slug)} />)}
+            </div>
+          </section>
+        )}
 
-            <div className="space-y-1 divide-y divide-slate-100 dark:divide-white/[0.04]">
-              {[
-                { rank: 1, name: 'Trần Đại Nghĩa', handle: 'sql_ninja', rating: 2150, color: 'text-rose-600 dark:text-rose-400' },
-                { rank: 2, name: 'Nguyễn Thị Minh Khai', handle: 'query_master', rating: 1980, color: 'text-amber-600 dark:text-amber-400' },
-                { rank: 3, name: 'Lê Tuấn Anh', handle: 'le_tuan_anh', rating: 1820, color: 'text-purple-600 dark:text-purple-400' },
-                { rank: 4, name: 'Võ Hoàng Yến', handle: 'hoang_yen', rating: 1670, color: 'text-[#005baa] dark:text-blue-400' },
-                { rank: 5, name: 'Phạm Đức Long', handle: 'long_pd', rating: 1540, color: 'text-emerald-600 dark:text-emerald-400' },
-              ].map((user) => (
-                <div
-                  key={user.rank}
-                  className="flex items-center justify-between text-xs py-2 pt-2"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-4 font-mono font-bold text-slate-400 dark:text-zinc-500 text-center">
-                      {user.rank}
-                    </span>
-                    <div className="flex flex-col">
-                      <span className={`font-mono font-bold ${user.color} flex items-center gap-1`}>
-                        {user.handle}
-                        {user.rank === 1 && <Flame className="h-3 w-3 fill-amber-500 text-amber-500" />}
-                      </span>
-                      <span className="text-[10px] text-slate-500 dark:text-zinc-500">{user.name}</span>
-                    </div>
-                  </div>
-                  <span className="font-mono font-bold text-slate-800 dark:text-zinc-300 tabular-nums">
-                    {user.rating}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Live Submissions Feed */}
-          <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-zinc-900/40 backdrop-blur-sm p-5 shadow-sm dark:shadow-xl space-y-3 transition-colors">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-zinc-100 font-mono flex items-center gap-2">
-                <Code2 className="h-4 w-4 text-emerald-500" />
-                Live Submissions
-              </h2>
-              <Link href="/submissions" className="text-xs text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200 font-mono">
-                All →
-              </Link>
-            </div>
-
-            <div className="space-y-1.5">
-              {submissions.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex items-center justify-between text-xs p-2.5 rounded-md bg-slate-50 dark:bg-zinc-950/60 border border-slate-200/80 dark:border-white/[0.05]"
-                >
-                  <div className="flex flex-col gap-0.5 truncate pr-2">
-                    <span className="font-mono font-bold text-slate-800 dark:text-zinc-200 truncate">
-                      {s.problem_code} • {s.problem_title}
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-500 font-mono">
-                      {s.dialect.toUpperCase()} • {s.username}
-                    </span>
-                  </div>
-                  <span
-                    className={`font-mono text-[10px] font-bold px-1.5 py-0.2 rounded uppercase shrink-0 ${
-                      s.verdict === 'Accepted'
-                        ? 'text-emerald-700 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-500/10'
-                        : 'text-rose-700 bg-rose-50 dark:text-rose-400 dark:bg-rose-500/10'
-                    }`}
-                  >
-                    {s.verdict === 'Accepted' ? 'AC' : 'WA'}
-                  </span>
-                </div>
-              ))}
-            </div>
+        <div className="cta">
+          <h2>Sẵn sàng viết câu <span className="grad-text">SELECT</span> đầu tiên?</h2>
+          <p>Chọn một đề dễ, viết truy vấn và bấm Nộp bài. Mất chưa tới một phút để biết bạn đúng hay sai.</p>
+          <div className="hero-actions">
+            <Link className="btn btn-glow btn-lg" href="/problems">Vào trang luyện tập <ArrowRight /></Link>
           </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }

@@ -1,52 +1,160 @@
-import { notFound } from 'next/navigation';
-import Link from 'next/link';
-import { getDataProvider } from '@/services/data-provider';
-import { LiveScoreboard } from '@/components/portal/LiveScoreboard';
-import { Button } from '@/components/ui/button';
-import { ArrowLeft, Trophy, FileText, Activity } from 'lucide-react';
+'use client';
 
-interface StandingsPageProps {
-  params: Promise<{ slug: string }>;
+import * as React from 'react';
+import Link from 'next/link';
+import { useParams } from 'next/navigation';
+import { Snowflake, Trophy } from 'lucide-react';
+import type { ContestStanding, ProblemStanding } from '@/types/fulgor';
+import { getDataProvider } from '@/services/data-provider';
+import { CURRENT_USERNAME, contestFreezeAt, contestStatus, formatTime, useAsync, useNow } from '@/lib/ui';
+import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
+
+function IcpcCell({ c }: { c?: ProblemStanding }) {
+  if (!c || c.status === 'unattempted') return null;
+  if (c.status === 'accepted') {
+    const wrong = Math.max(0, c.attempts - 1);
+    const min = Math.floor((c.solved_time_sec ?? 0) / 60);
+    return (
+      <span
+        className={`sb-cell ${c.is_first_to_solve ? 'sb-first' : 'sb-ac'}`}
+        title={`Đúng ở phút ${min}${wrong ? `, sau ${wrong} lần sai` : ''}${c.is_first_to_solve ? ' · giải đầu tiên' : ''}`}
+      >
+        +{wrong || ''}<small>{min}</small>
+      </span>
+    );
+  }
+  if (c.status === 'frozen') {
+    return <span className="sb-cell sb-pending" title={`${c.attempts} bài nộp sau khi đóng băng`}>?{c.attempts}</span>;
+  }
+  return <span className="sb-cell sb-wa" title={`${c.attempts} lần sai`}>−{c.attempts}</span>;
 }
 
-export default async function StandingsPage({ params }: StandingsPageProps) {
-  // Comply with Next.js 15 async params
-  const { slug } = await params;
-  const provider = getDataProvider();
+function IoiCell({ c, max }: { c?: ProblemStanding; max: number }) {
+  if (!c || c.status === 'unattempted') return null;
+  if (c.status === 'frozen') return <span className="sb-cell sb-pending">?</span>;
+  return <span className={`sb-cell ${c.score >= max ? 'sb-ac' : 'sb-partial'}`}>{c.score}</span>;
+}
 
-  const contest = await provider.getContestBySlug(slug);
+export default function StandingsPage() {
+  const { slug } = useParams<{ slug: string }>();
+  const provider = getDataProvider();
+  const now = useNow();
+  const { data, loading } = useAsync(async () => {
+    const [contest, standings] = await Promise.all([provider.getContestBySlug(slug), provider.getContestStandings(slug)]);
+    return { contest, standings };
+  }, [slug]);
+  const [rows, setRows] = React.useState<ContestStanding[] | null>(null);
+
+  // Tự cập nhật bảng xếp hạng khi kỳ thi chưa kết thúc.
+  React.useEffect(() => {
+    if (!data?.contest) return;
+    setRows(data.standings);
+    if (contestStatus(data.contest, Date.now()) === 'ended') return;
+    return provider.subscribeContestStandings(slug, setRows);
+  }, [data, slug, provider]);
+
+  if (loading || now === null) return <div className="container wide"><Loading /></div>;
+  const contest = data?.contest;
   if (!contest) {
-    notFound();
+    return (
+      <div className="container">
+        <div className="card"><Empty icon={<Trophy />} title="Không tìm thấy kỳ thi"><Link href="/contests">Quay lại danh sách kỳ thi →</Link></Empty></div>
+      </div>
+    );
   }
 
-  const standings = await provider.getContestStandings(slug);
+  const status = contestStatus(contest, now);
+  const icpc = contest.rule_type === 'icpc';
+  const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
+  const board = rows ?? data.standings;
+  const freezeAt = contestFreezeAt(contest);
+  const frozen = freezeAt !== null && now >= freezeAt
+    && board.some((r) => Object.values(r.problem_breakdown).some((c) => c.status === 'frozen'));
 
   return (
-    <div className="space-y-6 font-sans">
-      {/* Unified Contest Sub-Nav Tab Bar */}
-      <div className="flex items-center gap-2 border-b border-zinc-200/80 dark:border-white/[0.08] pb-2 font-mono text-xs select-none">
-        <Link
-          href={`/contests/${contest.slug}`}
-          className="px-3.5 py-1.5 rounded-md font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors flex items-center gap-1.5"
-        >
-          <FileText className="h-3.5 w-3.5" />
-          <span>Overview & Problems ({contest.problems.length})</span>
-        </Link>
-        <Link
-          href={`/contests/${contest.slug}/standings`}
-          className="px-3.5 py-1.5 rounded-md font-bold bg-blue-50 text-[#005baa] dark:bg-zinc-800 dark:text-zinc-100 border border-blue-200/80 dark:border-white/5 flex items-center gap-1.5 shadow-xs"
-        >
-          <Activity className="h-3.5 w-3.5 text-emerald-500" />
-          <span>Live Scoreboard</span>
-        </Link>
+    <div className="container wide">
+      <nav className="breadcrumb">
+        <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
+        <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
+      </nav>
+      <div className="page-head">
+        <div>
+          <h1>Bảng xếp hạng</h1>
+          <p className="subtitle">{contest.title} · {contest.rule_type.toUpperCase()}{status !== 'ended' && ' · tự cập nhật mỗi 10 giây'}</p>
+        </div>
+        {status === 'running' && (
+          <div className="page-actions">
+            <span className="badge badge-ok badge-dot live-dot" style={{ height: 38, padding: '0 .9rem' }}>Còn <Countdown target={contest.end_time} /></span>
+          </div>
+        )}
       </div>
 
-      {/* Live Scoreboard Component */}
-      <LiveScoreboard
-        contest={contest}
-        initialStandings={standings}
-        isFrozen={Boolean(contest.freeze_time)}
-      />
+      {frozen && (
+        <div className="frozen-banner">
+          <Snowflake /> Bảng xếp hạng đóng băng từ {formatTime(new Date(freezeAt!).toISOString())}. Kết quả sau thời điểm này sẽ được công bố khi mở băng.
+        </div>
+      )}
+
+      <div className="table-card">
+        <div className="table-scroll">
+          <table className="table scoreboard">
+            <thead>
+              <tr>
+                <th className="rank">#</th>
+                <th className="who">Thí sinh</th>
+                {icpc ? <><th>Đúng</th><th>Penalty</th></> : <th>Tổng</th>}
+                {items.map((it) => (
+                  <th key={it.problem_id} title={it.title}>
+                    <Link href={`/problems/${it.slug}?contest=${contest.slug}`}>{it.display_label}</Link>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {board.map((row) => (
+                <tr key={row.user_id} className={row.username === CURRENT_USERNAME ? 'me' : undefined}>
+                  <td className="rank"><span>{row.rank}</span></td>
+                  <td className="who">
+                    <div className="user-cell">
+                      <Avatar name={row.full_name || row.username} />
+                      <div>
+                        <Link href={`/users/${row.username}`}>{row.username}</Link>
+                        {row.full_name && <div className="muted small">{row.full_name}{row.student_code ? ` · ${row.student_code}` : ''}</div>}
+                      </div>
+                    </div>
+                  </td>
+                  {icpc ? (
+                    <><td><strong style={{ fontSize: '1.05rem' }}>{row.total_score}</strong></td><td className="muted">{row.total_penalty_min}</td></>
+                  ) : (
+                    <td><strong style={{ fontSize: '1.05rem' }}>{row.total_score}</strong></td>
+                  )}
+                  {items.map((it) => {
+                    const c = row.problem_breakdown[it.display_label];
+                    return <td key={it.problem_id}>{icpc ? <IcpcCell c={c} /> : <IoiCell c={c} max={it.points} />}</td>;
+                  })}
+                </tr>
+              ))}
+              {board.length === 0 && <tr className="empty-row"><td colSpan={items.length + 4}>Chưa có thí sinh.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="legend">
+        {icpc ? (
+          <>
+            <span><span className="sb-cell sb-ac">+2<small>45</small></span> đúng ở phút 45, sau 2 lần sai</span>
+            <span><span className="sb-cell sb-first">+<small>8</small></span> giải đầu tiên</span>
+            <span><span className="sb-cell sb-wa">−3</span> sai 3 lần</span>
+          </>
+        ) : (
+          <>
+            <span><span className="sb-cell sb-ac">100</span> điểm tối đa</span>
+            <span><span className="sb-cell sb-partial">50</span> một phần</span>
+          </>
+        )}
+        <span><span className="sb-cell sb-pending">?</span> đang chấm / ẩn do đóng băng</span>
+      </div>
     </div>
   );
 }
