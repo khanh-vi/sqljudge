@@ -1,0 +1,11 @@
+# Ngữ cảnh build của deploy/Dockerfile.server (gốc repo)
+target/
+**/node_modules/
+frontend/
+legacy/
+.venv/
+.git/
+.claude/
+screenshots/
+db.sqlite3
+**/.env
