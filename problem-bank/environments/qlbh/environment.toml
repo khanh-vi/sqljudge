@@ -1,0 +1,7 @@
+slug = "qlbh"
+name = "Quản lý bán hàng"
+description = """
+Khách hàng, nhân viên, sản phẩm, hóa đơn và chi tiết hóa đơn của một cửa hàng văn phòng phẩm.
+Dữ liệu giống script DB_QlyBanHang.SQL dùng trên lớp thực hành.
+"""
+source = "Tài liệu thực hành CSDL, Bài tập 1 (QlyBanHang)"
