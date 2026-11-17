@@ -1,0 +1,7 @@
+code = "QLGV-03"
+title = "Khoa thành lập sớm nhất"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["subquery", "aggregate"]
+source = "QlyGiaovu III.19"

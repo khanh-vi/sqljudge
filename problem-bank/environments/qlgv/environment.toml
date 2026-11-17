@@ -1,0 +1,8 @@
+slug = "qlgv"
+name = "Quản lý giáo vụ"
+description = """
+Khoa, môn học, điều kiện tiên quyết, giáo viên, lớp, học viên, phân công giảng dạy và kết quả thi.
+Dữ liệu giống script QlyGiaovu_DB.sql dùng trên lớp thực hành. Bảng HOCVIEN có sẵn ba cột GHICHU,
+DIEMTB, XEPLOAI (câu I.1 của tài liệu) để làm các câu cập nhật.
+"""
+source = "Tài liệu thực hành CSDL, Bài tập 2 (QlyGiaovu)"

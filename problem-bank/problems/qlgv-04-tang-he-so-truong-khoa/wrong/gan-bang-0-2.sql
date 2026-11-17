@@ -1,0 +1,4 @@
+-- Gán hệ số bằng 0.2 thay vì cộng thêm 0.2.
+UPDATE GIAOVIEN
+SET HESO = 0.2
+WHERE MAGV IN (SELECT TRGKHOA FROM KHOA)
