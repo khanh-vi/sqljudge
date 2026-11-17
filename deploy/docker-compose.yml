@@ -1,86 +1,134 @@
-version: "3.8"
+# Môi trường chạy trên máy: Postgres + SQL Server + server Rust + giao diện Next.js.
+# Hướng dẫn: docs/chay-tren-may.md
+#
+#   cp deploy/.env.example deploy/.env    # rồi sửa mật khẩu
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# Bản trên mạng (Render, Vercel, Azure SQL) cấu hình riêng, không dùng file này.
+
+name: sqljudge
 
 networks:
-  fulgor_public_net:
-    driver: bridge
-  judge_sandbox_net:
-    internal: true # Strict internal network isolation (zero Internet access)
+  # Mạng chung: giao diện, server, Postgres.
+  app_net:
+  # SQL Server nằm ở mạng riêng với server. Cổng 1433 chỉ mở trên 127.0.0.1 để dùng SSMS.
+  judge_net:
 
 services:
-  # SQL Judge Axum API Server
-  sqljudge_server:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.server
-    container_name: sqljudge_api_server
-    restart: unless-stopped
-    environment:
-      RUST_LOG: "info"
-      DATABASE_URL: "postgres://fulgor_admin:${POSTGRES_PASSWORD:-FulgorSecurePass2026!}@postgres_system:5432/fulgor_db"
-    ports:
-      - "8080:8080"
-    networks:
-      - fulgor_public_net
-      - judge_sandbox_net
-    depends_on:
-      - postgres_system
-
-  # Central Metadata Database
-  postgres_system:
+  # --- Postgres: chỗ lưu dữ liệu (server chưa nối, xem KE_HOACH.md) ---
+  postgres:
     image: postgres:16-alpine
-    container_name: fulgor_postgres_system
     restart: unless-stopped
     environment:
-      POSTGRES_DB: fulgor_db
-      POSTGRES_USER: fulgor_admin
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-FulgorSecurePass2026!}
+      POSTGRES_DB: sqljudge
+      POSTGRES_USER: sqljudge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong deploy/.env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../migrations/0001_sqljudge_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
-    networks:
-      - fulgor_public_net
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    networks: [app_net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sqljudge -d sqljudge"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
-  # Sandboxed Microsoft SQL Server 2022
-  mssql_sandbox:
+  # --- SQL Server 2022: nơi chạy bài nộp T-SQL ---
+  mssql:
     image: mcr.microsoft.com/mssql/server:2022-latest
-    container_name: fulgor_mssql_sandbox
     restart: unless-stopped
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-FulgorMssqlPass2026!}
       MSSQL_PID: "Developer"
-      MSSQL_MEMORY_LIMIT_MB: "3072"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Đặt MSSQL_SA_PASSWORD trong deploy/.env}
+      MSSQL_MEMORY_LIMIT_MB: "2048"
     deploy:
       resources:
         limits:
           cpus: "2.0"
-          memory: 4096M
+          memory: 3072M
     volumes:
-      - ./init-mssql.sql:/docker-entrypoint-initdb.d/init-mssql.sql:ro
-    networks:
-      - judge_sandbox_net
+      - mssqldata:/var/opt/mssql
     ports:
-      - "1433:1433"
+      - "127.0.0.1:${MSSQL_PORT:-1433}:1433"
+    networks: [judge_net]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -b -Q \"SELECT 1\" -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
 
-  # Sandboxed MySQL 8.4 LTS
-  mysql_sandbox:
-    image: mysql:8.4
-    container_name: fulgor_mysql_sandbox
-    restart: unless-stopped
+  # Chạy một lần sau khi SQL Server sẵn sàng: khoá bớt tính năng nguy hiểm,
+  # tạo database SQLJUDGE_SANDBOX và login sqljudge_sandbox ít quyền cho server.
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: "no"
+    depends_on:
+      mssql:
+        condition: service_healthy
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-FulgorMysqlPass2026!}
-      MYSQL_DATABASE: fulgor_sandbox
-    deploy:
-      resources:
-        limits:
-          cpus: "1.5"
-          memory: 2048M
-    networks:
-      - judge_sandbox_net
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+      SANDBOX_PASSWORD: ${MSSQL_SANDBOX_PASSWORD:?Đặt MSSQL_SANDBOX_PASSWORD trong deploy/.env}
+    volumes:
+      - ./init-mssql.sql:/init/01-hardening.sql:ro
+      - ./mssql/init-sandbox.sql:/init/02-sandbox.sql:ro
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        set -e
+        for f in /init/*.sql; do
+          echo "Chạy $$f"
+          /opt/mssql-tools18/bin/sqlcmd -C -S mssql -U sa -P "$$MSSQL_SA_PASSWORD" -b -i "$$f"
+        done
+        echo "SQL Server sandbox đã sẵn sàng."
+    networks: [judge_net]
+
+  # --- Server Rust (Axum) ---
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mssql-init:
+        condition: service_completed_successfully
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      JWT_SECRET: ${JWT_SECRET:?Đặt JWT_SECRET (ít nhất 32 ký tự) trong deploy/.env}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Đặt INITIAL_ADMIN_PASSWORD (ít nhất 16 ký tự) trong deploy/.env}
+      MSSQL_JUDGE_ENABLED: ${MSSQL_JUDGE_ENABLED:-true}
+      # Cùng code với Azure SQL, chỉ khác chuỗi kết nối. Chứng chỉ của SQL Server
+      # trong Docker là tự ký nên phải tin chứng chỉ server (chỉ dùng trên máy).
+      MSSQL_CONNECTION_STRING: "server=tcp:mssql,1433;database=SQLJUDGE_SANDBOX;user id=sqljudge_sandbox;password=${MSSQL_SANDBOX_PASSWORD};encrypt=true;TrustServerCertificate=true"
+      # Chưa dùng: để sẵn cho tầng lưu dữ liệu Postgres.
+      DATABASE_URL: "postgres://sqljudge:${POSTGRES_PASSWORD}@postgres:5432/sqljudge"
     ports:
-      - "3306:3306"
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    networks: [app_net, judge_net]
+
+  # --- Giao diện Next.js ---
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        # mock: dữ liệu mẫu trong src/fixtures. live: gọi server Rust (đang nối dần, một số trang chưa có API).
+        NEXT_PUBLIC_API_MODE: ${FRONTEND_API_MODE:-mock}
+        # Trình duyệt gọi thẳng địa chỉ này, nên phải là địa chỉ nhìn từ máy bạn, không phải tên service.
+        NEXT_PUBLIC_AXUM_URL: http://localhost:${SERVER_PORT:-8080}
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    networks: [app_net]
 
 volumes:
   pgdata:
+  mssqldata:

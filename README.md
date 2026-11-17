@@ -30,7 +30,7 @@ sqljudge/
 ├── migrations/                  # DATABASE SCHEMA & MIGRATIONS
 │   └── fulgor_genesis.sql       # PostgreSQL 16 Genesis Schema
 ├── deploy/                      # DEPLOYMENT & SANDBOX HARDENING
-│   ├── docker-compose.yml       # Production network isolation & resource quotas
+│   ├── docker-compose.yml       # Local stack: UI, API, SQL Server, Postgres
 │   └── init-mssql.sql           # MSSQL attack-surface reduction script
 └── legacy/                      # ARCHIVED PROTOTYPE (V1)
     └── django/                  # Historical Python/Django prototype preserved for reference
@@ -74,6 +74,15 @@ We conducted an exhaustive performance benchmark evaluating **1,000,000 rows** a
 ---
 
 ## 3. Quickstart &amp; Verification Pipeline
+
+### Run everything locally with Docker
+
+```bash
+cp deploy/.env.example deploy/.env   # then change every password
+docker compose -f deploy/docker-compose.yml up --build
+```
+
+This starts the web UI (<http://localhost:3000>), the API (<http://localhost:8080>), SQL Server 2022 for T-SQL judging, and Postgres. Full guide (Vietnamese): [docs/chay-tren-may.md](docs/chay-tren-may.md).
 
 ### Run Full QA/QC Verification Suite
 
