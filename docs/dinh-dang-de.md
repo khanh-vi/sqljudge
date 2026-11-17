@@ -2,7 +2,7 @@
 
 Bản đề xuất ngày 17/11/2026, chốt cùng Huy trước 18/11. Ai đổi định dạng phải báo cả nhóm (xem [KE_HOACH.md](../KE_HOACH.md)).
 
-Đề viết thành file trong thư mục `problem-bank/`, review qua PR như code. Sau này trang soạn đề của Thịnh và tầng lưu dữ liệu của Trí đọc và ghi đúng các trường dưới đây. Ví dụ đầy đủ: môi trường [`qlbh`](../problem-bank/environments/qlbh) và 4 đề trong [`problem-bank/problems`](../problem-bank/problems).
+Đề viết thành file trong thư mục `problem-bank/`, review qua PR như code. Sau này trang soạn đề của Thịnh và tầng lưu dữ liệu của Trí đọc và ghi đúng các trường dưới đây. Ví dụ đầy đủ: hai môi trường [`qlbh`](../problem-bank/environments/qlbh) và [`qlgv`](../problem-bank/environments/qlgv) chuyển từ tài liệu thực hành trên lớp, cùng 8 đề mẫu trong [`problem-bank/problems`](../problem-bank/problems).
 
 ## 1. Tóm tắt
 
@@ -61,7 +61,9 @@ Khóa ngoại để trong `constraints.sql` vì chạy sau dữ liệu. Nhờ v�
 - Không viết `CREATE DATABASE`, `USE`, `dbo.` hay tên schema. Bộ chấm tự đặt bảng vào chỗ riêng.
 - Tên bảng và cột viết HOA như tài liệu trên lớp.
 - Ngày viết dạng `dd/mm/yyyy` (đã có `SET DATEFORMAT dmy`). Đừng viết `yyyy-mm-dd`: với dmy, kiểu `smalldatetime` sẽ hiểu thành năm-ngày-tháng.
-- Giá trị thiếu là `NULL` thật, không phải chuỗi `'Null'`. Script QLGV trên lớp có chỗ ghi `'Null'` ở TRGKHOA và HOCHAM, khi chuyển sang phải sửa.
+- Giá trị thiếu là `NULL` thật, không phải chuỗi `'Null'`. Script QLGV trên lớp ghi `'Null'` ở TRGKHOA và HOCHAM (5 chỗ). Bản trong `problem-bank` đã sửa thành NULL thật, nhờ đó thêm được khóa ngoại mà không cần `NOCHECK`, và đề có thể bẫy lỗi `NOT IN` gặp NULL.
+- Giữ nguyên ngày như script trên lớp để kết quả khớp với SSMS của sinh viên, kể cả chỗ lệch với bảng in trong đề. Trong cả hai script, một số ngày viết có số 0 đứng đầu bị đảo ngày/tháng so với bản in: QLBH ở NGDK của KH03, KH04, KH07; QLGV ở nhiều chỗ, ví dụ K1102 thi CTDLGT lần 2 ghi `'01/05/2007'` trong khi bản in là 5/1/2007. Đề nào dựa vào các ngày này thì kiểm tra kỹ lời giải.
+- Câu INSERT liệt kê tên cột khi bảng có thêm cột so với script trên lớp (QLGV: HOCVIEN có sẵn GHICHU, DIEMTB, XEPLOAI cho các câu cập nhật).
 - Dữ liệu chữ không dấu, kiểu `varchar`, giống tài liệu lớp. Nếu cần tiếng Việt có dấu thì dùng `nvarchar` và `N'...'`.
 - Mỗi file trong `hidden/` mở đầu bằng chú thích: bản vá này bắt lỗi gì.
 
@@ -100,6 +102,8 @@ forbidden = []                   # từ khóa cấm thêm, ví dụ ["TOP"] cho 
 Mã đề (`code`) đặt theo môi trường: `QLBH-01`, `QLGV-01`… Slug là tên thư mục: `<môi trường>-<số>-<mô tả không dấu>`.
 
 **`statement.md`**: Markdown tiếng Việt. Câu cuối luôn nói rõ kết quả gồm những cột nào, theo thứ tự nào, và thứ tự dòng có được chấm không. Không chép bảng đáp án vào đề: giao diện tự hiện kết quả mong đợi trên bộ công khai.
+
+Tránh bắt sinh viên tự định dạng giá trị khi đề không dạy điều đó. Ví dụ "họ tên" trong QLGV nằm ở hai cột HO và TEN: đề nên yêu cầu trả hai cột riêng thay vì ghép chuỗi, nếu không thì phải ghi rõ cách ghép (`HO + ' ' + TEN`). Tương tự, đề nên trả cột ngày nguyên gốc thay vì bắt `CONVERT` theo một kiểu hiển thị.
 
 **`solution.sql`**: đúng một câu lệnh (SELECT, có thể có CTE; hoặc một INSERT/UPDATE/DELETE), không có `GO`. Bài nộp của sinh viên cũng chỉ được một câu lệnh, nên lời giải mẫu theo cùng luật. Phải chạy đúng trên SSMS với database của lớp.
 
