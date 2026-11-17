@@ -1,0 +1,10 @@
+code = "QLGV-04"
+title = "Tăng hệ số lương cho trưởng khoa"
+environment = "qlgv"
+difficulty = "easy"
+mode = "dml"
+tags = ["update", "subquery"]
+source = "QlyGiaovu II.1"
+
+[judge]
+check_query = "SELECT MAGV, HESO FROM GIAOVIEN"
