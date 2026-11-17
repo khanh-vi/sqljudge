@@ -1,0 +1,183 @@
+# Định dạng đề T-SQL
+
+Bản đề xuất ngày 17/11/2026, chốt cùng Huy trước 18/11. Ai đổi định dạng phải báo cả nhóm (xem [KE_HOACH.md](../KE_HOACH.md)).
+
+Đề viết thành file trong thư mục `problem-bank/`, review qua PR như code. Sau này trang soạn đề của Thịnh và tầng lưu dữ liệu của Trí đọc và ghi đúng các trường dưới đây. Ví dụ đầy đủ: môi trường [`qlbh`](../problem-bank/environments/qlbh) và 4 đề trong [`problem-bank/problems`](../problem-bank/problems).
+
+## 1. Tóm tắt
+
+| Quyết định | Chọn | Lý do |
+| --- | --- | --- |
+| Dữ liệu đề | **Môi trường dùng chung** (QLBH, QLGV…), nhiều đề cùng một môi trường | Trên lớp một database dùng cho 45 câu. Migration Postgres đã có sẵn `db_environments`, `environment_datasets` |
+| Dữ liệu ẩn | Mỗi môi trường có vài **bản vá** (INSERT/UPDATE/DELETE) chạy sau dữ liệu công khai | Viết bản vá dễ hơn viết lại cả bộ dữ liệu; bắt được bài chép cứng đáp án |
+| Đáp án | Không viết tay. Bộ chấm chạy `solution.sql` trên từng bộ dữ liệu để tạo đáp án | Khớp việc "chạy lời giải mẫu để tạo đáp án" của Huy |
+| Bài sai mẫu | Mỗi đề có `wrong/*.sql`, mỗi file phải bị chấm sai ở ít nhất một bộ dữ liệu | Đây là "test bẫy lỗi" trong kế hoạch, kiểm tra tự động được |
+| So cột | **Theo vị trí**, mặc định không so tên cột | Câu kiểu "Có bao nhiêu…" ra cột không tên; sinh viên đặt bí danh tùy ý |
+| Thứ tự dòng | Mặc định không quan trọng, đề nào yêu cầu sắp xếp thì đặt `order = "exact"` | |
+| Ngày tháng | Bộ chấm chạy `SET DATEFORMAT dmy` cho mọi phiên | Giống trên lớp, sinh viên viết `'1/1/2007'` theo ngày/tháng |
+| Kiểu bài đợt này | `query` (SELECT) và `dml` (INSERT/UPDATE/DELETE) | Đúng phạm vi 10 đề trong kế hoạch. DDL, ràng buộc, trigger để sau |
+
+## 2. Cấu trúc thư mục
+
+```text
+problem-bank/
+├── environments/
+│   └── qlbh/
+│       ├── environment.toml      # tên, mô tả
+│       ├── schema.sql            # CREATE TABLE + khóa chính
+│       ├── data.sql              # dữ liệu công khai (giống trên lớp)
+│       ├── constraints.sql       # khóa ngoại, CHECK (tùy chọn)
+│       └── hidden/
+│           ├── 01-bien-va-null.sql   # bản vá dữ liệu ẩn
+│           └── 02-doi-du-lieu.sql
+└── problems/
+    └── qlbh-01-san-pham-trung-quoc/  # tên thư mục = slug
+        ├── problem.toml
+        ├── statement.md          # đề bài
+        ├── solution.sql          # lời giải mẫu, đúng một câu lệnh
+        └── wrong/                # bài sai mẫu, ít nhất một file
+            ├── chep-cung-ma-sp.sql
+            └── thieu-cot.sql
+```
+
+## 3. Môi trường
+
+**`environment.toml`**
+
+```toml
+slug = "qlbh"                    # trùng tên thư mục
+name = "Quản lý bán hàng"
+description = """..."""          # Markdown, hiện ở trang làm bài
+source = "Tài liệu thực hành CSDL, Bài tập 1"
+```
+
+**Thứ tự dựng một bộ dữ liệu:** `schema.sql` → `data.sql` → (bản vá trong `hidden/`, nếu là bộ ẩn) → `constraints.sql`. Bộ công khai là bộ không có bản vá. Một môi trường có N file trong `hidden/` thì có N+1 bộ dữ liệu, và mọi đề của môi trường đều chấm trên đủ N+1 bộ.
+
+Khóa ngoại để trong `constraints.sql` vì chạy sau dữ liệu. Nhờ vậy không cần `NOCHECK` cho các khóa vòng (QLGV có KHOA↔GIAOVIEN, LOP↔HOCVIEN), và bản vá nào làm sai khóa ngoại sẽ báo lỗi ngay.
+
+**Quy tắc viết script môi trường:**
+
+- T-SQL của SQL Server. Các lô cách nhau bằng dòng `GO` (giống SSMS/sqlcmd). Dấu `;` cuối câu có hay không đều được.
+- Không viết `CREATE DATABASE`, `USE`, `dbo.` hay tên schema. Bộ chấm tự đặt bảng vào chỗ riêng.
+- Tên bảng và cột viết HOA như tài liệu trên lớp.
+- Ngày viết dạng `dd/mm/yyyy` (đã có `SET DATEFORMAT dmy`). Đừng viết `yyyy-mm-dd`: với dmy, kiểu `smalldatetime` sẽ hiểu thành năm-ngày-tháng.
+- Giá trị thiếu là `NULL` thật, không phải chuỗi `'Null'`. Script QLGV trên lớp có chỗ ghi `'Null'` ở TRGKHOA và HOCHAM, khi chuyển sang phải sửa.
+- Dữ liệu chữ không dấu, kiểu `varchar`, giống tài liệu lớp. Nếu cần tiếng Việt có dấu thì dùng `nvarchar` và `N'...'`.
+- Mỗi file trong `hidden/` mở đầu bằng chú thích: bản vá này bắt lỗi gì.
+
+**Bộ ẩn nên có:** dữ liệu ở biên (giá đúng bằng mốc lọc), NULL ở cột khóa ngoại, các dòng hòa nhau khi sắp xếp, ngày ở năm/tháng khác, và thay đổi dữ liệu có sẵn để đáp án khác bộ công khai.
+
+## 4. Đề
+
+**`problem.toml`**
+
+```toml
+code = "QLBH-01"                 # mã ngắn, duy nhất, ≤ 30 ký tự
+title = "Sản phẩm do Trung Quốc sản xuất"
+environment = "qlbh"
+difficulty = "easy"              # easy | medium | hard
+mode = "query"                   # query | dml
+tags = ["select", "where"]
+source = "QlyBanHang III.1"      # câu tương ứng trong tài liệu lớp, nếu có
+
+[judge]                          # cả bảng có thể bỏ, dùng mặc định
+order = "any"                    # any | exact
+column_names = "ignore"          # ignore | match
+float_epsilon = 1e-6
+time_limit_ms = 2000
+check_query = "..."              # bắt buộc khi mode = "dml", cấm khi mode = "query"
+forbidden = []                   # từ khóa cấm thêm, ví dụ ["TOP"] cho đề bắt dùng hàm xếp hạng
+```
+
+| Trường | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `judge.order` | `any` | `exact`: so cả thứ tự dòng. Chỉ dùng khi đề yêu cầu sắp xếp, và đề phải nói rõ sắp theo gì |
+| `judge.column_names` | `ignore` | `ignore`: chỉ so số cột và giá trị theo vị trí. `match`: tên cột cũng phải khớp (không phân biệt hoa thường), đề phải ghi rõ tên cột |
+| `judge.float_epsilon` | `1e-6` | Sai số khi so số. Đề có trung bình, phần trăm thì cân nhắc `0.01` và ghi trong đề "làm tròn 2 chữ số" |
+| `judge.time_limit_ms` | `2000` | |
+| `judge.check_query` | | Đề `dml`: câu SELECT chạy sau câu lệnh của bài nộp và sau lời giải mẫu, rồi so hai kết quả |
+
+Mã đề (`code`) đặt theo môi trường: `QLBH-01`, `QLGV-01`… Slug là tên thư mục: `<môi trường>-<số>-<mô tả không dấu>`.
+
+**`statement.md`**: Markdown tiếng Việt. Câu cuối luôn nói rõ kết quả gồm những cột nào, theo thứ tự nào, và thứ tự dòng có được chấm không. Không chép bảng đáp án vào đề: giao diện tự hiện kết quả mong đợi trên bộ công khai.
+
+**`solution.sql`**: đúng một câu lệnh (SELECT, có thể có CTE; hoặc một INSERT/UPDATE/DELETE), không có `GO`. Bài nộp của sinh viên cũng chỉ được một câu lệnh, nên lời giải mẫu theo cùng luật. Phải chạy đúng trên SSMS với database của lớp.
+
+**`wrong/*.sql`**: mỗi file là một lỗi hay gặp, dòng đầu là chú thích mô tả lỗi. Mỗi file phải bị chấm sai ở ít nhất một bộ dữ liệu. Nên có ít nhất một bài chép cứng đáp án (chỉ bộ ẩn mới bắt được).
+
+## 5. Cách chấm
+
+Với mỗi bộ dữ liệu của môi trường:
+
+1. Dựng dữ liệu (mục 3), mở phiên với `SET DATEFORMAT dmy`.
+2. `query`: chạy bài nộp, lấy result set đầu tiên. `dml`: trong một transaction, chạy bài nộp rồi chạy `check_query`, lấy kết quả của `check_query`, rồi rollback.
+3. So với kết quả của `solution.sql` trên cùng bộ dữ liệu:
+   - số cột bằng nhau (và tên cột nếu `column_names = "match"`);
+   - từng ô so theo vị trí: chuỗi bỏ khoảng trắng cuối (cột `char(n)` có đệm), số so với sai số `float_epsilon`, NULL chỉ bằng NULL, ngày giờ so theo giá trị;
+   - `order = "any"` thì so như hai tập có lặp (multiset), `exact` thì so cả thứ tự.
+
+Bài nộp **Accepted** khi đúng trên mọi bộ. Sai bộ nào thì chỉ bộ công khai hiện chi tiết (dòng thừa/thiếu); bộ ẩn chỉ báo "sai ở bộ ẩn N". Với kỳ thi IOI, mỗi bộ có trọng số bằng nhau.
+
+## 6. Kiểm tra trước khi mở PR
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d mssql
+python scripts/check_problem_bank.py            # hoặc thêm slug để kiểm một đề
+```
+
+[Script](../scripts/check_problem_bank.py) dựng từng bộ dữ liệu trên SQL Server trong Docker. Đề đạt khi:
+
+- `problem.toml` đúng định dạng;
+- lời giải chạy được trên mọi bộ;
+- mọi bài trong `wrong/` đều bị bắt.
+
+Script cảnh báo khi lời giải ra 0 dòng trên bộ công khai, hoặc khi mọi bộ ẩn cho cùng kết quả với bộ công khai (bộ ẩn chưa kiểm tra được đề đó). Script cũng là bản cài đặt mẫu của luật so khớp ở mục 5.
+
+Ngoài script, người viết đề tự chạy `solution.sql` trên SSMS với database của lớp. Người duyệt đề đọc `statement.md` và hỏi: sinh viên đọc đề có biết phải trả về cột gì, thứ tự gì không.
+
+## 7. Việc bộ chấm cần làm (Huy)
+
+Đã thử trên SQL Server trong Docker ngày 17/11 qua `/api/v1/admin/sandboxes/:slug/run`:
+
+| Thử | Kết quả hiện tại | Cần |
+| --- | --- | --- |
+| Cột `smalldatetime` | `Unsupported MSSQL result type` | Đọc được `smalldatetime`, `datetime`, `date`. Hầu hết đề QLBH/QLGV có cột ngày |
+| Ngày `'23/07/2006'` trong bài nộp | Lỗi chạy | `SET DATEFORMAT dmy` đầu mỗi phiên, trước cả script dữ liệu |
+| Dòng ~120 byte | `exceeds the 128-byte hash buffer` | Băm theo luồng hoặc nới giới hạn. Một dòng KHACHHANG đã gần 128 byte |
+| `SELECT COUNT(*) ...` (cột không tên) | `WrongAnswer`: Column name mismatch | Mặc định so theo vị trí, chỉ so tên khi `column_names = "match"` |
+| Đặt bí danh khác (`MASP AS ma`) | `WrongAnswer` | Như trên |
+| Cột `money`, tên bảng viết thường (`employees`) | Ổn | |
+
+Ngoài ra:
+
+- Chạy script môi trường theo lô tách bằng dòng `GO`. Hiện `execute_script` tách theo `;`, sẽ hỏng khi dữ liệu có `;` trong chuỗi.
+- Đổi tên bảng sang chỗ riêng của từng lần chấm cho script môi trường viết tên bảng trần (hiện fixture tự ghi `[{namespace}]`).
+- Đề `dml`: chạy trên bảng thật của môi trường trong transaction rồi rollback, chấm bằng `check_query`, thay cho cách dùng bảng `#temp` hiện tại.
+- Chấm trên nhiều bộ dữ liệu, tạo đáp án bằng `solution.sql` (đã có trong kế hoạch, hạn 25/11).
+
+## 8. Ánh xạ sang database (Trí)
+
+| File | Bảng / cột trong `migrations/0001_sqljudge_genesis.sql` |
+| --- | --- |
+| `environment.toml` | `db_environments` (`slug`, `name`, `description_md`) |
+| `schema.sql` + `data.sql` + bản vá + `constraints.sql` | `environment_datasets.ddl_script`, `seed_script`; bộ công khai có `is_public = true` |
+| `problem.toml` | `problems`: `code`, `title`, `difficulty`, `mode` (`query` → `query_only`, `dml` → `dml_mutation`), `strict_order` (= `order == "exact"`), `float_epsilon`, `time_limit_ms`, `forbidden_ast_keywords` |
+| `statement.md` | `problems.statement_md` |
+| `solution.sql` | `problems.solution_queries` = `{"mssql": "..."}` |
+| `judge.check_query` | `problems.verification_queries` = `{"mssql": "..."}` |
+| Đáp án tính từ lời giải | `problem_expected_outputs` |
+
+Cần thêm vào migration: cột `column_names` (hoặc đổi nghĩa `case_sensitive_cols`) và bảng lưu `wrong/` nếu muốn trang soạn đề giữ bài sai mẫu.
+
+## 9. Chưa làm đợt này
+
+- Đề DDL và ràng buộc (phần I của tài liệu lớp: `ALTER TABLE`, `CHECK`, khóa ngoại). Cần chấm bằng cách thử chèn dữ liệu vi phạm, khác hẳn cách so kết quả.
+- Trigger, function, stored procedure (tài liệu `Trigger.pdf`).
+- Nhiều câu lệnh trong một bài nộp (ví dụ `SELECT INTO` rồi `UPDATE` như câu II.2 QLBH).
+
+## 10. Cần chốt với Huy
+
+1. So cột theo vị trí làm mặc định: đồng ý không?
+2. `SET DATEFORMAT dmy` cho mọi phiên: có ảnh hưởng gì phía Azure không?
+3. Đề `dml` chạy trên bảng thật trong transaction thay cho `#temp`: có vướng gì với cách đổi tên bảng hiện tại không?
+4. Đọc file `problem-bank/` khi server khởi động (trước khi có database) hay đợi tầng lưu dữ liệu của Trí rồi nạp vào database?
