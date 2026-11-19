@@ -67,6 +67,19 @@ impl MySqlSandbox {
         &self.janitor
     }
 
+    /// Probes connectivity to the MySQL sandbox by acquiring a connection and executing a ping query.
+    pub async fn probe(&self) -> Result<(), FulgorError> {
+        let mut conn = self.pool.get_conn().await.map_err(|e| {
+            FulgorError::ConnectionError(format!("MySQL probe connection failed: {e}"))
+        })?;
+        use mysql_async::prelude::Queryable;
+        let _: Option<i32> = conn
+            .query_first("SELECT 1")
+            .await
+            .map_err(Self::map_mysql_error)?;
+        Ok(())
+    }
+
     /// Collects query results from an isolated MySQL schema/database sandbox (`sj_<uuid>`).
     ///
     /// # Errors

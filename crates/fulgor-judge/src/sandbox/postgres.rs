@@ -92,6 +92,18 @@ impl PgSandbox {
         Ok(Self { pool })
     }
 
+    /// Probes connectivity to the PostgreSQL sandbox by acquiring a connection and executing a ping query.
+    pub async fn probe(&self) -> Result<(), FulgorError> {
+        let client = self.pool.get().await.map_err(|e| {
+            FulgorError::ConnectionError(format!("Postgres probe connection failed: {e}"))
+        })?;
+        client
+            .simple_query("SELECT 1;")
+            .await
+            .map_err(|e| FulgorError::RuntimeError(format!("Postgres probe query failed: {e}")))?;
+        Ok(())
+    }
+
     /// Collects query results from an isolated PostgreSQL schema sandbox.
     ///
     /// # Errors

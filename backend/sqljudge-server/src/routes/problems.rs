@@ -88,6 +88,20 @@ pub async fn run_query(
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
 ) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+    if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "SOURCE_TOO_LARGE",
+                "message": format!(
+                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
+                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES,
+                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES / 1024
+                ),
+            })),
+        ));
+    }
+
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -131,33 +145,12 @@ pub async fn run_query(
         ..Default::default()
     };
 
-    let dataset = fulgor_core::DatasetSpec {
-        id: 1,
-        problem_id: problem_spec.id,
-        dialect,
-        schema_namespace: "sample".to_string(),
-        is_public: true,
-        weight_score: 100,
-        ddl_script: "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT, Department TEXT);"
-            .to_string(),
-        seed_script: "INSERT INTO Employees VALUES (1, 'Alice', 'Engineering'), (2, 'Bob', 'HR');"
-            .to_string(),
-        expected_columns: vec![
-            "id".to_string(),
-            "name".to_string(),
-            "Department".to_string(),
-        ],
-        expected_row_count: 1,
-        expected_hashes: vec![],
-        expected_preview: Some(vec![vec![
-            "1".to_string(),
-            "Alice".to_string(),
-            "Engineering".to_string(),
-        ]]),
-    };
+    let namespace = crate::fixtures::new_sandbox_namespace();
+    let dataset =
+        crate::fixtures::sample_dataset(dialect, problem_spec.id, problem_spec.mode, &namespace);
 
     let (verified_sql, _) =
-        verify_and_rewrite(&payload.source_code, &problem_spec, dialect, "sample").map_err(
+        verify_and_rewrite(&payload.source_code, &problem_spec, dialect, &namespace).map_err(
             |e| {
                 (
                     StatusCode::BAD_REQUEST,
@@ -190,6 +183,20 @@ pub async fn run_mssql_query(
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
 ) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+    if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "SOURCE_TOO_LARGE",
+                "message": format!(
+                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
+                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES,
+                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES / 1024
+                ),
+            })),
+        ));
+    }
+
     if !crate::mssql_judge_enabled() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,

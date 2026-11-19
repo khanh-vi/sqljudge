@@ -9,7 +9,6 @@ use chrono::Utc;
 use fulgor_core::UserRole;
 use fulgor_judge::sandbox::network::check_mssql_connection;
 use serde::{Deserialize, Serialize};
-use std::env;
 
 use crate::auth::AdminUser;
 use crate::models::RoleAuditLog;
@@ -137,32 +136,65 @@ pub struct SandboxHealthResponse {
     pub status: String,
     pub active_nodes: usize,
     pub default_engine: String,
+    pub sqlite_status: String,
     pub mssql_status: String,
+    pub postgres_status: String,
+    pub mysql_status: String,
 }
 
-/// POST /api/v1/admin/sandboxes — checks the configured Azure SQL sandbox connection.
-pub async fn check_sandboxes(_admin: AdminUser) -> Json<SandboxHealthResponse> {
-    let Ok(connection_string) = env::var("MSSQL_CONNECTION_STRING") else {
-        return Json(SandboxHealthResponse {
-            status: "not_configured".to_string(),
-            active_nodes: 0,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "not_configured".to_string(),
-        });
+/// POST /api/v1/admin/sandboxes — checks all configured database sandbox connections.
+pub async fn check_sandboxes(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> Json<SandboxHealthResponse> {
+    let mut active_nodes = 1; // SQLite in-memory is always active
+
+    let mssql_status = match &state.endpoints.mssql {
+        Some(endpoint) => match check_mssql_connection(&endpoint.connection_string).await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
     };
 
-    match check_mssql_connection(&connection_string).await {
-        Ok(()) => Json(SandboxHealthResponse {
-            status: "healthy".to_string(),
-            active_nodes: 1,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "connected".to_string(),
-        }),
-        Err(_) => Json(SandboxHealthResponse {
-            status: "unhealthy".to_string(),
-            active_nodes: 0,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "connection_failed".to_string(),
-        }),
-    }
+    let postgres_status = match &state.endpoints.pg {
+        Some(pg) => match pg.probe().await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
+    };
+
+    let mysql_status = match &state.endpoints.mysql {
+        Some(mysql) => match mysql.probe().await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
+    };
+
+    let status = if active_nodes > 1 {
+        "healthy".to_string()
+    } else {
+        "degraded".to_string()
+    };
+
+    Json(SandboxHealthResponse {
+        status,
+        active_nodes,
+        default_engine: "sqlite-memory-authorizer".to_string(),
+        sqlite_status: "connected".to_string(),
+        mssql_status,
+        postgres_status,
+        mysql_status,
+    })
 }
