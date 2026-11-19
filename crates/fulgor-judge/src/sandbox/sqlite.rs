@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::diff::{verify_hashes, FastRowBuffer};
-use fulgor_core::{canonicalize_f64, canonicalize_str};
+use fulgor_core::{canonical_numeric, canonical_numeric_i128};
 
 /// Executes a verified query inside an isolated in-memory SQLite sandbox.
 ///
@@ -143,18 +143,30 @@ fn execute_sqlite_sync(
 
             match val {
                 ValueRef::Null => {
-                    row_buf.push_bytes(&[0xFF, 0x00, 0xFF, 0x00, 0xAA, 0x55, 0xAA, 0x55]);
+                    row_buf.push_null();
                 }
-                ValueRef::Integer(v) => row_buf.push_i128(v as i128),
+                ValueRef::Integer(v) => {
+                    let n = canonical_numeric_i128(v as i128, problem.float_epsilon)?;
+                    row_buf.push_num(n);
+                }
                 ValueRef::Real(v) => {
-                    row_buf.push_bytes(&canonicalize_f64(v, problem.float_epsilon));
+                    let n = canonical_numeric(v, problem.float_epsilon)?;
+                    row_buf.push_num(n);
                 }
                 ValueRef::Text(v) => {
-                    let s = std::str::from_utf8(v).unwrap_or("");
-                    row_buf.push_bytes(canonicalize_str(s, problem.trim_trailing_space));
+                    let s = std::str::from_utf8(v).map_err(|e| {
+                        FulgorError::RuntimeError(format!("Invalid UTF-8 in SQLite text: {e}"))
+                    })?;
+                    let s_canon = if problem.trim_trailing_space {
+                        s.trim_end()
+                    } else {
+                        s
+                    };
+                    row_buf.push_text(s_canon)?;
                 }
                 ValueRef::Blob(b) => {
-                    row_buf.push_bytes(hex::encode(b).as_bytes());
+                    let h = hex::encode(b);
+                    row_buf.push_text(&h)?;
                 }
             }
         }

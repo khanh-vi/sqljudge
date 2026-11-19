@@ -34,9 +34,10 @@ pub fn sample_dataset(
     };
 
     let mut row = FastRowBuffer::new();
-    row.push_i128(1);
-    row.push_bytes(b"Alice");
-    row.push_bytes(b"Engineering");
+    let num = fulgor_core::canonical_numeric_i128(1, 1e-6).unwrap_or(1_000_000);
+    row.push_num(num);
+    let _ = row.push_text("Alice");
+    let _ = row.push_text("Engineering");
 
     DatasetSpec {
         id: 1,

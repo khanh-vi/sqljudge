@@ -220,21 +220,11 @@ fn push_value(
 }
 
 fn push_integer(row: &mut FastRowBuffer, value: i128) -> Result<(), FulgorError> {
-    if row.buf.len().saturating_sub(row.len) < 16 {
-        return Err(FulgorError::OutputLimitExceeded(
-            "MSSQL result row exceeds the 128-byte hash buffer".into(),
-        ));
-    }
     row.push_i128(value);
     Ok(())
 }
 
 fn push_bytes(row: &mut FastRowBuffer, value: &[u8]) -> Result<(), FulgorError> {
-    if value.len() > row.buf.len().saturating_sub(row.len) {
-        return Err(FulgorError::OutputLimitExceeded(
-            "MSSQL result row exceeds the 128-byte hash buffer".into(),
-        ));
-    }
     row.push_bytes(value);
     Ok(())
 }
@@ -269,14 +259,15 @@ mod tests {
     use std::borrow::Cow;
 
     #[test]
-    fn oversized_string_cell_returns_output_limit_error() {
-        let value = "x".repeat(129);
+    fn wide_row_600_bytes_hashes_without_error() {
+        let value = "x".repeat(600);
         let data = ColumnData::String(Some(Cow::Borrowed(value.as_str())));
         let mut row = FastRowBuffer::new();
 
         let result = push_value(&mut row, &data, 1e-6, true);
-
-        assert!(matches!(result, Err(FulgorError::OutputLimitExceeded(_))));
+        assert!(result.is_ok());
+        let hash = row.finish();
+        assert_ne!(hash, 0);
     }
 
     #[test]

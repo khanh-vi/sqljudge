@@ -11,4 +11,8 @@ pub use diff::{
     FulgorGrandmaster, FulgorGrandmasterFingerprint, RowHasher,
 };
 pub use sandbox::network::WireCancellationHandler;
-pub use sandbox::{execute_sandbox, DefaultSandboxExecutor, SandboxExecutor};
+pub use sandbox::{
+    execute_sandbox, run_mysql_sandbox, run_postgres_sandbox, CollectedResult, DatasetScripts,
+    DefaultSandboxExecutor, Janitor, JanitorConfig, MySqlSandbox, Namespace, PgSandbox,
+    SandboxExecutor, TrustedScript,
+};

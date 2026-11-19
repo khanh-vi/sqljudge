@@ -9,11 +9,16 @@ pub mod error;
 pub mod models;
 pub mod verdict;
 
-pub use canonical::{canonicalize_f64, canonicalize_i128, canonicalize_str, normalize_iso_date};
+pub use canonical::{
+    canonical_numeric, canonical_numeric_i128, canonicalize_f64, canonicalize_i128,
+    canonicalize_str, format_canonical_date, format_canonical_datetime, format_canonical_time,
+    normalize_iso_date,
+};
 pub use dialect::{Dialect, Dialect as SqlDialect};
 pub use error::FulgorError;
 pub use models::{
-    CellMismatch, DatasetSpec, DiffStatus, DiffSummary, DiffTableData, ProblemMode, ProblemSpec,
-    ResultSetDiff, ScoringRule, UserRole, VerificationOutput,
+    CellMismatch, ColumnNameMode, DatasetSpec, DiffStatus, DiffSummary, DiffTableData, ProblemMode,
+    ProblemSpec, ReferenceOutput, ResultSetDiff, ScoringRule, UserRole, VerificationOutput,
+    MAX_SOURCE_CODE_BYTES,
 };
 pub use verdict::{Verdict, Verdict as SubmissionVerdict};

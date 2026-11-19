@@ -207,10 +207,17 @@ pub fn radix_sort_u64(arr: &mut [u64]) {
 }
 
 /// Fast stack-allocated one-shot row scratchpad buffer avoiding per-row Xxh3 struct initialization.
+pub const TAG_NULL: u8 = 0x00;
+pub const TAG_NUM: u8 = 0x01;
+pub const TAG_TEXT: u8 = 0x02;
+
+/// Fast stack-allocated one-shot row scratchpad buffer avoiding per-row Xxh3 struct initialization.
+/// Expands from a 512-byte aligned stack buffer into streaming xxHash3 whenever a wide row exceeds 512 bytes.
 #[repr(C, align(64))]
 pub struct FastRowBuffer {
-    pub buf: [u8; 128],
-    pub len: usize,
+    buf: [u8; 512],
+    len: usize,
+    spill: Option<Xxh3>,
 }
 
 impl Default for FastRowBuffer {
@@ -223,6 +230,7 @@ impl std::fmt::Debug for FastRowBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FastRowBuffer")
             .field("len", &self.len)
+            .field("spilled", &self.spill.is_some())
             .finish()
     }
 }
@@ -232,33 +240,103 @@ impl FastRowBuffer {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            buf: [0; 128],
+            buf: [0; 512],
             len: 0,
+            spill: None,
         }
     }
 
     #[inline(always)]
     pub fn clear(&mut self) {
         self.len = 0;
-    }
-
-    #[inline(always)]
-    pub fn push_i128(&mut self, val: i128) {
-        let bytes = val.to_le_bytes();
-        self.buf[self.len..self.len + 16].copy_from_slice(&bytes);
-        self.len += 16;
-    }
-
-    #[inline(always)]
-    pub fn push_bytes(&mut self, bytes: &[u8]) {
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        self.spill = None;
     }
 
     #[inline(always)]
     #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline(always)]
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        if let Some(ref mut spill) = self.spill {
+            spill.update(bytes);
+            self.len = self.len.saturating_add(bytes.len());
+            return;
+        }
+
+        if self.len + bytes.len() <= self.buf.len() {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+        } else {
+            let mut hasher = Xxh3::new();
+            hasher.update(&self.buf[..self.len]);
+            hasher.update(bytes);
+            self.spill = Some(hasher);
+            self.len = self.len.saturating_add(bytes.len());
+        }
+    }
+
+    /// Pushes a NULL cell indicator (TAG_NULL = 0x00).
+    #[inline(always)]
+    pub fn push_null(&mut self) {
+        self.push_bytes(&[TAG_NULL]);
+    }
+
+    /// Pushes a tagged scaled integer or numeric cell (TAG_NUM = 0x01 + 16 bytes LE).
+    #[inline(always)]
+    pub fn push_num(&mut self, val: i128) {
+        let mut num_buf = [0u8; 17];
+        num_buf[0] = TAG_NUM;
+        num_buf[1..17].copy_from_slice(&val.to_le_bytes());
+        self.push_bytes(&num_buf);
+    }
+
+    /// Pushes a tagged text cell (TAG_TEXT = 0x02 + 4 bytes LE length + UTF-8 bytes).
+    ///
+    /// # Errors
+    /// Returns `FulgorError::OutputLimitExceeded` if cell text exceeds 10 MB.
+    #[inline(always)]
+    pub fn push_text(&mut self, text: &str) -> Result<(), fulgor_core::FulgorError> {
+        const MAX_CELL_BYTES: usize = 10_000_000;
+        if text.len() > MAX_CELL_BYTES {
+            return Err(fulgor_core::FulgorError::OutputLimitExceeded(format!(
+                "Cell text length {} exceeds max allowed {} bytes",
+                text.len(),
+                MAX_CELL_BYTES
+            )));
+        }
+        let len_bytes = (text.len() as u32).to_le_bytes();
+        let mut header = [0u8; 5];
+        header[0] = TAG_TEXT;
+        header[1..5].copy_from_slice(&len_bytes);
+        self.push_bytes(&header);
+        self.push_bytes(text.as_bytes());
+        Ok(())
+    }
+
+    /// Backwards-compatible integer push.
+    #[inline(always)]
+    pub fn push_i128(&mut self, val: i128) {
+        self.push_num(val);
+    }
+
+    /// Finalizes and returns the 64-bit row hash.
+    #[inline(always)]
+    #[must_use]
     pub fn finish(&self) -> u64 {
-        xxhash_rust::xxh3::xxh3_64(&self.buf[..self.len])
+        if let Some(ref spill) = self.spill {
+            spill.digest()
+        } else {
+            xxhash_rust::xxh3::xxh3_64(&self.buf[..self.len])
+        }
     }
 }
 
@@ -452,5 +530,68 @@ mod tests {
 
         assert!(out.matched);
         assert_eq!(out.verdict, Verdict::Accepted);
+    }
+
+    #[test]
+    fn spill_equals_oneshot() {
+        // Create 700 bytes of deterministic test data
+        let mut data = Vec::with_capacity(700);
+        for i in 0..700 {
+            data.push(((i * 37 + 13) % 256) as u8);
+        }
+
+        let mut buf = FastRowBuffer::new();
+        // Push in two chunks to trigger buffer spill (chunk 1: 300 bytes, chunk 2: 400 bytes)
+        buf.push_bytes(&data[..300]);
+        buf.push_bytes(&data[300..]);
+        let spilled_hash = buf.finish();
+
+        let oneshot_hash = xxhash_rust::xxh3::xxh3_64(&data);
+        assert_eq!(
+            spilled_hash, oneshot_hash,
+            "Streaming spill hasher must equal one-shot xxh3_64 over identical bytes"
+        );
+    }
+
+    #[test]
+    fn cell_framing_prevents_concat_collision() {
+        let mut b1 = FastRowBuffer::new();
+        b1.push_text("foo").expect("valid text");
+        b1.push_text("bar").expect("valid text");
+        let h1 = b1.finish();
+
+        let mut b2 = FastRowBuffer::new();
+        b2.push_text("foobar").expect("valid text");
+        b2.push_text("").expect("valid text");
+        let h2 = b2.finish();
+
+        assert_ne!(
+            h1, h2,
+            "Tagged cell framing must prevent cross-column concatenation collision"
+        );
+    }
+
+    #[test]
+    fn half_does_not_collide_with_int() {
+        use fulgor_core::{canonical_numeric, canonical_numeric_i128};
+
+        let epsilon = 1e-6;
+        let mut b_half = FastRowBuffer::new();
+        let half_num = canonical_numeric(0.5, epsilon).expect("valid");
+        b_half.push_num(half_num);
+        let h_half = b_half.finish();
+
+        let mut b_zero = FastRowBuffer::new();
+        let zero_num = canonical_numeric_i128(0, epsilon).expect("valid");
+        b_zero.push_num(zero_num);
+        let h_zero = b_zero.finish();
+
+        let mut b_one = FastRowBuffer::new();
+        let one_num = canonical_numeric_i128(1, epsilon).expect("valid");
+        b_one.push_num(one_num);
+        let h_one = b_one.finish();
+
+        assert_ne!(h_half, h_zero);
+        assert_ne!(h_half, h_one);
     }
 }
