@@ -71,11 +71,17 @@ impl AppState {
         job_sender: flume::Sender<SubmissionJob>,
         event_broadcaster: broadcast::Sender<SubmissionEvent>,
     ) -> Self {
+        let mssql_concurrency = std::env::var("MSSQL_MAX_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4)
+            .clamp(1, 32);
+
         let state = Self {
             job_sender,
             event_broadcaster,
             rate_limiter: RateLimiter::new(),
-            mssql_semaphore: Arc::new(Semaphore::new(1)),
+            mssql_semaphore: Arc::new(Semaphore::new(mssql_concurrency)),
             users: Arc::new(RwLock::new(HashMap::new())),
             users_by_username: Arc::new(RwLock::new(HashMap::new())),
             audit_logs: Arc::new(RwLock::new(Vec::new())),

@@ -41,11 +41,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = AppState::new(job_tx, event_tx.clone());
 
-    let worker_count = if sqljudge_server::mssql_judge_enabled() {
-        1
-    } else {
-        4
-    };
+    let worker_count = std::env::var("JUDGE_WORKERS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 64);
     for worker_id in 0..worker_count {
         let rx = job_rx.clone();
         let events = event_tx.clone();

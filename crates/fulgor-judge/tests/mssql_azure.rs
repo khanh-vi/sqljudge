@@ -52,7 +52,7 @@ fn sqljudge_server_fixture(dialect: Dialect, namespace: &str) -> fulgor_core::Da
         is_public: true,
         weight_score: 100,
         ddl_script: format!(
-            "CREATE SCHEMA [{namespace}]; CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
+            "CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
         ),
         seed_script: format!(
             "INSERT INTO [{namespace}].[Employees] VALUES (1, N'Alice', N'Engineering'), (2, N'Bob', N'HR');"
