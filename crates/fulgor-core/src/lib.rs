@@ -21,4 +21,4 @@ pub use models::{
     ProblemSpec, ReferenceOutput, ResultSetDiff, ScoringRule, UserRole, VerificationOutput,
     MAX_SOURCE_CODE_BYTES,
 };
-pub use verdict::{Verdict, Verdict as SubmissionVerdict};
+pub use verdict::{verdict_for, Verdict, Verdict as SubmissionVerdict};

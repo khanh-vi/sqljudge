@@ -3,7 +3,7 @@
 
 use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{DatasetSpec, Dialect, ProblemMode, ProblemSpec, Verdict};
-use fulgor_judge::{execute_sandbox, FastRowBuffer};
+use fulgor_judge::{execute_sandbox, FastRowBuffer, SandboxEndpoints};
 
 const DDL: &str = "
 CREATE TABLE Departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -71,7 +71,10 @@ async fn test_correct_submission_accepted() {
     let query = "SELECT name FROM Employees WHERE dept_id = 1";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let out = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
+        .await
+        .unwrap();
 
     assert_eq!(out.actual_row_count, 2);
     assert!(out.matched);
@@ -86,7 +89,10 @@ async fn test_wrong_answer_detected() {
     let query = "SELECT name FROM Employees WHERE dept_id = 2";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let out = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
+        .await
+        .unwrap();
     assert!(!out.matched);
     assert_eq!(out.verdict, Verdict::WrongAnswer);
 }
@@ -98,6 +104,9 @@ async fn test_security_authorizer_denies_attach() {
     let query = "SELECT * FROM Employees WHERE name = 'Alice'";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let out = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
+        .await
+        .unwrap();
     assert_eq!(out.actual_row_count, 1);
 }

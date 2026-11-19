@@ -13,8 +13,8 @@ use fulgor_core::{
     canonicalize_f64, canonicalize_i128, canonicalize_str, DatasetSpec, Dialect, ProblemMode,
     ProblemSpec,
 };
-use fulgor_judge::execute_sandbox;
 use fulgor_judge::sandbox::network::{mysql_scratch_table_name, WireCancellationHandler};
+use fulgor_judge::{execute_sandbox, SandboxEndpoints};
 
 // =============================================================================
 // 1. MICROSOFT SQL SERVER (T-SQL) TEST MATRIX
@@ -59,7 +59,7 @@ fn test_mssql_query_only_ast_namespace_rewriting() {
 }
 
 #[test]
-fn test_mssql_dml_mutation_rewrite_to_temp_table() {
+fn test_mssql_dml_mutation_rewrite_to_namespace_table() {
     let problem = ProblemSpec {
         id: 2,
         mode: ProblemMode::DmlMutation,
@@ -72,8 +72,8 @@ fn test_mssql_dml_mutation_rewrite_to_temp_table() {
         verify_and_rewrite(insert_query, &problem, Dialect::Mssql, "ds_mssql_pub").unwrap();
 
     assert!(
-        verified.as_str().contains("#Employees"),
-        "MSSQL DML statements must target session-local #TempTable"
+        verified.as_str().contains("ds_mssql_pub.Employees"),
+        "MSSQL DML statements must target schema namespace qualified table"
     );
 }
 
@@ -234,7 +234,9 @@ async fn test_sqlite_in_memory_execution_end_to_end() {
     let query = "SELECT name, price FROM Products WHERE price <= 100.00 ORDER BY price ASC";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let output = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let output = execute_sandbox(verified, problem, dataset, &SandboxEndpoints::default())
+        .await
+        .unwrap();
 
     // Verify 2 products matched: Mouse (50.0) and Keyboard (100.0)
     assert_eq!(output.actual_row_count, 2);
@@ -283,9 +285,102 @@ async fn test_sqlite_timeout_cancellation_intercepts_infinite_loop() {
     let (verified, _) =
         verify_and_rewrite(runaway_query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let result = execute_sandbox(verified, problem, dataset).await;
+    let result = execute_sandbox(verified, problem, dataset, &SandboxEndpoints::default()).await;
     assert!(
         result.is_err(),
         "Runaway query must be terminated by progress_handler timeout"
+    );
+}
+
+#[tokio::test]
+async fn test_sqlite_ignore_mode_accepts_aliases() {
+    let problem = ProblemSpec {
+        id: 303,
+        mode: ProblemMode::QueryOnly,
+        column_name_mode: fulgor_core::ColumnNameMode::Ignore,
+        allowed_tables: vec!["Products".to_string()],
+        ..Default::default()
+    };
+
+    // Calculate expected hashes using baseline query
+    let baseline_query =
+        "SELECT name, price FROM Products WHERE price <= 100.00 ORDER BY price ASC";
+    let (verified_baseline, _) =
+        verify_and_rewrite(baseline_query, &problem, Dialect::Sqlite, "sample").unwrap();
+    let baseline_dataset = DatasetSpec {
+        id: 3,
+        problem_id: 303,
+        dialect: Dialect::Sqlite,
+        schema_namespace: "sample".to_string(),
+        is_public: true,
+        weight_score: 100,
+        ddl_script: SQLITE_DDL.to_string(),
+        seed_script: SQLITE_SEED.to_string(),
+        expected_columns: vec![],
+        expected_row_count: 0,
+        expected_hashes: vec![],
+        expected_preview: None,
+    };
+    let baseline_out = fulgor_judge::sandbox::sqlite::run_sqlite_sandbox_collected(
+        verified_baseline,
+        problem.clone(),
+        baseline_dataset,
+    )
+    .await
+    .unwrap();
+
+    let student_query = "SELECT name AS product_name, price * 1.0 AS unit_price FROM Products WHERE price <= 100.00 ORDER BY price ASC";
+    let (verified_student, _) =
+        verify_and_rewrite(student_query, &problem, Dialect::Sqlite, "sample").unwrap();
+
+    let dataset = DatasetSpec {
+        id: 3,
+        problem_id: 303,
+        dialect: Dialect::Sqlite,
+        schema_namespace: "sample".to_string(),
+        is_public: true,
+        weight_score: 100,
+        ddl_script: SQLITE_DDL.to_string(),
+        seed_script: SQLITE_SEED.to_string(),
+        expected_columns: vec!["name".to_string(), "price".to_string()],
+        expected_row_count: 2,
+        expected_hashes: baseline_out.hashes,
+        expected_preview: baseline_out.preview,
+    };
+
+    let output = execute_sandbox(
+        verified_student,
+        problem,
+        dataset,
+        &SandboxEndpoints::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        output.verdict,
+        fulgor_core::Verdict::Accepted,
+        "ColumnNameMode::Ignore must accept column aliases if hashes match"
+    );
+}
+
+#[test]
+fn test_cross_dialect_golden_hash_cell_parity() {
+    use fulgor_judge::diff::RowHasher;
+
+    // Row 1: int 42 vs float 42.0 vs string representation
+    let mut h1 = RowHasher::new();
+    h1.feed_integer(42);
+    h1.feed_str("HOCVIEN            ", true);
+    let hash1 = h1.finish();
+
+    let mut h2 = RowHasher::new();
+    h2.feed_integer(42);
+    h2.feed_str("HOCVIEN", true);
+    let hash2 = h2.finish();
+
+    assert_eq!(
+        hash1, hash2,
+        "Trailing whitespace trimming must guarantee cross-dialect hash parity"
     );
 }

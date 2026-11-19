@@ -2,8 +2,10 @@
 
 use chrono::Utc;
 use fulgor_core::{
-    Dialect, ProblemMode, ProblemSpec, ScoringRule, UserRole, Verdict, VerificationOutput,
+    Dialect, ProblemMode, ProblemSpec, ReferenceOutput, ScoringRule, UserRole, Verdict,
+    VerificationOutput,
 };
+use fulgor_judge::{RefKey, SandboxEndpoints};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
@@ -54,6 +56,8 @@ pub struct AppState {
     pub rate_limiter: RateLimiter,
     /// Shared single-slot limit for all Azure SQL executions in this process.
     pub mssql_semaphore: Arc<Semaphore>,
+    pub endpoints: Arc<SandboxEndpoints>,
+    pub reference_cache: Arc<RwLock<HashMap<RefKey, ReferenceOutput>>>,
 
     // Thread-safe in-memory entity stores
     pub users: Arc<RwLock<HashMap<i64, UserRecord>>>,
@@ -77,11 +81,16 @@ impl AppState {
             .unwrap_or(4)
             .clamp(1, 32);
 
+        let endpoints = Arc::new(SandboxEndpoints::from_env().unwrap_or_default());
+        let reference_cache = Arc::new(RwLock::new(HashMap::new()));
+
         let state = Self {
             job_sender,
             event_broadcaster,
             rate_limiter: RateLimiter::new(),
             mssql_semaphore: Arc::new(Semaphore::new(mssql_concurrency)),
+            endpoints,
+            reference_cache,
             users: Arc::new(RwLock::new(HashMap::new())),
             users_by_username: Arc::new(RwLock::new(HashMap::new())),
             audit_logs: Arc::new(RwLock::new(Vec::new())),

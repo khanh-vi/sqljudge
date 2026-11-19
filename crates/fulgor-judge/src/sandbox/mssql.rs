@@ -1,6 +1,7 @@
 //! Azure SQL / SQL Server execution for verified MSSQL submissions.
 
-use crate::diff::{verify_hashes, FastRowBuffer};
+use crate::diff::FastRowBuffer;
+use crate::sandbox::script::CollectedResult;
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
     canonical_numeric, canonical_numeric_i128, canonicalize_str, format_canonical_time,
@@ -105,13 +106,13 @@ fn validate_schema_namespace(namespace: &str) -> Result<(), FulgorError> {
     Ok(())
 }
 
-/// Executes one verified statement using an isolated, dedicated Azure SQL session.
-pub async fn run_mssql_sandbox(
+/// Executes one verified statement using an isolated, dedicated Azure SQL session, returning raw results.
+pub async fn run_mssql_sandbox_collected(
     verified_sql: VerifiedSql,
     problem: ProblemSpec,
     dataset: DatasetSpec,
     connection_string: &str,
-) -> Result<VerificationOutput, FulgorError> {
+) -> Result<CollectedResult, FulgorError> {
     validate_schema_namespace(&dataset.schema_namespace)?;
     let start = Instant::now();
     let mut client = timeout(CONNECTION_TIMEOUT, connect(connection_string))
@@ -173,14 +174,33 @@ pub async fn run_mssql_sandbox(
     );
     let _ = execute_batch(&mut client, &drop_schema_sql).await;
 
-    Ok(verify_hashes(
-        &problem,
-        &dataset,
+    let row_count = hashes.len();
+    let elapsed = start.elapsed().as_millis() as u64;
+
+    Ok(CollectedResult {
         columns,
+        row_count,
         hashes,
         preview,
-        start.elapsed().as_millis() as u64,
-    ))
+        execution_time_ms: elapsed,
+    })
+}
+
+/// Executes one verified statement using an isolated, dedicated Azure SQL session.
+pub async fn run_mssql_sandbox(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+    connection_string: &str,
+) -> Result<VerificationOutput, FulgorError> {
+    let collected = run_mssql_sandbox_collected(
+        verified_sql,
+        problem.clone(),
+        dataset.clone(),
+        connection_string,
+    )
+    .await?;
+    Ok(collected.into_verification_output(&problem, &dataset))
 }
 
 async fn collect_query(

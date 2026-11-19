@@ -1,7 +1,7 @@
 //! Trusted script rendering and collected query execution results.
 
 use crate::sandbox::namespace::Namespace;
-use fulgor_core::{DatasetSpec, Dialect, ReferenceOutput};
+use fulgor_core::{DatasetSpec, Dialect, ProblemSpec, ReferenceOutput, VerificationOutput};
 use serde::{Deserialize, Serialize};
 
 /// A trusted DDL or seed script rendered against a dynamic schema namespace and dialect.
@@ -89,6 +89,23 @@ impl CollectedResult {
             preview: self.preview,
             execution_time_ms: self.execution_time_ms,
         }
+    }
+
+    /// Verifies this CollectedResult against expected dataset hashes.
+    #[must_use]
+    pub fn into_verification_output(
+        self,
+        problem: &ProblemSpec,
+        dataset: &DatasetSpec,
+    ) -> VerificationOutput {
+        crate::diff::verify_hashes(
+            problem,
+            dataset,
+            self.columns,
+            self.hashes,
+            self.preview,
+            self.execution_time_ms,
+        )
     }
 }
 

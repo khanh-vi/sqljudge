@@ -364,41 +364,47 @@ pub fn verify_hashes(
         );
     }
 
-    // 2. Column names verification (if case sensitivity or strict naming required)
-    if problem.case_sensitive_cols {
-        if actual_columns != dataset.expected_columns {
-            return VerificationOutput::wrong_answer(
-                actual_hashes.len(),
-                actual_columns.clone(),
-                actual_preview,
-                execution_time_ms,
-                Some(format!(
-                    "Column name mismatch (case-sensitive): expected {:?}, actual {:?}",
-                    dataset.expected_columns, actual_columns
-                )),
-            );
+    // 2. Column names verification
+    match problem.effective_column_name_mode() {
+        fulgor_core::ColumnNameMode::Ignore => {
+            // Position-based matching: do not compare column names, only column count checked in step 1.
         }
-    } else {
-        let exp_lower: Vec<String> = dataset
-            .expected_columns
-            .iter()
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        let act_lower: Vec<String> = actual_columns
-            .iter()
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if exp_lower != act_lower {
-            return VerificationOutput::wrong_answer(
-                actual_hashes.len(),
-                actual_columns.clone(),
-                actual_preview,
-                execution_time_ms,
-                Some(format!(
-                    "Column name mismatch: expected {:?}, actual {:?}",
-                    dataset.expected_columns, actual_columns
-                )),
-            );
+        fulgor_core::ColumnNameMode::CaseSensitive => {
+            if actual_columns != dataset.expected_columns {
+                return VerificationOutput::wrong_answer(
+                    actual_hashes.len(),
+                    actual_columns.clone(),
+                    actual_preview,
+                    execution_time_ms,
+                    Some(format!(
+                        "Column name mismatch (case-sensitive): expected {:?}, actual {:?}",
+                        dataset.expected_columns, actual_columns
+                    )),
+                );
+            }
+        }
+        fulgor_core::ColumnNameMode::Match => {
+            let exp_lower: Vec<String> = dataset
+                .expected_columns
+                .iter()
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            let act_lower: Vec<String> = actual_columns
+                .iter()
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if exp_lower != act_lower {
+                return VerificationOutput::wrong_answer(
+                    actual_hashes.len(),
+                    actual_columns.clone(),
+                    actual_preview,
+                    execution_time_ms,
+                    Some(format!(
+                        "Column name mismatch: expected {:?}, actual {:?}",
+                        dataset.expected_columns, actual_columns
+                    )),
+                );
+            }
         }
     }
 
@@ -593,5 +599,87 @@ mod tests {
 
         assert_ne!(h_half, h_zero);
         assert_ne!(h_half, h_one);
+    }
+
+    #[test]
+    fn ignore_mode_accepts_count_star_and_aliases() {
+        use fulgor_core::{ColumnNameMode, Verdict};
+
+        let problem = ProblemSpec {
+            column_name_mode: ColumnNameMode::Ignore,
+            ..Default::default()
+        };
+
+        let dataset = DatasetSpec {
+            id: 1,
+            problem_id: 1,
+            dialect: fulgor_core::Dialect::Sqlite,
+            schema_namespace: "sj_test".into(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "".into(),
+            seed_script: "".into(),
+            expected_columns: vec!["total_count".into()],
+            expected_row_count: 1,
+            expected_hashes: vec![12345],
+            expected_preview: None,
+        };
+
+        // Student returns "COUNT(*)" or alias "cnt" instead of "total_count"
+        let output = verify_hashes(
+            &problem,
+            &dataset,
+            vec!["COUNT(*)".into()],
+            vec![12345],
+            None,
+            10,
+        );
+        assert_eq!(output.verdict, Verdict::Accepted);
+    }
+
+    #[test]
+    fn match_mode_rejects_renamed_column() {
+        use fulgor_core::{ColumnNameMode, Verdict};
+
+        let problem = ProblemSpec {
+            column_name_mode: ColumnNameMode::Match,
+            ..Default::default()
+        };
+
+        let dataset = DatasetSpec {
+            id: 1,
+            problem_id: 1,
+            dialect: fulgor_core::Dialect::Sqlite,
+            schema_namespace: "sj_test".into(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "".into(),
+            seed_script: "".into(),
+            expected_columns: vec!["total_count".into()],
+            expected_row_count: 1,
+            expected_hashes: vec![12345],
+            expected_preview: None,
+        };
+
+        let output = verify_hashes(
+            &problem,
+            &dataset,
+            vec!["wrong_name".into()],
+            vec![12345],
+            None,
+            10,
+        );
+        assert_eq!(output.verdict, Verdict::WrongAnswer);
+
+        // Case-insensitive match succeeds under Match
+        let output_case = verify_hashes(
+            &problem,
+            &dataset,
+            vec!["TOTAL_COUNT".into()],
+            vec![12345],
+            None,
+            10,
+        );
+        assert_eq!(output_case.verdict, Verdict::Accepted);
     }
 }

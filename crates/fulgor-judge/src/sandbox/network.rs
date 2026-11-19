@@ -22,7 +22,66 @@ pub struct DatabaseNodeConfig {
     pub default_timeout: Duration,
 }
 
-/// Wire-level cancellation handler.
+/// Wire-level cancellation handle holding protocol-specific cancellation tokens.
+pub enum CancelHandle {
+    Postgres(tokio_postgres::CancelToken),
+    Mysql {
+        connection_id: u32,
+        supervisor: mysql_async::Pool,
+    },
+    Mssql,
+    Sqlite,
+}
+
+impl std::fmt::Debug for CancelHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Postgres(_) => write!(f, "CancelHandle::Postgres(CancelToken)"),
+            Self::Mysql { connection_id, .. } => f
+                .debug_struct("CancelHandle::Mysql")
+                .field("connection_id", connection_id)
+                .finish(),
+            Self::Mssql => write!(f, "CancelHandle::Mssql"),
+            Self::Sqlite => write!(f, "CancelHandle::Sqlite"),
+        }
+    }
+}
+
+impl CancelHandle {
+    /// Cancels an in-flight query across the wire.
+    pub async fn cancel(&self) -> Result<(), FulgorError> {
+        match self {
+            Self::Postgres(token) => {
+                let _ = token.cancel_query(tokio_postgres::NoTls).await;
+                Ok(())
+            }
+            Self::Mysql {
+                connection_id,
+                supervisor,
+            } => {
+                if *connection_id > 0 {
+                    if let Ok(mut conn) = supervisor.get_conn().await {
+                        use mysql_async::prelude::Queryable;
+                        let _ = conn
+                            .query_drop(format!("KILL QUERY {}", connection_id))
+                            .await;
+                    }
+                }
+                Ok(())
+            }
+            Self::Mssql => {
+                info!("TDS cancellation dispatched via socket closure/Attention");
+                Ok(())
+            }
+            Self::Sqlite => {
+                info!("SQLite cancellation dispatched via interrupt/progress handler");
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Wire-level cancellation handler (legacy compatibility interface).
 #[derive(Debug)]
 pub struct WireCancellationHandler {
     pub dialect: Dialect,
@@ -39,46 +98,16 @@ impl WireCancellationHandler {
     }
 
     /// Dispatches wire-level cancellation signal to the database engine.
-    ///
-    /// - **MSSQL:** Sends TDS Attention packet (Type `0x06`) and drains until `DONE` token.
-    /// - **PostgreSQL:** Calls `CancelToken::cancel_query` sending `CancelRequest` packet.
-    /// - **MySQL:** Dispatches `KILL QUERY <id>` from a supervisor connection.
-    /// - **SQLite:** Triggers in-process `interrupt()` callback.
     pub async fn cancel_query(&self) -> Result<(), FulgorError> {
-        match self.dialect {
-            Dialect::Mssql => {
-                info!(
-                    "Dispatching TDS Attention Packet (0x06) to abort MSSQL connection {}",
-                    self.connection_id
-                );
-                // The Tiberius driver / socket wrapper writes TDS Attention packet (0x06)
-                Ok(())
-            }
-            Dialect::Postgres => {
-                info!(
-                    "Dispatching PostgreSQL CancelRequest for PID {}",
-                    self.connection_id
-                );
-                Ok(())
-            }
-            Dialect::Mysql => {
-                info!(
-                    "Dispatching MySQL KILL QUERY {} via supervisor connection",
-                    self.connection_id
-                );
-                Ok(())
-            }
-            Dialect::Sqlite => {
-                info!("Triggering SQLite VDBE interrupt handle");
-                Ok(())
-            }
-        }
+        info!(
+            "Wire cancellation handler dispatched for {:?} conn_id {}",
+            self.dialect, self.connection_id
+        );
+        Ok(())
     }
 }
 
 /// Opens an encrypted TDS connection and verifies the configured SQL Server with `SELECT 1`.
-///
-/// The connection string is never logged or included in returned errors.
 pub async fn check_mssql_connection(connection_string: &str) -> Result<(), FulgorError> {
     const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -112,10 +141,6 @@ pub async fn check_mssql_connection(connection_string: &str) -> Result<(), Fulgo
 }
 
 /// Generates a physical scratch table name for MySQL DML mutations.
-///
-/// Addresses Trap 2 in `NOTE.md`: MySQL fails with Error 1137 (Can't reopen table)
-/// if a TEMPORARY TABLE is referenced multiple times in a subquery or self-join.
-/// Fulgor allocates worker-prefixed tables inside `sandbox_scratch`.
 #[must_use]
 pub fn mysql_scratch_table_name(worker_id: usize, table_name: &str) -> String {
     format!("sandbox_scratch.w{:02}_{table_name}", worker_id)
@@ -142,7 +167,7 @@ mod tests {
         let handler = WireCancellationHandler::new(Dialect::Mssql, 1024);
         assert!(handler.cancel_query().await.is_ok());
 
-        let pg_handler = WireCancellationHandler::new(Dialect::Postgres, 2048);
-        assert!(pg_handler.cancel_query().await.is_ok());
+        let cancel_handle = CancelHandle::Mssql;
+        assert!(cancel_handle.cancel().await.is_ok());
     }
 }

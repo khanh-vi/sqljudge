@@ -53,6 +53,8 @@ fn extract_client_ip(
     connect_info.map(|ci| ci.0.ip().to_string())
 }
 
+pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
+
 /// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.
 pub async fn submit_solution(
     State(state): State<AppState>,
@@ -61,6 +63,20 @@ pub async fn submit_solution(
     connect_info: Option<ConnectInfo<SocketAddr>>,
     Json(payload): Json<SubmitSolutionRequest>,
 ) -> Result<Json<SubmitSolutionResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if payload.source_code.len() > MAX_SOURCE_CODE_BYTES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "SOURCE_TOO_LARGE",
+                "message": format!(
+                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
+                    MAX_SOURCE_CODE_BYTES,
+                    MAX_SOURCE_CODE_BYTES / 1024
+                ),
+            })),
+        ));
+    }
+
     let client_ip = extract_client_ip(&headers, connect_info);
 
     // 1. Multi-Tier Anti-Bot & Rate Limiting Enforcement
@@ -274,7 +290,31 @@ pub async fn stream_submission_verdicts(
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut rx = state.event_broadcaster.subscribe();
 
+    // Check if the submission already terminated before connection or subscription
+    let initial_event = {
+        let subs = crate::state::read_lock(&state.submissions);
+        subs.iter().find(|s| s.id == id).and_then(|rec| {
+            if rec.verdict.is_final() {
+                Some(crate::state::SubmissionEvent {
+                    submission_id: id,
+                    verdict: rec.verdict,
+                    current_dataset: rec.passed_test_count,
+                    total_datasets: rec.total_test_count,
+                    output: None,
+                })
+            } else {
+                None
+            }
+        })
+    };
+
     let stream = async_stream::stream! {
+        if let Some(event) = initial_event {
+            let json = serde_json::to_string(&event).unwrap_or_default();
+            yield Ok(Event::default().data(json));
+            return;
+        }
+
         while let Ok(event) = rx.recv().await {
             if event.submission_id == id {
                 let json = serde_json::to_string(&event).unwrap_or_default();

@@ -169,7 +169,7 @@ pub async fn run_query(
             },
         )?;
 
-    let output = execute_sandbox(verified_sql, problem_spec, dataset)
+    let output = execute_sandbox(verified_sql, problem_spec, dataset, &state.endpoints)
         .await
         .map_err(|e| {
             (

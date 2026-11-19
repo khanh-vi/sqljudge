@@ -99,7 +99,7 @@ fn test_anti_hardcoding_constant_select() {
 }
 
 #[test]
-fn test_dml_mutation_rewrite_to_temp_table() {
+fn test_dml_mutation_rewrites_to_namespace_table() {
     let problem = ProblemSpec {
         id: 1,
         mode: ProblemMode::DmlMutation,
@@ -113,7 +113,45 @@ fn test_dml_mutation_rewrite_to_temp_table() {
 
     let rewritten = verified.as_str();
     assert!(
-        rewritten.contains("#Employees"),
-        "MSSQL DML must rewrite to #TempTable"
+        rewritten.contains("ds_p101_hid1.Employees"),
+        "MSSQL DML must rewrite to schema namespace qualified table"
+    );
+}
+
+#[test]
+fn test_dml_rewrites_to_namespace_table_mssql_pg_mysql() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::DmlMutation,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+
+    let delete_sql = "DELETE FROM Employees WHERE id = 1";
+    for dialect in [Dialect::Mssql, Dialect::Postgres, Dialect::Mysql] {
+        let (verified, _) =
+            verify_and_rewrite(delete_sql, &problem, dialect, "sj_namespace").unwrap();
+        assert!(
+            verified.as_str().contains("sj_namespace.Employees"),
+            "Dialect {:?} DML must target sj_namespace.Employees",
+            dialect
+        );
+    }
+}
+
+#[test]
+fn test_rewriter_canonicalizes_table_case_from_allowed_tables() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["KHACHHANG".to_string()],
+        ..Default::default()
+    };
+
+    let sql = "SELECT * FROM khachhang";
+    let (verified, _) = verify_and_rewrite(sql, &problem, Dialect::Mysql, "sj_store").unwrap();
+    assert!(
+        verified.as_str().contains("sj_store.KHACHHANG"),
+        "Table casing must be canonicalized from allowed_tables"
     );
 }

@@ -4,14 +4,13 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, FulgorError, Verdict};
-use fulgor_judge::execute_sandbox;
+use fulgor_core::{Dialect, Verdict};
+use fulgor_judge::{execute_sandbox, DatasetScripts, RefKey};
 use sqljudge_server::create_app;
-use sqljudge_server::security::RateLimiter;
 use sqljudge_server::state::{AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::broadcast;
 use tracing::info;
 
 #[tokio::main]
@@ -48,11 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clamp(1, 64);
     for worker_id in 0..worker_count {
         let rx = job_rx.clone();
-        let events = event_tx.clone();
-        let limiter = state.rate_limiter.clone();
-        let mssql_semaphore = Arc::clone(&state.mssql_semaphore);
+        let state_clone = state.clone();
         tokio::spawn(async move {
-            run_worker_loop(worker_id, rx, events, limiter, mssql_semaphore).await;
+            run_worker_loop(worker_id, rx, state_clone).await;
         });
     }
 
@@ -74,14 +71,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn run_worker_loop(
     worker_id: usize,
     job_rx: flume::Receiver<SubmissionJob>,
-    event_tx: broadcast::Sender<SubmissionEvent>,
-    rate_limiter: RateLimiter,
-    mssql_semaphore: Arc<Semaphore>,
+    state: AppState,
 ) {
     info!("Fulgor Judge Worker #{} started", worker_id);
 
     while let Ok(job) = job_rx.recv_async().await {
-        let _ = event_tx.send(SubmissionEvent {
+        let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
             verdict: Verdict::Judging,
             current_dataset: 1,
@@ -90,78 +85,127 @@ async fn run_worker_loop(
         });
 
         let namespace = sqljudge_server::fixtures::new_sandbox_namespace();
-        let dataset = sqljudge_server::fixtures::sample_dataset(
+        let mut dataset = sqljudge_server::fixtures::sample_dataset(
             job.dialect,
             job.problem.id,
             job.problem.mode,
             &namespace,
         );
 
-        match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, &namespace) {
-            Ok((verified_sql, _)) => {
-                let execution = match job.dialect {
-                    Dialect::Mssql if sqljudge_server::mssql_judge_enabled() => {
-                        match std::env::var("MSSQL_CONNECTION_STRING") {
-                            Ok(connection_string) => {
-                                match Arc::clone(&mssql_semaphore).acquire_owned().await {
-                                    Ok(_permit) => {
-                                        fulgor_judge::sandbox::mssql::run_mssql_sandbox(
-                                            verified_sql,
-                                            job.problem,
-                                            dataset,
-                                            &connection_string,
-                                        )
-                                        .await
-                                    }
-                                    Err(_) => Err(FulgorError::ConfigurationError(
-                                        "MSSQL sandbox execution limit is unavailable".to_string(),
-                                    )),
-                                }
-                            }
-                            Err(_) => Err(FulgorError::ConfigurationError(
-                                "MSSQL sandbox connection is not configured".to_string(),
-                            )),
+        let scripts = DatasetScripts::from_dataset(&dataset);
+        let ref_key = RefKey::new(job.problem.id, job.dialect, dataset.id, &scripts);
+
+        let cached_ref = {
+            let cache = sqljudge_server::state::read_lock(&state.reference_cache);
+            cache.get(&ref_key).cloned()
+        };
+
+        let ref_output = match cached_ref {
+            Some(ro) => Some(ro),
+            None => {
+                if job
+                    .problem
+                    .solution_queries
+                    .contains_key(job.dialect.as_str())
+                    || job.problem.solution_queries.contains_key("default")
+                {
+                    match fulgor_judge::generate_reference(
+                        &job.problem,
+                        job.dialect,
+                        &scripts,
+                        dataset.id,
+                        &state.endpoints,
+                    )
+                    .await
+                    {
+                        Ok(ro) => {
+                            let mut cache =
+                                sqljudge_server::state::write_lock(&state.reference_cache);
+                            cache.insert(ref_key, ro.clone());
+                            Some(ro)
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                "Failed to generate reference for problem {}: {:?}",
+                                job.problem.id,
+                                err
+                            );
+                            None
                         }
                     }
-                    Dialect::Mssql => Err(FulgorError::ConfigurationError(
-                        "MSSQL judging is disabled".to_string(),
-                    )),
-                    _ => execute_sandbox(verified_sql, job.problem, dataset).await,
-                };
-
-                match execution {
-                    Ok(output) => {
-                        let _ = event_tx.send(SubmissionEvent {
-                            submission_id: job.id,
-                            verdict: output.verdict,
-                            current_dataset: 1,
-                            total_datasets: 1,
-                            output: Some(output),
-                        });
-                    }
-                    Err(_error) => {
-                        let _ = event_tx.send(SubmissionEvent {
-                            submission_id: job.id,
-                            verdict: Verdict::RuntimeError,
-                            current_dataset: 1,
-                            total_datasets: 1,
-                            output: None,
-                        });
-                    }
+                } else {
+                    None
                 }
             }
-            Err(_) => {
-                let _ = event_tx.send(SubmissionEvent {
-                    submission_id: job.id,
-                    verdict: Verdict::SyntaxError,
-                    current_dataset: 1,
-                    total_datasets: 1,
-                    output: None,
-                });
+        };
+
+        if let Some(ro) = ref_output {
+            dataset.expected_columns = ro.columns;
+            dataset.expected_row_count = ro.row_count;
+            dataset.expected_hashes = ro.hashes;
+            dataset.expected_preview = ro.preview;
+        }
+
+        let (final_verdict, final_score, exec_time, output_opt) =
+            match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, &namespace) {
+                Ok((verified_sql, _)) => {
+                    let _permit = if job.dialect == Dialect::Mssql {
+                        Some(Arc::clone(&state.mssql_semaphore).acquire_owned().await)
+                    } else {
+                        None
+                    };
+
+                    match execute_sandbox(
+                        verified_sql,
+                        job.problem.clone(),
+                        dataset,
+                        &state.endpoints,
+                    )
+                    .await
+                    {
+                        Ok(output) => {
+                            let verdict = output.verdict;
+                            let score = if verdict == Verdict::Accepted { 100 } else { 0 };
+                            let time_ms = output.execution_time_ms;
+                            (verdict, score, Some(time_ms), Some(output))
+                        }
+                        Err(err) => {
+                            let verdict = fulgor_core::verdict_for(&err);
+                            (verdict, 0, None, None)
+                        }
+                    }
+                }
+                Err(err) => {
+                    let verdict = fulgor_core::verdict_for(&err);
+                    (verdict, 0, None, None)
+                }
+            };
+
+        {
+            let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+            if let Some(sub) = subs.iter_mut().find(|s| s.id == job.id) {
+                sub.verdict = final_verdict;
+                sub.score = final_score;
+                if final_verdict == Verdict::Accepted {
+                    sub.passed_test_count = 1;
+                }
+                sub.execution_time_ms = exec_time;
             }
         }
 
+        let _ = state.event_broadcaster.send(SubmissionEvent {
+            submission_id: job.id,
+            verdict: final_verdict,
+            current_dataset: if final_verdict == Verdict::Accepted {
+                1
+            } else {
+                0
+            },
+            total_datasets: 1,
+            output: output_opt,
+        });
+
         // Release in-flight judging semaphore for user
-        rate_limiter.release_judging(job.user_id);
+        state.rate_limiter.release_judging(job.user_id);
     }
 }

@@ -86,7 +86,8 @@ mod tests {
             namespace,
         )?;
 
-        let output = fulgor_judge::execute_sandbox(verified, problem, dataset).await?;
+        let endpoints = fulgor_judge::SandboxEndpoints::default();
+        let output = fulgor_judge::execute_sandbox(verified, problem, dataset, &endpoints).await?;
 
         assert_eq!(output.verdict, Verdict::Accepted);
         Ok(())

@@ -9,28 +9,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::diff::{verify_hashes, FastRowBuffer};
+use crate::diff::FastRowBuffer;
+use crate::sandbox::script::CollectedResult;
 use fulgor_core::{canonical_numeric, canonical_numeric_i128};
 
+/// Executes a verified query inside an isolated in-memory SQLite sandbox, returning raw results.
+pub async fn run_sqlite_sandbox_collected(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+) -> Result<CollectedResult, FulgorError> {
+    tokio::task::spawn_blocking(move || {
+        execute_sqlite_sync_collected(&verified_sql, &problem, &dataset)
+    })
+    .await
+    .map_err(|e| FulgorError::InternalError(format!("Task spawn failure: {e}")))?
+}
+
 /// Executes a verified query inside an isolated in-memory SQLite sandbox.
-///
-/// Dispatches the synchronous SQLite engine onto a dedicated blocking thread pool
-/// (`tokio::task::spawn_blocking`) to prevent blocking Tokio reactor threads.
 pub async fn run_sqlite_sandbox(
     verified_sql: VerifiedSql,
     problem: ProblemSpec,
     dataset: DatasetSpec,
 ) -> Result<VerificationOutput, FulgorError> {
-    tokio::task::spawn_blocking(move || execute_sqlite_sync(&verified_sql, &problem, &dataset))
-        .await
-        .map_err(|e| FulgorError::InternalError(format!("Task spawn failure: {e}")))?
+    let collected =
+        run_sqlite_sandbox_collected(verified_sql, problem.clone(), dataset.clone()).await?;
+    Ok(collected.into_verification_output(&problem, &dataset))
 }
 
-fn execute_sqlite_sync(
+fn execute_sqlite_sync_collected(
     verified_sql: &VerifiedSql,
     problem: &ProblemSpec,
     dataset: &DatasetSpec,
-) -> Result<VerificationOutput, FulgorError> {
+) -> Result<CollectedResult, FulgorError> {
     let start_time = Instant::now();
     let conn = Connection::open_in_memory()
         .map_err(|e| FulgorError::RuntimeError(format!("Failed to open SQLite memory DB: {e}")))?;
@@ -180,15 +191,15 @@ fn execute_sqlite_sync(
     }
 
     let elapsed = start_time.elapsed().as_millis() as u64;
+    let row_count = actual_hashes.len();
 
-    Ok(verify_hashes(
-        problem,
-        dataset,
-        actual_columns,
-        actual_hashes,
-        actual_preview,
-        elapsed,
-    ))
+    Ok(CollectedResult {
+        columns: actual_columns,
+        row_count,
+        hashes: actual_hashes,
+        preview: actual_preview,
+        execution_time_ms: elapsed,
+    })
 }
 
 mod hex {

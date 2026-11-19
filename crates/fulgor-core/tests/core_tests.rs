@@ -52,6 +52,44 @@ fn test_verdict_properties() {
 }
 
 #[test]
+fn test_verdict_for_mapping() {
+    use fulgor_core::{verdict_for, FulgorError};
+
+    assert_eq!(
+        verdict_for(&FulgorError::Timeout(2000)),
+        Verdict::TimeLimitExceeded
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::OutputLimitExceeded("limit".into())),
+        Verdict::MemoryLimitExceeded
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::SecurityViolation("banned".into())),
+        Verdict::SecurityViolation
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::SyntaxError("syntax".into())),
+        Verdict::SyntaxError
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::ConfigurationError("cfg".into())),
+        Verdict::SystemError
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::ConnectionError("conn".into())),
+        Verdict::SystemError
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::InternalError("internal".into())),
+        Verdict::SystemError
+    );
+    assert_eq!(
+        verdict_for(&FulgorError::RuntimeError("runtime".into())),
+        Verdict::RuntimeError
+    );
+}
+
+#[test]
 fn test_canonicalization_edge_cases() {
     // Zero equality
     assert_eq!(canonicalize_i128(0), canonicalize_f64(0.0, 1e-6));
