@@ -427,14 +427,23 @@ pub fn verify_hashes(
     if problem.strict_order {
         // Strict order: row hashes must match sequentially
         if actual_hashes != dataset.expected_hashes {
+            let mut actual_sorted = actual_hashes.clone();
+            radix_sort_u64(&mut actual_sorted);
+            let mut expected_sorted = dataset.expected_hashes.clone();
+            radix_sort_u64(&mut expected_sorted);
+
+            let hint = if actual_sorted == expected_sorted {
+                "Data content matches but row order is incorrect (check ORDER BY)".to_string()
+            } else {
+                "Data content mismatch".to_string()
+            };
+
             return VerificationOutput::wrong_answer(
                 actual_hashes.len(),
                 actual_columns,
                 actual_preview,
                 execution_time_ms,
-                Some(
-                    "Data content matches but row order is incorrect (check ORDER BY)".to_string(),
-                ),
+                Some(hint),
             );
         }
     } else {
@@ -681,5 +690,60 @@ mod tests {
             10,
         );
         assert_eq!(output_case.verdict, Verdict::Accepted);
+    }
+
+    #[test]
+    fn test_strict_order_content_mismatch_vs_order_mismatch() {
+        use fulgor_core::Verdict;
+
+        let problem = ProblemSpec {
+            strict_order: true,
+            ..Default::default()
+        };
+
+        let dataset = DatasetSpec {
+            id: 1,
+            problem_id: 1,
+            dialect: fulgor_core::Dialect::Sqlite,
+            schema_namespace: "test".into(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "".into(),
+            seed_script: "".into(),
+            expected_columns: vec!["val".into()],
+            expected_row_count: 2,
+            expected_hashes: vec![100, 200],
+            expected_preview: None,
+        };
+
+        // Permuted values -> True order mismatch
+        let out_order = verify_hashes(
+            &problem,
+            &dataset,
+            vec!["val".into()],
+            vec![200, 100],
+            None,
+            5,
+        );
+        assert_eq!(out_order.verdict, Verdict::WrongAnswer);
+        assert_eq!(
+            out_order.message.as_deref(),
+            Some("Data content matches but row order is incorrect (check ORDER BY)")
+        );
+
+        // Different values -> Content mismatch
+        let out_content = verify_hashes(
+            &problem,
+            &dataset,
+            vec!["val".into()],
+            vec![300, 400],
+            None,
+            5,
+        );
+        assert_eq!(out_content.verdict, Verdict::WrongAnswer);
+        assert_eq!(
+            out_content.message.as_deref(),
+            Some("Data content mismatch")
+        );
     }
 }

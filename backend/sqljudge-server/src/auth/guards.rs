@@ -38,7 +38,7 @@ pub struct AuthUser {
 }
 
 fn extract_stream_query_token(parts: &Parts) -> Option<String> {
-    if !parts.uri.path().ends_with("/stream") {
+    if !parts.uri.path().trim_end_matches('/').ends_with("/stream") {
         return None;
     }
     let query = parts.uri.query()?;

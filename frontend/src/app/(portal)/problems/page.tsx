@@ -108,7 +108,7 @@ function ProblemList() {
   return (
     <>
       <div className="page-hero">
-        <span className="kicker">// luyện tập</span>
+        <span className="kicker">{'//'} luyện tập</span>
         <h1>Luyện SQL qua <span className="grad-text">{problems.length} đề</span> có chấm tự động</h1>
         <p className="subtitle muted" style={{ margin: 0 }}>Chọn một đề, viết câu SQL và nộp để chấm trên các bộ test ẩn.</p>
       </div>

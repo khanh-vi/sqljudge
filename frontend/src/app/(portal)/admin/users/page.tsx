@@ -23,6 +23,23 @@ export default function AdminUsersPage() {
   const [audit, setAudit] = React.useState<AuditEntry[]>([]);
   const [notice, setNotice] = React.useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (role === 'admin') {
+      provider.getRoleAuditLogs().then((logs) => {
+        if (logs.length > 0) {
+          const userMap = new Map((data ?? []).map((u) => [u.id, u.username]));
+          const formatted: AuditEntry[] = logs.map((l) => ({
+            at: l.created_at,
+            username: userMap.get(l.target_user_id) ?? `User #${l.target_user_id}`,
+            from: toTier(l.old_role),
+            to: toTier(l.new_role),
+          }));
+          setAudit(formatted);
+        }
+      }).catch(() => {});
+    }
+  }, [role, data, provider]);
+
   if (role === null || loading) return <div className="container"><Loading /></div>;
   if (role !== 'admin') {
     return (
@@ -42,13 +59,18 @@ export default function AdminUsersPage() {
     (!needle || u.username.toLowerCase().includes(needle) || u.full_name.toLowerCase().includes(needle) || (u.student_code ?? '').includes(needle)) &&
     (!filter || tierOf(u) === filter));
 
-  const change = (u: UserProfile, to: Tier) => {
+  const change = async (u: UserProfile, to: Tier) => {
     const from = tierOf(u);
     if (from === to) return;
     if (!window.confirm(`Đổi vai trò của ${u.username} từ “${ROLE_LABEL[from]}” sang “${ROLE_LABEL[to]}”?`)) return;
-    setRoles((prev) => ({ ...prev, [u.id]: to }));
-    setAudit((prev) => [{ at: new Date().toISOString(), username: u.username, from, to }, ...prev]);
-    setNotice(`Đã đổi vai trò của ${u.username} thành ${ROLE_LABEL[to]}.`);
+    try {
+      await provider.updateUserRole(u.id, to, `Role changed to ${to} via admin portal`);
+      setRoles((prev) => ({ ...prev, [u.id]: to }));
+      setAudit((prev) => [{ at: new Date().toISOString(), username: u.username, from, to }, ...prev]);
+      setNotice(`Đã đổi vai trò của ${u.username} thành ${ROLE_LABEL[to]}.`);
+    } catch (err) {
+      setNotice(`Lỗi: ${err instanceof Error ? err.message : 'Không thể cập nhật vai trò'}`);
+    }
   };
 
   return (

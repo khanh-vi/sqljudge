@@ -3,13 +3,19 @@
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
 use chrono::{DateTime, Utc};
 use fulgor_core::{Dialect, ScoringRule};
+use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::convert::Infallible;
+use std::time::Duration;
 
 use crate::auth::jwt::verify_jwt;
 use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
@@ -580,6 +586,74 @@ pub struct StandingsResponse {
     pub standings: Vec<ContestStandingRecord>,
 }
 
+async fn compute_standings_for_viewer(
+    state: &AppState,
+    contest: &ContestRecord,
+    auth_user: &AuthUser,
+) -> Result<Vec<ContestStandingRecord>, String> {
+    let now = Utc::now();
+    let is_in_freeze = contest
+        .freeze_time
+        .is_some_and(|freeze| now >= freeze && now < contest.end_time);
+
+    let is_god_view = auth_user.role.is_admin()
+        || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
+
+    let raw_standings = if let Some(ref db) = state.db {
+        db.get_contest_standings(contest.id).await?
+    } else {
+        let standings_map = crate::state::read_lock(&state.contest_standings);
+        standings_map
+            .get(&contest.slug)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    let final_standings = if is_in_freeze && !is_god_view {
+        let mut masked: Vec<ContestStandingRecord> = raw_standings
+            .into_iter()
+            .map(|mut row| {
+                let mut pre_freeze_score = 0i32;
+                let mut pre_freeze_penalty = 0i64;
+
+                for cell in row.problem_breakdown.values_mut() {
+                    if cell.submitted_after_freeze == Some(true) {
+                        cell.status = "frozen".to_string();
+                        cell.frozen_attempts = Some(cell.attempts);
+                        cell.score = 0;
+                        cell.solved_time_sec = None;
+                        cell.is_first_to_solve = None;
+                    } else if cell.status == "accepted" {
+                        pre_freeze_score += 1;
+                        pre_freeze_penalty += i64::from(cell.penalty_minutes) * 60;
+                    }
+                }
+
+                row.total_score = pre_freeze_score;
+                row.total_penalty_sec = pre_freeze_penalty;
+                row
+            })
+            .collect();
+
+        masked.sort_by(|a, b| {
+            b.total_score
+                .cmp(&a.total_score)
+                .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
+                .then_with(|| a.user_id.cmp(&b.user_id))
+        });
+
+        for (idx, r) in masked.iter_mut().enumerate() {
+            r.rank = idx + 1;
+        }
+
+        masked
+    } else {
+        raw_standings
+    };
+
+    Ok(final_standings)
+}
+
 /// GET /api/v1/contests/:slug/standings — GATED by Contest Access Gatekeeper with Scoreboard Freeze Masking.
 pub async fn get_contest_standings(
     State(state): State<AppState>,
@@ -607,34 +681,14 @@ pub async fn get_contest_standings(
     let is_god_view = auth_user.role.is_admin()
         || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
 
-    let raw_standings = if let Some(ref db) = state.db {
-        db.get_contest_standings(contest.id).await.map_err(|e| {
+    let final_standings = compute_standings_for_viewer(&state, &contest, &auth_user)
+        .await
+        .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
             )
-        })?
-    } else {
-        let standings_map = crate::state::read_lock(&state.contest_standings);
-        standings_map.get(&slug).cloned().unwrap_or_default()
-    };
-
-    let final_standings = if is_in_freeze && !is_god_view {
-        raw_standings
-            .into_iter()
-            .map(|mut row| {
-                for cell in row.problem_breakdown.values_mut() {
-                    if cell.submitted_after_freeze == Some(true) {
-                        cell.status = "frozen".to_string();
-                        cell.frozen_attempts = Some(cell.attempts);
-                    }
-                }
-                row
-            })
-            .collect()
-    } else {
-        raw_standings
-    };
+        })?;
 
     Ok(Json(StandingsResponse {
         contest_slug: slug,
@@ -642,6 +696,53 @@ pub async fn get_contest_standings(
         is_god_view,
         standings: final_standings,
     }))
+}
+
+/// GET /api/v1/contests/:slug/stream — SSE real-time contest standings updates.
+pub async fn stream_contest_standings(
+    auth_user: AuthUser,
+    Path(slug): Path<String>,
+    State(state): State<AppState>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<serde_json::Value>)>
+{
+    let contest = find_contest_by_slug(&state, &slug).await?;
+
+    if let Err(auth_err) = verify_contest_access(&state, &auth_user, &contest, true).await {
+        return Err((
+            auth_err.status,
+            Json(serde_json::json!({
+                "error_code": auth_err.code,
+                "message": auth_err.message,
+                "contest_slug": slug
+            })),
+        ));
+    }
+
+    let initial_standings = compute_standings_for_viewer(&state, &contest, &auth_user)
+        .await
+        .unwrap_or_default();
+
+    let mut rx = state.event_broadcaster.subscribe();
+    let contest_clone = contest.clone();
+    let auth_user_clone = auth_user.clone();
+    let state_clone = state.clone();
+
+    let stream = async_stream::stream! {
+        let initial_json = serde_json::to_string(&initial_standings).unwrap_or_default();
+        yield Ok(Event::default().data(initial_json));
+
+        while let Ok(event) = rx.recv().await {
+            // When a submission finishes evaluation, broadcast updated standings
+            if event.verdict.is_final() {
+                if let Ok(updated) = compute_standings_for_viewer(&state_clone, &contest_clone, &auth_user_clone).await {
+                    let json = serde_json::to_string(&updated).unwrap_or_default();
+                    yield Ok(Event::default().data(json));
+                }
+            }
+        }
+    };
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
 /// GET /api/v1/subadmin/contests/:slug/plagiarism — AST plagiarism cluster analysis.

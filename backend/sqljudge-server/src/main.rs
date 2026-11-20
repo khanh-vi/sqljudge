@@ -100,6 +100,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+struct JudgingGuard<'a> {
+    rate_limiter: &'a sqljudge_server::security::RateLimiter,
+    user_id: i64,
+}
+
+impl<'a> Drop for JudgingGuard<'a> {
+    fn drop(&mut self) {
+        self.rate_limiter.release_judging(self.user_id);
+    }
+}
+
 async fn run_worker_loop(
     worker_id: usize,
     job_rx: flume::Receiver<SubmissionJob>,
@@ -108,6 +119,10 @@ async fn run_worker_loop(
     info!("Fulgor Judge Worker #{} started", worker_id);
 
     while let Ok(job) = job_rx.recv_async().await {
+        let _judging_guard = JudgingGuard {
+            rate_limiter: &state.rate_limiter,
+            user_id: job.user_id,
+        };
         let datasets = match state
             .load_datasets_for_problem(job.problem_record.environment_id, job.dialect)
             .await

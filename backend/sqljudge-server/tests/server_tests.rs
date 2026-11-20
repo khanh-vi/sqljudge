@@ -25,7 +25,8 @@ fn setup_test_app() -> axum::Router {
         std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
         std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
     });
-    let (job_tx, _job_rx) = flume::bounded::<SubmissionJob>(100);
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
     let state = AppState::new(job_tx, event_tx);
     create_app(state)
@@ -285,6 +286,9 @@ async fn test_scoreboard_freeze_masking() {
         member_json["standings"][0]["problem_breakdown"]["B"]["status"],
         "frozen"
     );
+    // Score & penalty must be recalculated strictly from pre-freeze solves (Problem A only)
+    assert_eq!(member_json["standings"][0]["total_score"], 1);
+    assert_eq!(member_json["standings"][0]["total_penalty_sec"], 900);
 
     // 2. Admin views standings during freeze window -> Unmasked God View
     let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
@@ -307,6 +311,9 @@ async fn test_scoreboard_freeze_masking() {
         admin_json["standings"][0]["problem_breakdown"]["B"]["status"],
         "accepted"
     );
+    // God view sees all accepted problems (A + B)
+    assert_eq!(admin_json["standings"][0]["total_score"], 2);
+    assert_eq!(admin_json["standings"][0]["total_penalty_sec"], 3600);
 }
 
 #[tokio::test]
@@ -708,4 +715,198 @@ async fn password_protected_contest_and_environment_schema_routes() {
     let schema_bytes = schema_res.into_body().collect().await.unwrap().to_bytes();
     let schema_json: serde_json::Value = serde_json::from_slice(&schema_bytes).unwrap();
     assert_eq!(schema_json["tables"][0]["name"], "Employees");
+}
+
+#[tokio::test]
+async fn test_ended_contest_submission_rejected_and_semaphore_released() {
+    let app = setup_test_app();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member_token = create_jwt(88, "student_tester", UserRole::Member).unwrap();
+
+    // 1. Create a contest that has already ended
+    let past_start = (chrono::Utc::now() - chrono::Duration::hours(5)).to_rfc3339();
+    let past_end = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+
+    let create_payload = serde_json::json!({
+        "title": "Ended Grand Prix",
+        "slug": "ended-grand-prix",
+        "description_md": "Contest that has already concluded",
+        "rule_type": "icpc",
+        "allowed_dialects": ["sqlite"],
+        "start_time": past_start,
+        "end_time": past_end,
+        "penalty_minutes": 20,
+        "problem_ids": [1]
+    });
+
+    let create_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/contests")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+    let create_bytes = create_res.into_body().collect().await.unwrap().to_bytes();
+    let create_json: serde_json::Value = serde_json::from_slice(&create_bytes).unwrap();
+    let contest_id = create_json["contestId"].as_i64().unwrap();
+
+    // 2. Member joins the ended contest
+    let join_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/contests/ended-grand-prix/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_res.status(), StatusCode::OK);
+
+    // 3. Member attempts to submit to the ended contest -> 403 CONTEST_ENDED
+    let sub_payload = serde_json::json!({
+        "problem_id": 1,
+        "dialect": "sqlite",
+        "source_code": "SELECT id, name, department, salary FROM Employees",
+        "contest_id": contest_id
+    });
+
+    let sub_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/submissions")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(sub_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_res.status(), StatusCode::FORBIDDEN);
+    let sub_bytes = sub_res.into_body().collect().await.unwrap().to_bytes();
+    let sub_json: serde_json::Value = serde_json::from_slice(&sub_bytes).unwrap();
+    assert_eq!(sub_json["error_code"], "CONTEST_ENDED");
+
+    // 4. Verify semaphore is released: member should immediately be able to submit a normal practice submission
+    let practice_payload = serde_json::json!({
+        "problem_id": 1,
+        "dialect": "sqlite",
+        "source_code": "SELECT id, name, department, salary FROM Employees"
+    });
+
+    let practice_res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/submissions")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(practice_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(practice_res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_contest_sse_stream_authorization_and_data() {
+    let app = setup_test_app();
+    let contest_slug = "fulgor-national-sql-cup-2026";
+
+    // 1. Unauthenticated request to contest stream -> 401 UNAUTHORIZED
+    let unauth_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{contest_slug}/stream"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Unregistered member request -> 403 FORBIDDEN (CONTEST_NOT_JOINED)
+    let unjoined_token = create_jwt(999, "stranger", UserRole::Member).unwrap();
+    let unjoined_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{contest_slug}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {unjoined_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjoined_res.status(), StatusCode::FORBIDDEN);
+    let unjoined_bytes = unjoined_res.into_body().collect().await.unwrap().to_bytes();
+    let unjoined_json: serde_json::Value = serde_json::from_slice(&unjoined_bytes).unwrap();
+    assert_eq!(unjoined_json["error_code"], "CONTEST_NOT_JOINED");
+
+    // 3. Register user 3 and connect via ?token= query parameter -> 200 OK with text/event-stream
+    let joined_member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let join_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/contests/{contest_slug}/join"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {joined_member_token}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_res.status(), StatusCode::OK);
+
+    let stream_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/contests/{contest_slug}/stream?token={joined_member_token}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream_res.status(), StatusCode::OK);
+    assert!(stream_res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("text/event-stream"));
+
+    // 4. Admin bypasses registration -> 200 OK
+    let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let admin_stream = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{contest_slug}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_stream.status(), StatusCode::OK);
 }

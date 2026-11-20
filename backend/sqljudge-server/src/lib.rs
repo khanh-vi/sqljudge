@@ -138,6 +138,10 @@ pub fn create_app(state: AppState) -> Router {
             "/api/v1/contests/:slug/standings",
             get(routes::contests::get_contest_standings),
         )
+        .route(
+            "/api/v1/contests/:slug/stream",
+            get(routes::contests::stream_contest_standings),
+        )
         // Classrooms & Gradebooks
         .route("/api/v1/classes", get(routes::contests::list_classes))
         .route(

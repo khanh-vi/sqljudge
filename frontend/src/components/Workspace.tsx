@@ -104,7 +104,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     if (!code.trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
     setResult({ kind: 'running', mode: 'submit' });
     try {
-      const { submissionId } = await provider.submitQuery(problem.id, dialect, code);
+      const { submissionId } = await provider.submitQuery(problem.id, dialect, code, contest?.id);
       unsubscribeRef.current?.();
       unsubscribeRef.current = provider.subscribeSubmissionProgress(submissionId, (ev) => {
         if (ev.verdict === 'Judging' || ev.verdict === 'Pending') {
@@ -112,7 +112,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           return;
         }
         const ok = ev.verdict === 'Accepted';
-        const passed = ok ? ev.total_datasets : Math.max(0, ev.current_dataset - 1);
+        const passed = ok ? ev.total_datasets : ev.current_dataset;
         setResult({
           kind: 'submit',
           submissionId,

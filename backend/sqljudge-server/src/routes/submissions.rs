@@ -158,6 +158,18 @@ pub async fn submit_solution(
                         })),
                     ));
                 }
+
+                if now >= contest.end_time {
+                    state.rate_limiter.release_judging(auth_user.id);
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error_code": "CONTEST_ENDED",
+                            "message": "Contest has already ended. Contest submissions are closed.",
+                            "contest_slug": contest.slug
+                        })),
+                    ));
+                }
             }
         }
     }
