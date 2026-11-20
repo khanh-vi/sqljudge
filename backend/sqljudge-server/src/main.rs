@@ -4,14 +4,24 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, Verdict};
-use fulgor_judge::{execute_sandbox, DatasetScripts, RefKey};
+use fulgor_core::{Dialect, ResultSetDiff, Verdict, VerificationOutput};
+use fulgor_judge::{execute_sandbox, Janitor};
 use sqljudge_server::create_app;
-use sqljudge_server::state::{AppState, SubmissionEvent, SubmissionJob};
+use sqljudge_server::db::Database;
+use sqljudge_server::diff_builder::build_result_set_diff;
+use sqljudge_server::models::ProblemDatasetRecord;
+use sqljudge_server::state::{write_lock, AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::sync::broadcast;
-use tracing::info;
+use tracing::{info, warn};
+
+async fn shutdown_signal() {
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        warn!("Failed to install Ctrl+C handler: {err}");
+    }
+    info!("Shutdown signal received; draining active HTTP requests...");
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,13 +42,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    drop(initial_admin_password);
+
     info!("Initializing SQL Judge Server (Powered by Fulgor Engine v1.0)...");
+
+    let db = match std::env::var("DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            info!("Connecting to PostgreSQL persistence database...");
+            let db = Database::connect(&url)
+                .map_err(|e| std::io::Error::other(format!("PostgreSQL config error: {e}")))?;
+            db.ensure_schema_and_seed(&initial_admin_password)
+                .await
+                .map_err(|e| std::io::Error::other(format!("PostgreSQL migration error: {e}")))?;
+            info!("PostgreSQL persistence ready.");
+            Some(db)
+        }
+        _ => {
+            warn!("DATABASE_URL is unset; running with in-memory ephemeral stores.");
+            None
+        }
+    };
+    drop(initial_admin_password);
 
     let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(10_000);
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(10_000);
 
-    let state = AppState::new(job_tx, event_tx.clone());
+    let state = AppState::with_database(job_tx, event_tx.clone(), db);
+
+    let janitor_handle = Janitor::default().spawn(Arc::clone(&state.endpoints));
 
     let worker_count = std::env::var("JUDGE_WORKERS")
         .ok()
@@ -63,8 +93,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    janitor_handle.abort();
     Ok(())
 }
 
@@ -76,78 +108,80 @@ async fn run_worker_loop(
     info!("Fulgor Judge Worker #{} started", worker_id);
 
     while let Ok(job) = job_rx.recv_async().await {
-        let _ = state.event_broadcaster.send(SubmissionEvent {
-            submission_id: job.id,
-            verdict: Verdict::Judging,
-            current_dataset: 1,
-            total_datasets: 1,
-            output: None,
-        });
-
-        let namespace = sqljudge_server::fixtures::new_sandbox_namespace();
-        let mut dataset = sqljudge_server::fixtures::sample_dataset(
-            job.dialect,
-            job.problem.id,
-            job.problem.mode,
-            &namespace,
-        );
-
-        let scripts = DatasetScripts::from_dataset(&dataset);
-        let ref_key = RefKey::new(job.problem.id, job.dialect, dataset.id, &scripts);
-
-        let cached_ref = {
-            let cache = sqljudge_server::state::read_lock(&state.reference_cache);
-            cache.get(&ref_key).cloned()
-        };
-
-        let ref_output = match cached_ref {
-            Some(ro) => Some(ro),
-            None => {
-                if job
-                    .problem
-                    .solution_queries
-                    .contains_key(job.dialect.as_str())
-                    || job.problem.solution_queries.contains_key("default")
-                {
-                    match fulgor_judge::generate_reference(
-                        &job.problem,
-                        job.dialect,
-                        &scripts,
-                        dataset.id,
-                        &state.endpoints,
-                    )
-                    .await
-                    {
-                        Ok(ro) => {
-                            let mut cache =
-                                sqljudge_server::state::write_lock(&state.reference_cache);
-                            cache.insert(ref_key, ro.clone());
-                            Some(ro)
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                "Failed to generate reference for problem {}: {:?}",
-                                job.problem.id,
-                                err
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                }
+        let datasets = match state
+            .load_datasets_for_problem(job.problem_record.environment_id, job.dialect)
+            .await
+        {
+            Ok(list) if !list.is_empty() => list,
+            _ => {
+                let ns = sqljudge_server::fixtures::new_sandbox_namespace();
+                let sample = sqljudge_server::fixtures::sample_dataset(
+                    job.dialect,
+                    job.problem.id,
+                    job.problem.mode,
+                    &ns,
+                );
+                vec![ProblemDatasetRecord {
+                    id: sample.id,
+                    environment_id: job.problem_record.environment_id,
+                    dialect: job.dialect,
+                    dataset_name: "Public Test #1".to_string(),
+                    schema_namespace: ns,
+                    is_public: true,
+                    weight_score: 100,
+                    ddl_script: sample.ddl_script,
+                    seed_script: sample.seed_script,
+                }]
             }
         };
 
-        if let Some(ro) = ref_output {
-            dataset.expected_columns = ro.columns;
-            dataset.expected_row_count = ro.row_count;
-            dataset.expected_hashes = ro.hashes;
-            dataset.expected_preview = ro.preview;
-        }
+        let total_datasets = datasets.len();
+        let _ = state.event_broadcaster.send(SubmissionEvent {
+            submission_id: job.id,
+            verdict: Verdict::Judging,
+            current_dataset: 0,
+            total_datasets,
+            output: None,
+            diff: None,
+            message: Some("Evaluating query across configured datasets...".to_string()),
+        });
 
-        let (final_verdict, final_score, exec_time, output_opt) =
-            match verify_and_rewrite(&job.source_code, &job.problem, job.dialect, &namespace) {
+        let mut passed_count = 0usize;
+        let mut total_score = 0i32;
+        let mut max_exec_ms = 0u64;
+        let mut first_failure_verdict: Option<Verdict> = None;
+        let mut failed_dataset_id: Option<i64> = None;
+        let mut first_error_message: Option<String> = None;
+        let mut public_diff: Option<ResultSetDiff> = None;
+        let mut last_output: Option<VerificationOutput> = None;
+
+        for (idx, ds_rec) in datasets.iter().enumerate() {
+            let current_num = idx + 1;
+            let _ = state.event_broadcaster.send(SubmissionEvent {
+                submission_id: job.id,
+                verdict: Verdict::Judging,
+                current_dataset: current_num,
+                total_datasets,
+                output: None,
+                diff: None,
+                message: Some(format!("Running dataset: {}", ds_rec.dataset_name)),
+            });
+
+            let runtime_ns = sqljudge_server::fixtures::new_sandbox_namespace();
+            let dataset_spec = state
+                .prepare_dataset_spec(&job.problem, ds_rec, &runtime_ns)
+                .await;
+
+            let expected_cols = dataset_spec.expected_columns.clone();
+            let expected_preview = dataset_spec.expected_preview.clone().unwrap_or_default();
+            let expected_total_rows = dataset_spec.expected_row_count;
+
+            let (ds_verdict, ds_exec_ms, ds_rows, ds_output, ds_err_msg) = match verify_and_rewrite(
+                &job.source_code,
+                &job.problem,
+                job.dialect,
+                &runtime_ns,
+            ) {
                 Ok((verified_sql, _)) => {
                     let _permit = if job.dialect == Dialect::Mssql {
                         Some(Arc::clone(&state.mssql_semaphore).acquire_owned().await)
@@ -158,54 +192,165 @@ async fn run_worker_loop(
                     match execute_sandbox(
                         verified_sql,
                         job.problem.clone(),
-                        dataset,
+                        dataset_spec,
                         &state.endpoints,
                     )
                     .await
                     {
                         Ok(output) => {
-                            let verdict = output.verdict;
-                            let score = if verdict == Verdict::Accepted { 100 } else { 0 };
-                            let time_ms = output.execution_time_ms;
-                            (verdict, score, Some(time_ms), Some(output))
+                            let ms = output.execution_time_ms;
+                            let rows = output.actual_row_count;
+                            let v = output.verdict;
+                            let msg = output.message.clone();
+                            (v, ms, Some(rows), Some(output), msg)
                         }
                         Err(err) => {
-                            let verdict = fulgor_core::verdict_for(&err);
-                            (verdict, 0, None, None)
+                            let v = fulgor_core::verdict_for(&err);
+                            (v, 0, None, None, Some(err.to_string()))
                         }
                     }
                 }
                 Err(err) => {
-                    let verdict = fulgor_core::verdict_for(&err);
-                    (verdict, 0, None, None)
+                    let v = fulgor_core::verdict_for(&err);
+                    (v, 0, None, None, Some(err.to_string()))
                 }
             };
 
-        {
-            let mut subs = sqljudge_server::state::write_lock(&state.submissions);
-            if let Some(sub) = subs.iter_mut().find(|s| s.id == job.id) {
-                sub.verdict = final_verdict;
-                sub.score = final_score;
-                if final_verdict == Verdict::Accepted {
-                    sub.passed_test_count = 1;
+            max_exec_ms = max_exec_ms.max(ds_exec_ms);
+
+            let awarded = if ds_verdict == Verdict::Accepted {
+                passed_count += 1;
+                ds_rec.weight_score
+            } else {
+                if first_failure_verdict.is_none() {
+                    first_failure_verdict = Some(ds_verdict);
+                    failed_dataset_id = Some(ds_rec.id);
+                    first_error_message = ds_err_msg.clone();
                 }
-                sub.execution_time_ms = exec_time;
+                0
+            };
+            total_score += awarded;
+
+            if ds_rec.is_public && public_diff.is_none() {
+                if let Some(ref out) = ds_output {
+                    public_diff = Some(build_result_set_diff(
+                        &ds_rec.dataset_name,
+                        true,
+                        &job.problem,
+                        &expected_cols,
+                        &expected_preview,
+                        expected_total_rows,
+                        &out.actual_columns,
+                        out.actual_preview.as_deref().unwrap_or(&[]),
+                        out.actual_row_count,
+                        out.verdict,
+                    ));
+                }
+            }
+
+            if ds_output.is_some() {
+                last_output = ds_output;
+            }
+
+            if let Some(ref db) = state.db {
+                if let Err(err) = db
+                    .insert_submission_test_result(
+                        job.id, ds_rec.id, ds_verdict, ds_exec_ms, ds_rows, awarded,
+                    )
+                    .await
+                {
+                    warn!(
+                        "Failed to record test result for submission {}: {err}",
+                        job.id
+                    );
+                }
+            }
+        }
+
+        let final_verdict = if passed_count == total_datasets && total_datasets > 0 {
+            Verdict::Accepted
+        } else {
+            first_failure_verdict.unwrap_or(Verdict::WrongAnswer)
+        };
+        let final_score = if final_verdict == Verdict::Accepted {
+            job.problem_record.total_points
+        } else {
+            total_score.min(job.problem_record.total_points)
+        };
+
+        if let Some(ref db) = state.db {
+            if let Err(err) = db
+                .update_submission_verdict(
+                    job.id,
+                    final_verdict,
+                    final_score,
+                    passed_count,
+                    total_datasets,
+                    Some(max_exec_ms),
+                    failed_dataset_id,
+                    first_error_message.as_deref(),
+                    public_diff.as_ref(),
+                    job.problem.id,
+                    job.user_id,
+                )
+                .await
+            {
+                warn!(
+                    "Failed to update DB verdict for submission {}: {err}",
+                    job.id
+                );
+            }
+
+            if let Some(cid) = job.contest_id {
+                if let Err(err) = db
+                    .upsert_contest_standing_on_submission(
+                        cid,
+                        job.user_id,
+                        job.problem.id,
+                        final_verdict,
+                        job.submitted_at,
+                    )
+                    .await
+                {
+                    warn!("Failed to update DB contest standings: {err}");
+                }
+            }
+        } else {
+            {
+                let mut subs = write_lock(&state.submissions);
+                if let Some(sub) = subs.iter_mut().find(|s| s.id == job.id) {
+                    sub.verdict = final_verdict;
+                    sub.score = final_score;
+                    sub.passed_test_count = passed_count;
+                    sub.total_test_count = total_datasets;
+                    sub.execution_time_ms = Some(max_exec_ms);
+                    sub.error_message = first_error_message.clone();
+                    sub.diff_payload = public_diff.clone();
+                }
+            }
+            if let Some(cid) = job.contest_id {
+                state
+                    .record_contest_standing_in_memory(
+                        cid,
+                        job.user_id,
+                        job.problem.id,
+                        final_verdict,
+                        job.submitted_at,
+                    )
+                    .await;
             }
         }
 
         let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
             verdict: final_verdict,
-            current_dataset: if final_verdict == Verdict::Accepted {
-                1
-            } else {
-                0
-            },
-            total_datasets: 1,
-            output: output_opt,
+            current_dataset: passed_count,
+            total_datasets,
+            output: last_output,
+            diff: public_diff,
+            message: first_error_message,
         });
 
-        // Release in-flight judging semaphore for user
         state.rate_limiter.release_judging(job.user_id);
     }
 }

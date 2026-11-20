@@ -3,6 +3,8 @@
 //! Core modules and router definitions for SQL Judge Axum Server.
 
 pub mod auth;
+pub mod db;
+pub mod diff_builder;
 pub mod fixtures;
 pub mod models;
 pub mod routes;

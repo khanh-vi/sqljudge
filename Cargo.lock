@@ -1977,6 +1977,8 @@ dependencies = [
  "chrono",
  "fallible-iterator 0.2.0",
  "postgres-protocol",
+ "serde_core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2680,6 +2682,7 @@ dependencies = [
  "async-stream",
  "axum",
  "chrono",
+ "deadpool-postgres",
  "flume",
  "fulgor-ast",
  "fulgor-core",
@@ -2688,14 +2691,18 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "mimalloc",
+ "rustls 0.23.46",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
  "tower 0.4.13",
  "tower-http",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

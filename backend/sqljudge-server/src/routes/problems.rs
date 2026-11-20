@@ -6,13 +6,14 @@ use axum::{
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemSpec, VerificationOutput};
+use fulgor_core::{Dialect, ProblemMode, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::auth::AdminUser;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
-use crate::models::ProblemRecord;
+use crate::models::{ProblemDatasetRecord, ProblemRecord, TagDto};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -27,14 +28,22 @@ pub struct ProblemDetailDto {
     pub code: String,
     pub slug: String,
     pub title: String,
+    pub environment_slug: String,
     pub difficulty: String,
+    pub mode: ProblemMode,
     pub statement_md: String,
+    pub hint_md: Option<String>,
+    pub editorial_md: Option<String>,
+    pub strict_order: bool,
+    pub case_sensitive_cols: bool,
     pub allowed_tables: Vec<String>,
+    pub forbidden_ast_keywords: Vec<String>,
     pub time_limit_ms: u64,
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
-    pub starter_queries: std::collections::HashMap<String, String>,
+    pub tags: Vec<TagDto>,
+    pub starter_queries: HashMap<String, String>,
 }
 
 impl From<&ProblemRecord> for ProblemDetailDto {
@@ -44,23 +53,44 @@ impl From<&ProblemRecord> for ProblemDetailDto {
             code: p.code.clone(),
             slug: p.slug.clone(),
             title: p.title.clone(),
+            environment_slug: p.environment_slug.clone(),
             difficulty: p.difficulty.clone(),
+            mode: p.mode,
             statement_md: p.statement_md.clone(),
+            hint_md: p.hint_md.clone(),
+            editorial_md: p.editorial_md.clone(),
+            strict_order: p.strict_order,
+            case_sensitive_cols: p.case_sensitive_cols,
             allowed_tables: p.allowed_tables.clone(),
+            forbidden_ast_keywords: p.forbidden_ast_keywords.clone(),
             time_limit_ms: p.time_limit_ms,
             total_points: p.total_points,
             accepted_count: p.accepted_count,
             submission_count: p.submission_count,
+            tags: p.tags.clone(),
             starter_queries: p.starter_queries.clone(),
         }
     }
 }
 
 /// GET /api/v1/problems — list problem set.
-pub async fn list_problems(State(state): State<AppState>) -> Json<Vec<ProblemDetailDto>> {
-    let problems = crate::state::read_lock(&state.problems);
-    let list: Vec<ProblemDetailDto> = problems.values().map(ProblemDetailDto::from).collect();
-    Json(list)
+pub async fn list_problems(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProblemDetailDto>>, (StatusCode, Json<serde_json::Value>)> {
+    let mut records = if let Some(ref db) = state.db {
+        db.list_problems().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
+        let problems = crate::state::read_lock(&state.problems);
+        problems.values().cloned().collect()
+    };
+    records.sort_by_key(|p| p.id);
+    let list: Vec<ProblemDetailDto> = records.iter().map(ProblemDetailDto::from).collect();
+    Ok(Json(list))
 }
 
 /// GET /api/v1/problems/:slug — problem statement and constraints.
@@ -68,18 +98,70 @@ pub async fn get_problem(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<ProblemDetailDto>, (StatusCode, Json<serde_json::Value>)> {
-    let problems = crate::state::read_lock(&state.problems);
-    let problem = problems.get(&slug).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error_code": "PROBLEM_NOT_FOUND",
-                "message": format!("Problem '{slug}' not found.")
-            })),
-        )
-    })?;
+    let problem = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "PROBLEM_NOT_FOUND",
+                    "message": format!("Problem '{slug}' not found.")
+                })),
+            )
+        })?;
 
-    Ok(Json(ProblemDetailDto::from(problem)))
+    Ok(Json(ProblemDetailDto::from(&problem)))
+}
+
+async fn resolve_public_dataset(
+    state: &AppState,
+    problem_record: &ProblemRecord,
+    problem_spec: &fulgor_core::ProblemSpec,
+    dialect: Dialect,
+    runtime_namespace: &str,
+) -> fulgor_core::DatasetSpec {
+    if let Ok(datasets) = state
+        .load_datasets_for_problem(problem_record.environment_id, dialect)
+        .await
+    {
+        if let Some(ds) = datasets
+            .iter()
+            .find(|d| d.is_public)
+            .or_else(|| datasets.first())
+        {
+            return state
+                .prepare_dataset_spec(problem_spec, ds, runtime_namespace)
+                .await;
+        }
+    }
+
+    let sample = sample_dataset(
+        dialect,
+        problem_spec.id,
+        problem_spec.mode,
+        runtime_namespace,
+    );
+    let fallback_rec = ProblemDatasetRecord {
+        id: sample.id,
+        environment_id: problem_record.environment_id,
+        dialect,
+        dataset_name: "Public Test #1".to_string(),
+        schema_namespace: runtime_namespace.to_string(),
+        is_public: true,
+        weight_score: 100,
+        ddl_script: sample.ddl_script,
+        seed_script: sample.seed_script,
+    };
+    state
+        .prepare_dataset_spec(problem_spec, &fallback_rec, runtime_namespace)
+        .await
 }
 
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
@@ -122,9 +204,16 @@ pub async fn run_query(
         ));
     }
 
-    let problem_record = {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.get(&slug).cloned().ok_or_else(|| {
+    let problem_record = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -132,22 +221,12 @@ pub async fn run_query(
                     "message": format!("Problem '{slug}' not found.")
                 })),
             )
-        })?
-    };
+        })?;
 
-    let problem_spec = ProblemSpec {
-        id: problem_record.id,
-        slug: problem_record.slug,
-        title: problem_record.title,
-        mode: problem_record.mode,
-        allowed_tables: problem_record.allowed_tables,
-        time_limit_ms: problem_record.time_limit_ms,
-        ..Default::default()
-    };
-
-    let namespace = crate::fixtures::new_sandbox_namespace();
+    let problem_spec = problem_record.to_problem_spec();
+    let namespace = new_sandbox_namespace();
     let dataset =
-        crate::fixtures::sample_dataset(dialect, problem_spec.id, problem_spec.mode, &namespace);
+        resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace).await;
 
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem_spec, dialect, &namespace).map_err(
@@ -176,6 +255,7 @@ pub async fn run_query(
 
     Ok(Json(output))
 }
+
 /// POST /api/v1/admin/sandboxes/:slug/run — internal Azure SQL dry run.
 pub async fn run_mssql_query(
     State(state): State<AppState>,
@@ -236,9 +316,16 @@ pub async fn run_mssql_query(
         ));
     }
 
-    let record = {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.get(&slug).cloned().ok_or_else(|| {
+    let record = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -246,20 +333,13 @@ pub async fn run_mssql_query(
                     "message": format!("Problem '{slug}' not found.")
                 })),
             )
-        })?
-    };
-    let problem = ProblemSpec {
-        id: record.id,
-        slug: record.slug,
-        title: record.title,
-        mode: record.mode,
-        allowed_tables: record.allowed_tables,
-        forbidden_ast_keywords: record.forbidden_ast_keywords,
-        time_limit_ms: record.time_limit_ms,
-        ..Default::default()
-    };
+        })?;
+
+    let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
-    let dataset = sample_dataset(Dialect::Mssql, problem.id, problem.mode, &namespace);
+    let dataset =
+        resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace).await;
+
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem, Dialect::Mssql, &namespace).map_err(
             |error| {

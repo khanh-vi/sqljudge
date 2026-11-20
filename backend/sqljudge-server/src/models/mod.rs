@@ -1,7 +1,10 @@
 //! Domain models and database entity representations for SQL Judge.
 
 use chrono::{DateTime, Utc};
-use fulgor_core::{Dialect, ProblemMode, ScoringRule, UserRole, Verdict};
+use fulgor_core::{
+    ColumnNameMode, Dialect, ProblemMode, ProblemSpec, ResultSetDiff, ScoringRule, UserRole,
+    Verdict,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -96,6 +99,40 @@ pub struct ContestStandingRecord {
     pub problem_breakdown: HashMap<String, ProblemScoreboardCell>,
 }
 
+/// Skill or category tag attached to problems.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagDto {
+    pub id: i32,
+    pub slug: String,
+    pub name: String,
+    pub color_hex: String,
+}
+
+/// Reusable SQL environment & schema metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentRecord {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description_md: Option<String>,
+    pub allowed_tables: Vec<String>,
+    pub schema_metadata: serde_json::Value,
+}
+
+/// Physical DDL/seed testcase dataset tied to an environment & dialect.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProblemDatasetRecord {
+    pub id: i64,
+    pub environment_id: i64,
+    pub dialect: Dialect,
+    pub dataset_name: String,
+    pub schema_namespace: String,
+    pub is_public: bool,
+    pub weight_score: i32,
+    pub ddl_script: String,
+    pub seed_script: String,
+}
+
 /// Problem entity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProblemRecord {
@@ -103,16 +140,92 @@ pub struct ProblemRecord {
     pub code: String,
     pub slug: String,
     pub title: String,
+    pub environment_id: i64,
+    pub environment_slug: String,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,
+    pub hint_md: Option<String>,
+    pub editorial_md: Option<String>,
+    pub strict_order: bool,
+    pub case_sensitive_cols: bool,
+    pub trim_trailing_space: bool,
+    pub float_epsilon: f64,
+    pub time_limit_ms: u64,
+    pub max_rows_limit: usize,
     pub allowed_tables: Vec<String>,
     pub forbidden_ast_keywords: Vec<String>,
-    pub time_limit_ms: u64,
+    pub solution_queries: HashMap<String, String>,
+    pub verification_queries: Option<HashMap<String, String>>,
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
+    pub tags: Vec<TagDto>,
     pub starter_queries: HashMap<String, String>,
+}
+
+impl ProblemRecord {
+    /// Converts this database problem record into a `fulgor_core::ProblemSpec` for evaluation.
+    #[must_use]
+    pub fn to_problem_spec(&self) -> ProblemSpec {
+        let column_name_mode = if self.case_sensitive_cols {
+            ColumnNameMode::CaseSensitive
+        } else {
+            ColumnNameMode::Ignore
+        };
+        ProblemSpec {
+            id: self.id,
+            slug: self.slug.clone(),
+            title: self.title.clone(),
+            mode: self.mode,
+            strict_order: self.strict_order,
+            case_sensitive_cols: self.case_sensitive_cols,
+            column_name_mode,
+            trim_trailing_space: self.trim_trailing_space,
+            float_epsilon: self.float_epsilon,
+            time_limit_ms: self.time_limit_ms,
+            max_rows_limit: self.max_rows_limit,
+            allowed_tables: self.allowed_tables.clone(),
+            forbidden_ast_keywords: self.forbidden_ast_keywords.clone(),
+            solution_queries: self.solution_queries.clone(),
+            verification_queries: self.verification_queries.clone(),
+        }
+    }
+}
+
+/// Assignment summary item nested under `ClassroomDto`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClassroomAssignmentDto {
+    pub id: i64,
+    pub title: String,
+    pub deadline: String,
+    pub problem_count: i32,
+}
+
+/// University classroom/course section DTO matching frontend contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClassroomDto {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub semester: String,
+    pub instructor_name: String,
+    pub student_count: i32,
+    pub problem_count: i32,
+    pub assignments: Vec<ClassroomAssignmentDto>,
+}
+
+/// University student grade row matching frontend contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudentGradeDto {
+    pub student_code: String,
+    pub full_name: String,
+    pub class_code: String,
+    pub solved_problems: i32,
+    pub total_problems: i32,
+    pub grade_10: f64,
+    pub submissions_count: i32,
+    pub last_submission_at: Option<String>,
 }
 
 /// Submission database record.
@@ -133,6 +246,8 @@ pub struct SubmissionRecord {
     pub passed_test_count: usize,
     pub total_test_count: usize,
     pub execution_time_ms: Option<u64>,
+    pub error_message: Option<String>,
+    pub diff_payload: Option<ResultSetDiff>,
     pub submitter_ip: Option<String>,
     pub created_at: DateTime<Utc>,
 }

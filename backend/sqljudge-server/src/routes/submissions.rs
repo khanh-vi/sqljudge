@@ -8,7 +8,7 @@ use axum::{
 };
 use chrono::Utc;
 use fulgor_ast::{compute_ast_fingerprint, verify_and_rewrite};
-use fulgor_core::{Dialect, ProblemSpec, Verdict};
+use fulgor_core::{Dialect, Verdict};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
@@ -118,7 +118,9 @@ pub async fn submit_solution(
 
     // 2. Contest Access Gate Enforcement (if submitted inside a contest)
     if let Some(cid) = payload.contest_id {
-        let contest_opt = {
+        let contest_opt = if let Some(ref db) = state.db {
+            db.get_contest_by_id(cid).await.unwrap_or(None)
+        } else {
             let contests = crate::state::read_lock(&state.contests);
             contests.values().find(|c| c.id == cid).cloned()
         };
@@ -129,8 +131,16 @@ pub async fn submit_solution(
                 || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
 
             if !is_admin_or_owner {
-                let participants = crate::state::read_lock(&state.contest_participants);
-                if !participants.contains(&(contest.id, auth_user.id)) {
+                let is_joined = if let Some(ref db) = state.db {
+                    db.is_contest_participant(contest.id, auth_user.id)
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    let participants = crate::state::read_lock(&state.contest_participants);
+                    participants.contains(&(contest.id, auth_user.id))
+                };
+
+                if !is_joined {
                     state.rate_limiter.release_judging(auth_user.id);
                     return Err((
                         StatusCode::FORBIDDEN,
@@ -157,7 +167,7 @@ pub async fn submit_solution(
         }
     }
 
-    // 3. Dialect parsing & AST Pre-flight validation (< 25 µs)
+    // 3. Dialect parsing & AST Pre-flight validation (< 25 us)
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
         state.rate_limiter.release_judging(auth_user.id);
         (
@@ -200,26 +210,25 @@ pub async fn submit_solution(
         }
     }
 
-    let problem_record = {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.values().find(|p| p.id == payload.problem_id).cloned().ok_or_else(|| {
+    let problem_record = state
+        .load_problem_by_id(payload.problem_id)
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
             state.rate_limiter.release_judging(auth_user.id);
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error_code": "PROBLEM_NOT_FOUND", "message": "Problem not found." })),
             )
-        })?
-    };
+        })?;
 
-    let problem_spec = ProblemSpec {
-        id: problem_record.id,
-        slug: problem_record.slug,
-        title: problem_record.title.clone(),
-        mode: problem_record.mode,
-        allowed_tables: problem_record.allowed_tables,
-        time_limit_ms: problem_record.time_limit_ms,
-        ..Default::default()
-    };
+    let problem_spec = problem_record.to_problem_spec();
 
     if let Err(e) = verify_and_rewrite(&payload.source_code, &problem_spec, dialect, "preview") {
         state.rate_limiter.release_judging(auth_user.id);
@@ -233,39 +242,75 @@ pub async fn submit_solution(
 
     // 4. Compute structural AST fingerprint for plagiarism detection
     let fingerprint = compute_ast_fingerprint(&payload.source_code, dialect);
-    let submission_id = Utc::now().timestamp_millis();
+    let total_test_count = state
+        .load_datasets_for_problem(problem_record.environment_id, dialect)
+        .await
+        .map(|ds| ds.len().max(1))
+        .unwrap_or(1);
+    let now = Utc::now();
 
-    let record = SubmissionRecord {
-        id: submission_id,
-        user_id: auth_user.id,
-        username: auth_user.username.clone(),
-        problem_id: problem_spec.id,
-        problem_code: problem_record.code,
-        problem_title: problem_record.title,
-        contest_id: payload.contest_id,
-        dialect,
-        source_code: payload.source_code.clone(),
-        ast_fingerprint: Some(fingerprint),
-        verdict: Verdict::Pending,
-        score: 0,
-        passed_test_count: 0,
-        total_test_count: 1,
-        execution_time_ms: None,
-        submitter_ip: client_ip,
-        created_at: Utc::now(),
-    };
-
-    {
+    let submission_id = if let Some(ref db) = state.db {
+        db.create_submission(
+            auth_user.id,
+            problem_spec.id,
+            payload.contest_id,
+            dialect,
+            &payload.source_code,
+            fingerprint,
+            total_test_count,
+            client_ip.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
         let mut subs = crate::state::write_lock(&state.submissions);
+        let id = subs
+            .iter()
+            .map(|s| s.id)
+            .max()
+            .unwrap_or(0)
+            .max(now.timestamp_millis())
+            + 1;
+        let record = SubmissionRecord {
+            id,
+            user_id: auth_user.id,
+            username: auth_user.username.clone(),
+            problem_id: problem_spec.id,
+            problem_code: problem_record.code.clone(),
+            problem_title: problem_record.title.clone(),
+            contest_id: payload.contest_id,
+            dialect,
+            source_code: payload.source_code.clone(),
+            ast_fingerprint: Some(fingerprint),
+            verdict: Verdict::Pending,
+            score: 0,
+            passed_test_count: 0,
+            total_test_count,
+            execution_time_ms: None,
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: client_ip,
+            created_at: now,
+        };
         subs.push(record);
-    }
+        id
+    };
 
     let job = SubmissionJob {
         id: submission_id,
         user_id: auth_user.id,
+        contest_id: payload.contest_id,
+        problem_record,
         problem: problem_spec,
         dialect,
         source_code: payload.source_code,
+        submitted_at: now,
     };
 
     state.job_sender.send_async(job).await.map_err(|e| {
@@ -291,22 +336,28 @@ pub async fn stream_submission_verdicts(
     let mut rx = state.event_broadcaster.subscribe();
 
     // Check if the submission already terminated before connection or subscription
-    let initial_event = {
+    let initial_rec = if let Some(ref db) = state.db {
+        db.get_submission_by_id(id).await.ok().flatten()
+    } else {
         let subs = crate::state::read_lock(&state.submissions);
-        subs.iter().find(|s| s.id == id).and_then(|rec| {
-            if rec.verdict.is_final() {
-                Some(crate::state::SubmissionEvent {
-                    submission_id: id,
-                    verdict: rec.verdict,
-                    current_dataset: rec.passed_test_count,
-                    total_datasets: rec.total_test_count,
-                    output: None,
-                })
-            } else {
-                None
-            }
-        })
+        subs.iter().find(|s| s.id == id).cloned()
     };
+
+    let initial_event = initial_rec.and_then(|rec| {
+        if rec.verdict.is_final() {
+            Some(crate::state::SubmissionEvent {
+                submission_id: id,
+                verdict: rec.verdict,
+                current_dataset: rec.passed_test_count,
+                total_datasets: rec.total_test_count,
+                output: None,
+                diff: rec.diff_payload,
+                message: rec.error_message,
+            })
+        } else {
+            None
+        }
+    });
 
     let stream = async_stream::stream! {
         if let Some(event) = initial_event {
@@ -331,10 +382,22 @@ pub async fn stream_submission_verdicts(
 }
 
 /// GET /api/v1/submissions — list recent submissions.
-pub async fn list_submissions(State(state): State<AppState>) -> Json<Vec<SubmissionRecord>> {
+pub async fn list_submissions(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SubmissionRecord>>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref db) = state.db {
+        let list = db.list_submissions(50).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        return Ok(Json(list));
+    }
+
     let subs = crate::state::read_lock(&state.submissions);
     let mut list = subs.clone();
     list.sort_by_key(|s| std::cmp::Reverse(s.created_at));
     list.truncate(50);
-    Json(list)
+    Ok(Json(list))
 }
