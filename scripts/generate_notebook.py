@@ -440,35 +440,108 @@ else:
     # =========================================================================
     # 5. Classrooms & Gradebook Export
     # =========================================================================
-    add_markdown("""## 5. DÀNH CHO QUẢN LÝ LỚP HỌC & XUẤT BẢNG ĐIỂM
-Kiểm thử chức năng xem bảng điểm lớp học và tải file CSV bảng điểm danh sách sinh viên kèm MSSV chuẩn định dạng UTF-8 cho phòng đào tạo đại học.""")
+    add_markdown("""## 5. DÀNH CHO QUẢN LÝ LỚP HỌC & BẢNG ĐIỂM (Classrooms & Gradebook)
+Phân hệ Lớp học giúp Giảng viên và Sinh viên làm việc theo lớp học phần đại học:
+- **5.1:** Xem danh sách lớp học phần và bài tập được giao (`assignments`).
+- **5.2:** Mô phỏng luồng Tham gia lớp học bằng mã (Join by Code) khớp với giao diện `frontend/src/app/(portal)/classes/page.tsx`.
+- **5.3:** Xem bảng điểm sinh viên chi tiết theo lớp (`GET /api/v1/classes/:code/grades`) gồm MSSV, số bài giải, điểm hệ 10.
+- **5.4:** Tải file CSV bảng điểm MSSV chuẩn UTF-8 BOM (`\\u{FEFF}`) mở bằng Excel không lỗi font tiếng Việt.""")
 
-    add_code("""print_section("5. DANH SÁCH LỚP HỌC & XUẤT BẢNG ĐIỂM CSV")
+    add_code("""print_section("5.1. DANH SÁCH LỚP HỌC PHẦN & BÀI TẬP ĐƯỢC GIAO")
 
-# 5.1. Danh sách lớp học
+# Lấy danh sách lớp học phần
 classes_resp = requests.get(f"{BASE_URL}/api/v1/classes", headers=HEADERS)
 classes = classes_resp.json() if classes_resp.status_code == 200 else []
 
 print(f"✅ Tìm thấy {len(classes)} lớp học phần:")
-display(pd.DataFrame(classes))
+df_classes = pd.DataFrame([{
+    "ID": c["id"],
+    "Mã Lớp": c["code"],
+    "Tên Môn Học": c["name"],
+    "Học Kỳ": c["semester"],
+    "Giảng Viên": c["instructor_name"],
+    "Sĩ Số": c["student_count"],
+    "Số Bài Tập": c["problem_count"]
+} for c in classes])
+display(df_classes)
+
+# Hiển thị bài tập (Assignments) được giao trong lớp đầu tiên
+if classes and classes[0].get("assignments"):
+    print(f"\\n📚 Bài tập được giao trong lớp [{classes[0]['code']}]:")
+    df_assign = pd.DataFrame(classes[0]["assignments"])
+    display(df_assign)""")
+
+    add_code("""print_section("5.2. MÔ PHỎNG LUỒNG THAM GIA LỚP BẰNG MÃ (JOIN BY CODE)")
+
+# Mô phỏng logic của frontend khi sinh viên nhập mã lớp (ví dụ: 'IT004.O21.1')
+def simulate_join_class(input_code):
+    normalized = input_code.strip().upper()
+    print(f"👉 Thử tham gia với mã: '{input_code}' (Chuẩn hóa: '{normalized}')")
+    
+    # Tìm kiếm trong danh sách lớp
+    matched = next((c for c in classes if c["code"].upper() == normalized), None)
+    if matched:
+        print(f"   ✅ TÌM THẤY LỚP! Chuyển hướng tới: /classes/{matched['code']}")
+        print(f"      • Môn: {matched['name']} | Giảng viên: {matched['instructor_name']} | Sĩ số: {matched['student_count']}")
+        return True
+    else:
+        print(f"   ❌ KHÔNG TÌM THẤY: Không có lớp học phần nào khớp với mã '{input_code}'.")
+        print("      (Gợi ý: Kiểm tra lại mã giáo viên cung cấp, ví dụ 'IT004.O21.1')")
+        return False
+
+# Test ca nhập mã sai
+simulate_join_class("IT004.FAKE.99")
+
+# Test ca nhập mã đúng
+simulate_join_class("it004.o21.1")""")
+
+    add_code("""print_section("5.3. BẢNG ĐIỂM SINH VIÊN THEO LỚP (GRADEBOOK)")
+
+# Chỉ Giảng viên / Subadmin / Admin mới có quyền xem toàn bộ bảng điểm lớp
+set_active_token(ADMIN_TOKEN, "Giảng Viên / Subadmin")
 
 if classes:
-    c_code = classes[0]["code"]
-    c_id = classes[0]["id"]
+    target_class_code = classes[0]["code"]
+    grades_resp = requests.get(f"{BASE_URL}/api/v1/classes/{target_class_code}/grades", headers=HEADERS)
     
-    # 5.2. Xem điểm chi tiết của lớp
-    grades_resp = requests.get(f"{BASE_URL}/api/v1/classes/{c_code}/grades", headers=HEADERS)
+    print(f"📋 Bảng điểm sinh viên lớp học phần [{target_class_code}]:")
     if grades_resp.status_code == 200:
-        print(f"\\n📋 Bảng điểm sinh viên lớp [{c_code}]:")
-        display(pd.DataFrame(grades_resp.json()))
-    
-    # 5.3. Xuất file CSV bảng điểm MSSV
-    export_resp = requests.get(f"{BASE_URL}/api/v1/subadmin/classes/{c_id}/gradebook/export", headers=HEADERS)
-    if export_resp.status_code == 200:
-        print(f"\\n📥 File CSV bảng điểm MSSV (Xuất thành công {len(export_resp.content)} bytes):")
-        print(export_resp.text[:250] + "...")
+        grades = grades_resp.json()
+        df_grades = pd.DataFrame([{
+            "MSSV": g.get("student_code", "Chưa có"),
+            "Họ và Tên": g.get("full_name"),
+            "Lớp": g.get("class_code"),
+            "Số Bài Đã Giải": f"{g.get('solved_problems', 0)} / {g.get('total_problems', 0)}",
+            "Điểm Hệ 10": f"{g.get('grade_10', 0.0):.2f}",
+            "Số Lần Nộp": g.get("submissions_count", 0)
+        } for g in grades])
+        display(df_grades)
     else:
-        print("❌ Lỗi xuất CSV:", export_resp.status_code)""")
+        print("❌ Lỗi lấy bảng điểm:", grades_resp.text)""")
+
+    add_code("""print_section("5.4. XUẤT BẢNG ĐIỂM CSV MSSV CHUẨN UTF-8 BOM")
+
+import io
+
+if classes:
+    target_class_id = classes[0]["id"]
+    export_resp = requests.get(f"{BASE_URL}/api/v1/subadmin/classes/{target_class_id}/gradebook/export", headers=HEADERS)
+    
+    print(f"📥 Xuất file CSV bảng điểm cho lớp ID={target_class_id}:")
+    print(f"HTTP Status: {export_resp.status_code} ({len(export_resp.content)} bytes)")
+    
+    if export_resp.status_code == 200:
+        csv_raw = export_resp.text
+        # Kiểm tra ký tự BOM (Byte Order Mark) để đảm bảo Excel tiếng Việt không lỗi font
+        has_bom = export_resp.content.startswith(b'\\xef\\xbb\\xbf')
+        print(f"   • Hỗ trợ UTF-8 BOM (Mở trực tiếp trên Microsoft Excel): {'✅ CÓ (Chuẩn)' if has_bom else '❌ Không'}")
+        
+        # Đọc trực tiếp nội dung CSV bằng Pandas
+        df_csv = pd.read_csv(io.StringIO(csv_raw))
+        print("\\n📄 Dữ liệu bảng điểm trích xuất từ file CSV:")
+        display(df_csv)
+    else:
+        print("❌ Lỗi xuất CSV:", export_resp.text)""")
 
     # =========================================================================
     # 6. Anti-Cheating & Security

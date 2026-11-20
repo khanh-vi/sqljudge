@@ -219,23 +219,38 @@ def run_all_tests():
     # -------------------------------------------------------------------------
     # 5. Quản Lý Lớp Học & Bảng Điểm
     # -------------------------------------------------------------------------
-    print_section("5. QUẢN LÝ LỚP HỌC & XUẤT BẢNG ĐIỂM (GRADEBOOK CSV)")
+    print_section("5. QUẢN LÝ LỚP HỌC & XUẤT BẢNG ĐIỂM (CLASSROOMS & GRADEBOOK)")
     classes_resp = requests.get(f"{BASE_URL}/api/v1/classes", headers=HEADERS)
     classes = classes_resp.json() if classes_resp.status_code == 200 else []
     print(f"✅ Tìm thấy {len(classes)} lớp học phần:")
     for cl in classes:
-        print(f"   • [{cl['code']}] {cl['name']} ({cl['semester']})")
+        print(f"   • [{cl['code']}] {cl['name']} ({cl['semester']}) | Giảng viên: {cl.get('instructor_name')} | Sĩ số: {cl.get('student_count')}")
+        if cl.get("assignments"):
+            print(f"     📚 Bài tập được giao: {len(cl['assignments'])} assignments")
+
+    # Mô phỏng logic Join by Code
+    test_code = "it004.o21.1"
+    matched_class = next((c for c in classes if c["code"].upper() == test_code.strip().upper()), None)
+    if matched_class:
+        print(f"   ✅ [Join by Code]: Tìm thấy lớp '{test_code}' -> Khớp với [{matched_class['name']}]")
+    else:
+        print(f"   ⚠️ [Join by Code]: Không tìm thấy lớp với mã '{test_code}'")
 
     if classes:
         c_code = classes[0]["code"]
         c_id = classes[0]["id"]
+        set_active_token(ADMIN_TOKEN, "Giảng Viên / Subadmin")
         grades_resp = requests.get(f"{BASE_URL}/api/v1/classes/{c_code}/grades", headers=HEADERS)
         if grades_resp.status_code == 200:
-            print(f"   ✅ Lấy thành công bảng điểm của lớp [{c_code}] ({len(grades_resp.json())} sinh viên)")
+            grades = grades_resp.json()
+            print(f"   ✅ [Bảng Điểm Lớp]: Lấy thành công điểm của {len(grades)} sinh viên trong lớp [{c_code}]")
+            for g in grades[:3]:
+                print(f"      • Sinh viên: {g.get('full_name')} (MSSV: {g.get('student_code')}) - Điểm: {g.get('grade_10'):.2f} / 10 ({g.get('solved_problems')}/{g.get('total_problems')} bài)")
 
         export_resp = requests.get(f"{BASE_URL}/api/v1/subadmin/classes/{c_id}/gradebook/export", headers=HEADERS)
         if export_resp.status_code == 200:
-            print(f"   ✅ Xuất file CSV bảng điểm MSSV thành công ({len(export_resp.content)} bytes)")
+            has_bom = export_resp.content.startswith(b'\xef\xbb\xbf')
+            print(f"   ✅ [Xuất CSV MSSV]: Tải thành công ({len(export_resp.content)} bytes) | UTF-8 BOM Excel: {'CHUẨN' if has_bom else 'KHÔNG'}")
 
     # -------------------------------------------------------------------------
     # 6. Bảo Mật & Chống Gian Lận
