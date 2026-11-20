@@ -384,3 +384,130 @@ fn test_cross_dialect_golden_hash_cell_parity() {
         "Trailing whitespace trimming must guarantee cross-dialect hash parity"
     );
 }
+
+#[tokio::test]
+async fn test_live_multi_dialect_parity_and_isolation() {
+    use fulgor_judge::sandbox::{MssqlEndpoint, MySqlSandbox, PgSandbox};
+    use fulgor_judge::{generate_reference, DatasetScripts};
+    use std::collections::HashMap;
+
+    let mut solutions = HashMap::new();
+    solutions.insert(
+        "default".to_string(),
+        "SELECT id, code, salary FROM Employees ORDER BY id ASC".to_string(),
+    );
+
+    let problem = ProblemSpec {
+        id: 901,
+        slug: "multi-dialect-parity".to_string(),
+        title: "Multi Dialect Hash Parity".to_string(),
+        mode: ProblemMode::QueryOnly,
+        strict_order: true,
+        case_sensitive_cols: false,
+        column_name_mode: fulgor_core::ColumnNameMode::Ignore,
+        trim_trailing_space: true,
+        float_epsilon: 1e-6,
+        time_limit_ms: 3000,
+        max_rows_limit: 1000,
+        allowed_tables: vec!["Employees".to_string()],
+        forbidden_ast_keywords: Vec::new(),
+        solution_queries: solutions,
+        verification_queries: None,
+    };
+
+    let endpoints = SandboxEndpoints::default();
+    let sqlite_scripts = DatasetScripts::new(
+        "CREATE TABLE Employees (id INTEGER PRIMARY KEY, code TEXT, salary REAL);",
+        "INSERT INTO Employees VALUES (1, '001', 50000.00), (2, '22520001', 62500.50);",
+    );
+    let sqlite_ref = generate_reference(&problem, Dialect::Sqlite, &sqlite_scripts, 1, &endpoints)
+        .await
+        .expect("SQLite reference generation should succeed");
+    assert_eq!(sqlite_ref.row_count, 2);
+
+    let mut sqlite_hashes = sqlite_ref.hashes.clone();
+    sqlite_hashes.sort_unstable();
+
+    // Optional live PostgreSQL parity check
+    if let Ok(pg_url) = std::env::var("FULGOR_TEST_POSTGRES_URL") {
+        let pg = PgSandbox::from_url(&pg_url, 2).expect("valid PG URL");
+        let pg_endpoints = SandboxEndpoints {
+            pg: Some(pg),
+            ..Default::default()
+        };
+        let pg_scripts = DatasetScripts::new(
+            "CREATE TABLE Employees (id INT PRIMARY KEY, code VARCHAR(20), salary NUMERIC(12,2));",
+            "INSERT INTO Employees VALUES (1, '001', 50000.00), (2, '22520001', 62500.50);",
+        );
+        let pg_ref = generate_reference(&problem, Dialect::Postgres, &pg_scripts, 1, &pg_endpoints)
+            .await
+            .expect("PostgreSQL parity execution should succeed");
+        let mut pg_hashes = pg_ref.hashes;
+        pg_hashes.sort_unstable();
+        assert_eq!(
+            pg_hashes, sqlite_hashes,
+            "Postgres hashes must match SQLite"
+        );
+    } else {
+        println!("SKIPPED postgres: FULGOR_TEST_POSTGRES_URL unset");
+    }
+
+    // Optional live MySQL parity check
+    if let Ok(mysql_url) = std::env::var("FULGOR_TEST_MYSQL_URL") {
+        let mysql = MySqlSandbox::from_url(&mysql_url, 2).expect("valid MySQL URL");
+        let mysql_endpoints = SandboxEndpoints {
+            mysql: Some(mysql),
+            ..Default::default()
+        };
+        let mysql_scripts = DatasetScripts::new(
+            "CREATE TABLE Employees (id INT PRIMARY KEY, code VARCHAR(20), salary DECIMAL(12,2));",
+            "INSERT INTO Employees VALUES (1, '001', 50000.00), (2, '22520001', 62500.50);",
+        );
+        let mysql_ref = generate_reference(
+            &problem,
+            Dialect::Mysql,
+            &mysql_scripts,
+            1,
+            &mysql_endpoints,
+        )
+        .await
+        .expect("MySQL parity execution should succeed");
+        let mut mysql_hashes = mysql_ref.hashes;
+        mysql_hashes.sort_unstable();
+        assert_eq!(
+            mysql_hashes, sqlite_hashes,
+            "MySQL hashes must match SQLite"
+        );
+    } else {
+        println!("SKIPPED mysql: FULGOR_TEST_MYSQL_URL unset");
+    }
+
+    // Optional live MSSQL parity check
+    if let Ok(mssql_url) = std::env::var("FULGOR_TEST_MSSQL_URL") {
+        let mssql_endpoints = SandboxEndpoints {
+            mssql: Some(MssqlEndpoint::new(mssql_url)),
+            ..Default::default()
+        };
+        let mssql_scripts = DatasetScripts::new(
+            "CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, code NVARCHAR(20), salary DECIMAL(12,2));",
+            "INSERT INTO [{namespace}].[Employees] VALUES (1, N'001', 50000.00), (2, N'22520001', 62500.50);",
+        );
+        let mssql_ref = generate_reference(
+            &problem,
+            Dialect::Mssql,
+            &mssql_scripts,
+            1,
+            &mssql_endpoints,
+        )
+        .await
+        .expect("MSSQL parity execution should succeed");
+        let mut mssql_hashes = mssql_ref.hashes;
+        mssql_hashes.sort_unstable();
+        assert_eq!(
+            mssql_hashes, sqlite_hashes,
+            "MSSQL hashes must match SQLite"
+        );
+    } else {
+        println!("SKIPPED mssql: FULGOR_TEST_MSSQL_URL unset");
+    }
+}

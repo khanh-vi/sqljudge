@@ -11,9 +11,12 @@ use fulgor_core::{
     format_canonical_time, DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec,
     VerificationOutput,
 };
+use futures_util::TryStreamExt;
 use rust_decimal::prelude::ToPrimitive;
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::time::timeout;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Config, NoTls};
 
@@ -25,15 +28,51 @@ fn encode_hex(bytes: &[u8]) -> String {
     s
 }
 
+fn setup_timeout() -> Duration {
+    let ms = std::env::var("SANDBOX_SETUP_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(10_000)
+        .clamp(1_000, 60_000);
+    Duration::from_millis(ms)
+}
+
+fn build_rustls_connect() -> Result<tokio_postgres_rustls::MakeRustlsConnect, FulgorError> {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| FulgorError::ConfigurationError(format!("Failed to build TLS config: {e}")))?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+
+    Ok(tokio_postgres_rustls::MakeRustlsConnect::new(client_config))
+}
+
+fn canonicalize_pg_decimal(
+    dec: rust_decimal::Decimal,
+    float_epsilon: f64,
+) -> Result<i128, FulgorError> {
+    let f = dec.to_f64().ok_or_else(|| {
+        FulgorError::RuntimeError("PostgreSQL NUMERIC value out of range".to_string())
+    })?;
+    canonical_numeric(f, float_epsilon)
+}
+
 /// Native PostgreSQL sandbox execution runner.
 #[derive(Clone)]
 pub struct PgSandbox {
     pool: Pool,
+    use_tls: bool,
 }
 
 impl std::fmt::Debug for PgSandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgSandbox").finish()
+        f.debug_struct("PgSandbox")
+            .field("use_tls", &self.use_tls)
+            .finish()
     }
 }
 
@@ -66,14 +105,7 @@ impl PgSandbox {
                     FulgorError::ConnectionError(format!("Failed to build Postgres pool: {e}"))
                 })?
         } else {
-            let mut root_store = rustls::RootCertStore::empty();
-            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-
-            let client_config = rustls::ClientConfig::builder()
-                .with_root_certificates(root_store)
-                .with_no_client_auth();
-
-            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(client_config);
+            let tls = build_rustls_connect()?;
             let mgr = Manager::from_config(
                 config,
                 tls,
@@ -89,7 +121,14 @@ impl PgSandbox {
                 })?
         };
 
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            use_tls: !is_ssl_disabled,
+        })
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
+        &self.pool
     }
 
     /// Probes connectivity to the PostgreSQL sandbox by acquiring a connection and executing a ping query.
@@ -123,36 +162,91 @@ impl PgSandbox {
         })?;
 
         let ns = namespace.as_str();
+        let setup_limit = setup_timeout();
 
-        // Transaction and isolation setup
-        client.batch_execute("BEGIN;").await.map_err(|e| {
-            FulgorError::RuntimeError(format!("Failed to start Postgres transaction: {e}"))
-        })?;
+        // Transactional setup bounded by setup_timeout
+        let setup_res = timeout(setup_limit, async {
+            client.batch_execute("BEGIN;").await.map_err(|e| {
+                FulgorError::RuntimeError(format!("Failed to start Postgres transaction: {e}"))
+            })?;
+            Self::setup_schema(&mut client, ns, problem.time_limit_ms, scripts).await
+        })
+        .await;
 
-        let setup_res = Self::setup_schema(&mut client, ns, problem.time_limit_ms, scripts).await;
-        if let Err(err) = setup_res {
-            let _ = client.batch_execute("ROLLBACK;").await;
-            return Err(err);
+        match setup_res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if timeout(Duration::from_secs(2), client.batch_execute("ROLLBACK;"))
+                    .await
+                    .is_err()
+                {
+                    let _ = Object::take(client);
+                }
+                return Err(err);
+            }
+            Err(_) => {
+                let _ = Object::take(client);
+                return Err(FulgorError::Timeout(setup_limit.as_millis() as u64));
+            }
         }
 
         let start_time = Instant::now();
-        let query_res = Self::run_query(&client, verified_sql, problem, dataset).await;
+        let cancel_token = client.cancel_token();
+        let timeout_dur = Duration::from_millis(problem.time_limit_ms);
 
-        let rollback_res = client.batch_execute("ROLLBACK;").await;
-        if let Err(e) = rollback_res {
-            tracing::warn!("Postgres ROLLBACK encountered warning: {e}");
+        let query_res = timeout(
+            timeout_dur,
+            Self::run_query_streaming(&client, verified_sql, problem, dataset),
+        )
+        .await;
+
+        match query_res {
+            Ok(Ok((columns, actual_hashes, actual_preview))) => {
+                if let Err(e) =
+                    timeout(Duration::from_secs(2), client.batch_execute("ROLLBACK;")).await
+                {
+                    tracing::warn!("Postgres ROLLBACK timed out: {e}");
+                    let _ = Object::take(client);
+                }
+                let execution_time_ms = start_time.elapsed().as_millis() as u64;
+                Ok(CollectedResult {
+                    columns,
+                    row_count: actual_hashes.len(),
+                    hashes: actual_hashes,
+                    preview: actual_preview,
+                    execution_time_ms,
+                })
+            }
+            Ok(Err(err)) => {
+                if matches!(err, FulgorError::Timeout(_)) {
+                    let _ = Object::take(client);
+                    return Err(FulgorError::Timeout(problem.time_limit_ms));
+                }
+                if timeout(Duration::from_secs(2), client.batch_execute("ROLLBACK;"))
+                    .await
+                    .is_err()
+                {
+                    let _ = Object::take(client);
+                }
+                Err(err)
+            }
+            Err(_) => {
+                self.dispatch_cancel(&cancel_token).await;
+                // Discard timed-out connection instead of returning mid-stream socket to pool
+                let _ = Object::take(client);
+                Err(FulgorError::Timeout(problem.time_limit_ms))
+            }
         }
+    }
 
-        let (columns, actual_hashes, actual_preview) = query_res?;
-        let execution_time_ms = start_time.elapsed().as_millis() as u64;
-
-        Ok(CollectedResult {
-            columns,
-            row_count: actual_hashes.len(),
-            hashes: actual_hashes,
-            preview: actual_preview,
-            execution_time_ms,
-        })
+    async fn dispatch_cancel(&self, cancel_token: &tokio_postgres::CancelToken) {
+        if self.use_tls {
+            if let Ok(tls) = build_rustls_connect() {
+                let _ = timeout(Duration::from_secs(2), cancel_token.cancel_query(tls)).await;
+            }
+        } else {
+            let _ = timeout(Duration::from_secs(2), cancel_token.cancel_query(NoTls)).await;
+        }
     }
 
     async fn setup_schema(
@@ -161,12 +255,15 @@ impl PgSandbox {
         time_limit_ms: u64,
         scripts: &DatasetScripts,
     ) -> Result<(), FulgorError> {
+        let parsed_ns = Namespace::parse(ns)?;
+        let ns_str = parsed_ns.as_str();
+
         // Enforce per-transaction localized search_path, date format, and timeout backstop
         let prologue = format!(
-            "SET LOCAL search_path = \"{ns}\";\n\
+            "SET LOCAL search_path = \"{ns_str}\";\n\
              SET LOCAL DateStyle = 'ISO, YMD';\n\
              SET LOCAL statement_timeout = {};\n\
-             CREATE SCHEMA \"{ns}\";",
+             CREATE SCHEMA \"{ns_str}\";",
             time_limit_ms.saturating_add(1500)
         );
 
@@ -174,18 +271,14 @@ impl PgSandbox {
             FulgorError::RuntimeError(format!("Failed to initialize Postgres schema: {e}"))
         })?;
 
-        let rendered_ddl = scripts
-            .ddl
-            .render(&Namespace::parse(ns)?, Dialect::Postgres);
+        let rendered_ddl = scripts.ddl.render(&parsed_ns, Dialect::Postgres);
         if !rendered_ddl.trim().is_empty() {
             client.batch_execute(&rendered_ddl).await.map_err(|e| {
                 FulgorError::RuntimeError(format!("Postgres DDL execution failed: {e}"))
             })?;
         }
 
-        let rendered_seed = scripts
-            .seed
-            .render(&Namespace::parse(ns)?, Dialect::Postgres);
+        let rendered_seed = scripts.seed.render(&parsed_ns, Dialect::Postgres);
         if !rendered_seed.trim().is_empty() {
             client.batch_execute(&rendered_seed).await.map_err(|e| {
                 FulgorError::RuntimeError(format!("Postgres seed execution failed: {e}"))
@@ -195,18 +288,14 @@ impl PgSandbox {
         Ok(())
     }
 
-    async fn run_query(
+    async fn run_query_streaming(
         client: &Object,
         verified_sql: &VerifiedSql,
         problem: &ProblemSpec,
-        _dataset: &DatasetSpec,
+        dataset: &DatasetSpec,
     ) -> Result<(Vec<String>, Vec<u64>, Option<Vec<Vec<String>>>), FulgorError> {
-        let cancel_token = client.cancel_token();
-        let timeout_dur = Duration::from_millis(problem.time_limit_ms);
-
         let query_to_run = match problem.mode {
             ProblemMode::DmlMutation => {
-                // Execute student mutation statement first
                 client
                     .batch_execute(verified_sql.as_str())
                     .await
@@ -223,41 +312,43 @@ impl PgSandbox {
             ProblemMode::QueryOnly => verified_sql.as_str(),
         };
 
-        let query_fut = client.query(query_to_run, &[]);
+        let stmt = client
+            .prepare(query_to_run)
+            .await
+            .map_err(|e| Self::map_pg_error(&e))?;
 
-        let rows = tokio::select! {
-            res = query_fut => res.map_err(|e| Self::map_pg_error(&e))?,
-            _ = tokio::time::sleep(timeout_dur) => {
-                let _ = cancel_token.cancel_query(NoTls).await;
-                return Err(FulgorError::Timeout(problem.time_limit_ms));
-            }
-        };
-
-        if rows.len() > problem.max_rows_limit {
-            return Err(FulgorError::OutputLimitExceeded(format!(
-                "Output exceeded limit of {} rows",
-                problem.max_rows_limit
-            )));
-        }
-
-        let columns: Vec<String> = if rows.is_empty() {
-            Vec::new()
-        } else {
-            rows[0]
-                .columns()
-                .iter()
-                .map(|c| c.name().to_string())
-                .collect()
-        };
-
+        let columns: Vec<String> = stmt
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect();
         let col_count = columns.len();
-        let mut actual_hashes = Vec::with_capacity(rows.len());
-        let mut actual_preview = Some(Vec::with_capacity(20.min(rows.len())));
+
+        let params: [&(dyn tokio_postgres::types::ToSql + Sync); 0] = [];
+        let row_stream = client
+            .query_raw(&stmt, params)
+            .await
+            .map_err(|e| Self::map_pg_error(&e))?;
+        futures_util::pin_mut!(row_stream);
+
+        let mut actual_hashes = Vec::new();
+        let mut actual_preview = dataset.is_public.then(Vec::new);
         let mut row_buf = FastRowBuffer::new();
 
-        for (idx, row) in rows.iter().enumerate() {
+        while let Some(row) = row_stream
+            .try_next()
+            .await
+            .map_err(|e| Self::map_pg_error(&e))?
+        {
+            if actual_hashes.len() >= problem.max_rows_limit {
+                return Err(FulgorError::OutputLimitExceeded(format!(
+                    "Output exceeded limit of {} rows",
+                    problem.max_rows_limit
+                )));
+            }
+
             row_buf.clear();
-            let need_preview = idx < 20;
+            let need_preview = actual_preview.as_ref().is_some_and(|p| p.len() < 20);
             let mut preview_row = if need_preview {
                 Vec::with_capacity(col_count)
             } else {
@@ -266,7 +357,7 @@ impl PgSandbox {
 
             for col_idx in 0..col_count {
                 Self::decode_cell(
-                    row,
+                    &row,
                     col_idx,
                     &mut row_buf,
                     problem.float_epsilon,
@@ -386,8 +477,7 @@ impl PgSandbox {
             }
             Type::NUMERIC => {
                 if let Some(dec) = row.get::<_, Option<rust_decimal::Decimal>>(col_idx) {
-                    let f = dec.to_f64().unwrap_or(0.0);
-                    let num = canonical_numeric(f, float_epsilon)?;
+                    let num = canonicalize_pg_decimal(dec, float_epsilon)?;
                     row_buf.push_num(num);
                     if need_preview {
                         preview_row.push(dec.to_string());
@@ -532,7 +622,8 @@ pub async fn run_postgres_sandbox(
     connection_string: &str,
 ) -> Result<VerificationOutput, FulgorError> {
     let sandbox = PgSandbox::from_url(connection_string, 4)?;
-    let namespace = Namespace::new();
+    let namespace =
+        Namespace::parse(&dataset.schema_namespace).unwrap_or_else(|_| Namespace::new());
     let scripts = DatasetScripts::from_dataset(&dataset);
     let collected = sandbox
         .collect(&verified_sql, &problem, &dataset, &scripts, &namespace)
@@ -547,4 +638,31 @@ pub async fn run_postgres_sandbox(
         collected.execution_time_ms,
     );
     Ok(output)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn test_pg_decimal_canonical_parity() {
+        let dec_100 = rust_decimal::Decimal::from_str("100.00").unwrap();
+        let int_100 = canonical_numeric_i128(100, 1e-6).unwrap();
+        assert_eq!(canonicalize_pg_decimal(dec_100, 1e-6).unwrap(), int_100);
+
+        let dec_half = rust_decimal::Decimal::from_str("0.0500").unwrap();
+        let float_half = canonical_numeric(0.05, 1e-6).unwrap();
+        assert_eq!(canonicalize_pg_decimal(dec_half, 1e-6).unwrap(), float_half);
+
+        let dec_neg = rust_decimal::Decimal::from_str("-1234.5600").unwrap();
+        let float_neg = canonical_numeric(-1234.56, 1e-6).unwrap();
+        assert_eq!(canonicalize_pg_decimal(dec_neg, 1e-6).unwrap(), float_neg);
+    }
+
+    #[test]
+    fn test_pg_tls_provider_builds_cleanly() {
+        assert!(build_rustls_connect().is_ok());
+    }
 }

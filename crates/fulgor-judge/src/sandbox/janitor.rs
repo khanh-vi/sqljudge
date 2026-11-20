@@ -134,6 +134,34 @@ impl Janitor {
 
         Ok(dropped_count)
     }
+
+    /// Spawns the background janitor sweep loop targeting configured sandbox pools.
+    #[must_use]
+    pub fn spawn(
+        self,
+        endpoints: std::sync::Arc<crate::sandbox::SandboxEndpoints>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(self.config.interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip immediate boot tick so pools can warm up cleanly.
+            ticker.tick().await;
+
+            loop {
+                ticker.tick().await;
+                if let Some(ref pg) = endpoints.pg {
+                    if let Err(err) = self.sweep_postgres(pg.pool()).await {
+                        tracing::warn!("Janitor Postgres sweep error: {err}");
+                    }
+                }
+                if let Some(ref mysql) = endpoints.mysql {
+                    if let Err(err) = self.sweep_mysql(mysql.pool()).await {
+                        tracing::warn!("Janitor MySQL sweep error: {err}");
+                    }
+                }
+            }
+        })
+    }
 }
 
 #[cfg(test)]

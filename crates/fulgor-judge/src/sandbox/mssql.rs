@@ -4,8 +4,8 @@ use crate::diff::FastRowBuffer;
 use crate::sandbox::script::CollectedResult;
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
-    canonical_numeric, canonical_numeric_i128, canonicalize_str, format_canonical_time,
-    DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec, VerificationOutput,
+    canonical_numeric, canonical_numeric_i128, format_canonical_time, DatasetSpec, Dialect,
+    FulgorError, ProblemMode, ProblemSpec, VerificationOutput,
 };
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
@@ -18,6 +18,15 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_PROLOGUE: &str = "SET LANGUAGE us_english; SET DATEFORMAT dmy; SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 2000;";
 
+fn setup_timeout() -> Duration {
+    let ms = std::env::var("SANDBOX_SETUP_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(10_000)
+        .clamp(1_000, 60_000);
+    Duration::from_millis(ms)
+}
+
 type MssqlClient = Client<Compat<TcpStream>>;
 
 /// Splits a T-SQL script into discrete execution batches separated by standalone `GO` lines.
@@ -29,7 +38,7 @@ pub fn split_go_batches<'a>(script: &'a str) -> Result<Vec<Cow<'a, str>>, Fulgor
     let mut current_batch = String::new();
 
     for line in script.lines() {
-        if let Some(repeat_count) = parse_go_line(line) {
+        if let Some(repeat_count) = parse_go_line(line)? {
             let trimmed = current_batch.trim();
             if !trimmed.is_empty() {
                 for _ in 0..repeat_count {
@@ -53,41 +62,41 @@ pub fn split_go_batches<'a>(script: &'a str) -> Result<Vec<Cow<'a, str>>, Fulgor
     Ok(batches)
 }
 
-fn parse_go_line(line: &str) -> Option<usize> {
+fn parse_go_line(line: &str) -> Result<Option<usize>, FulgorError> {
     let trimmed = line.trim();
-    if trimmed.len() < 2 {
-        return None;
-    }
-
-    let (prefix, rest) = trimmed.split_at(2);
+    let Some(prefix) = trimmed.get(..2) else {
+        return Ok(None);
+    };
     if !prefix.eq_ignore_ascii_case("GO") {
-        return None;
+        return Ok(None);
     }
 
-    let rest = rest.trim_start();
-    if rest.is_empty() || rest.starts_with("--") {
-        return Some(1);
+    let rest = &trimmed[2..];
+    if rest.is_empty() {
+        return Ok(Some(1));
     }
 
-    // Try parsing repeat count
-    let count_token = if let Some(idx) = rest.find("--") {
-        &rest[..idx]
-    } else {
-        rest
-    }
-    .trim();
-
-    if count_token.is_empty() {
-        return Some(1);
+    // Must be followed by whitespace or `--` comment to avoid matching `GOTO`, `GO123`, `go_live`
+    if !rest.starts_with(char::is_whitespace) && !rest.starts_with("--") {
+        return Ok(None);
     }
 
-    if let Ok(count) = count_token.parse::<usize>() {
-        if count >= 1 {
-            return Some(count.min(100));
+    let before_comment = rest.split("--").next().unwrap_or("").trim();
+    if before_comment.is_empty() {
+        return Ok(Some(1));
+    }
+
+    match before_comment.parse::<usize>() {
+        Ok(count) => {
+            if count == 0 || count > 100 {
+                return Err(FulgorError::ConfigurationError(format!(
+                    "Invalid GO batch repeat count {count}: must be between 1 and 100"
+                )));
+            }
+            Ok(Some(count))
         }
+        Err(_) => Ok(None),
     }
-
-    None
 }
 
 fn validate_schema_namespace(namespace: &str) -> Result<(), FulgorError> {
@@ -115,47 +124,56 @@ pub async fn run_mssql_sandbox_collected(
 ) -> Result<CollectedResult, FulgorError> {
     validate_schema_namespace(&dataset.schema_namespace)?;
     let start = Instant::now();
+    let setup_limit = setup_timeout();
+
     let mut client = timeout(CONNECTION_TIMEOUT, connect(connection_string))
         .await
         .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))??;
 
-    // 1. Session prologue and isolated schema creation (outside transaction)
-    timeout(CONNECTION_TIMEOUT, async {
+    // 1. Atomic transactional sandbox setup (prologue + schema creation + DDL + seed)
+    let setup_res = timeout(setup_limit, async {
         execute_batch(&mut client, SESSION_PROLOGUE).await?;
-        let create_schema_sql = format!(
-            "IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'{ns}') EXEC('CREATE SCHEMA [{ns}]');",
-            ns = dataset.schema_namespace
-        );
-        execute_batch(&mut client, &create_schema_sql).await
-    })
-    .await
-    .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))??;
-
-    // 2. Setup DDL & Seed scripts inside Transaction
-    timeout(CONNECTION_TIMEOUT, async {
         execute_batch(&mut client, "BEGIN TRANSACTION").await?;
+        let create_schema_sql = format!("CREATE SCHEMA [{ns}]", ns = dataset.schema_namespace);
+        execute_batch(&mut client, &create_schema_sql).await?;
         execute_script(&mut client, &dataset.ddl_script).await?;
         execute_script(&mut client, &dataset.seed_script).await
     })
-    .await
-    .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))??;
+    .await;
 
-    // 3. Determine query to execute and run within bounded timeout
-    let query_to_run = match problem.mode {
-        ProblemMode::DmlMutation => {
-            execute_batch(&mut client, verified_sql.as_str()).await?;
-            problem
-                .verification_query_for(Dialect::Mssql)
-                .ok_or_else(|| {
-                    FulgorError::ConfigurationError(
-                        "DML problem missing verification query for MSSQL".to_string(),
-                    )
-                })?
+    match setup_res {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let _ = timeout(
+                Duration::from_secs(2),
+                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+            )
+            .await;
+            drop(client);
+            return Err(err);
         }
-        ProblemMode::QueryOnly => verified_sql.as_str(),
-    };
+        Err(_) => {
+            drop(client);
+            return Err(FulgorError::Timeout(setup_limit.as_millis() as u64));
+        }
+    }
 
-    let (columns, hashes, preview) = timeout(Duration::from_millis(problem.time_limit_ms), async {
+    // 2. Bounded execution covering DML mutation (if any), first token, and full row drain
+    let exec_res = timeout(Duration::from_millis(problem.time_limit_ms), async {
+        let query_to_run = match problem.mode {
+            ProblemMode::DmlMutation => {
+                execute_batch(&mut client, verified_sql.as_str()).await?;
+                problem
+                    .verification_query_for(Dialect::Mssql)
+                    .ok_or_else(|| {
+                        FulgorError::ConfigurationError(
+                            "DML problem missing verification query for MSSQL".to_string(),
+                        )
+                    })?
+            }
+            ProblemMode::QueryOnly => verified_sql.as_str(),
+        };
+
         let mut stream = client
             .simple_query(query_to_run)
             .await
@@ -163,27 +181,42 @@ pub async fn run_mssql_sandbox_collected(
 
         collect_query(&mut stream, &problem, &dataset).await
     })
-    .await
-    .map_err(|_| FulgorError::Timeout(problem.time_limit_ms))??;
+    .await;
 
-    // 4. Rollback transaction and drop isolated schema
-    let _ = execute_batch(&mut client, "ROLLBACK TRANSACTION").await;
-    let drop_schema_sql = format!(
-        "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'{ns}') EXEC('DROP SCHEMA [{ns}]');",
-        ns = dataset.schema_namespace
-    );
-    let _ = execute_batch(&mut client, &drop_schema_sql).await;
+    match exec_res {
+        Ok(Ok((columns, hashes, preview))) => {
+            let _ = timeout(
+                Duration::from_secs(2),
+                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+            )
+            .await;
+            drop(client);
 
-    let row_count = hashes.len();
-    let elapsed = start.elapsed().as_millis() as u64;
-
-    Ok(CollectedResult {
-        columns,
-        row_count,
-        hashes,
-        preview,
-        execution_time_ms: elapsed,
-    })
+            let row_count = hashes.len();
+            let elapsed = start.elapsed().as_millis() as u64;
+            Ok(CollectedResult {
+                columns,
+                row_count,
+                hashes,
+                preview,
+                execution_time_ms: elapsed,
+            })
+        }
+        Ok(Err(err)) => {
+            let _ = timeout(
+                Duration::from_secs(2),
+                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+            )
+            .await;
+            drop(client);
+            Err(err)
+        }
+        Err(_) => {
+            // Drop TCP stream immediately on timeout to abort query and roll back schema atomically
+            drop(client);
+            Err(FulgorError::Timeout(problem.time_limit_ms))
+        }
+    }
 }
 
 /// Executes one verified statement using an isolated, dedicated Azure SQL session.
@@ -327,8 +360,12 @@ fn push_value<'a>(
             row.push_num(n);
         }
         ColumnData::String(Some(value)) => {
-            let s_canon = canonicalize_str(value, trim_trailing_space);
-            row.push_bytes(s_canon);
+            let s_canon = if trim_trailing_space {
+                value.trim_end()
+            } else {
+                value.as_ref()
+            };
+            row.push_text(s_canon)?;
         }
         ColumnData::Numeric(Some(value)) => {
             let parsed = value.to_string().parse::<f64>().map_err(|_| {
@@ -401,10 +438,10 @@ fn push_value<'a>(
         | ColumnData::Binary(None) => {
             row.push_null();
         }
-        _ => {
+        ColumnData::Xml(_) => {
             return Err(FulgorError::RuntimeError(
-                "Unsupported MSSQL result type".into(),
-            ))
+                "Unsupported MSSQL result column type: XML".into(),
+            ));
         }
     }
     Ok(())
@@ -589,11 +626,40 @@ mod tests {
 
     #[test]
     fn test_parse_go_line_ignores_non_go() {
-        assert_eq!(parse_go_line("SELECT * FROM GOTO_TABLE;"), None);
-        assert_eq!(parse_go_line("GO"), Some(1));
-        assert_eq!(parse_go_line("go   -- comment"), Some(1));
-        assert_eq!(parse_go_line("GO 5"), Some(5));
-        assert_eq!(parse_go_line("GO 150"), Some(100));
+        assert_eq!(parse_go_line("SELECT * FROM GOTO_TABLE;").unwrap(), None);
+        assert_eq!(parse_go_line("GOTO label").unwrap(), None);
+        assert_eq!(parse_go_line("GO123").unwrap(), None);
+        assert_eq!(parse_go_line("go_live").unwrap(), None);
+        assert_eq!(parse_go_line("GO").unwrap(), Some(1));
+        assert_eq!(parse_go_line("go   -- comment").unwrap(), Some(1));
+        assert_eq!(parse_go_line("GO 5").unwrap(), Some(5));
+        assert!(matches!(
+            parse_go_line("GO 0"),
+            Err(FulgorError::ConfigurationError(_))
+        ));
+        assert!(matches!(
+            parse_go_line("GO 150"),
+            Err(FulgorError::ConfigurationError(_))
+        ));
+    }
+
+    #[test]
+    fn string_cell_matches_fast_row_buffer_push_text() {
+        let data = ColumnData::String(Some(Cow::Borrowed("Alice  ")));
+        let mut mssql_row = FastRowBuffer::new();
+        push_value(&mut mssql_row, &data, 1e-6, true).unwrap();
+
+        let mut expected_row = FastRowBuffer::new();
+        expected_row.push_text("Alice").unwrap();
+
+        assert_eq!(mssql_row.finish(), expected_row.finish());
+    }
+
+    #[test]
+    fn session_prologue_sets_language_before_dateformat() {
+        let lang_idx = SESSION_PROLOGUE.find("SET LANGUAGE").unwrap();
+        let df_idx = SESSION_PROLOGUE.find("SET DATEFORMAT").unwrap();
+        assert!(lang_idx < df_idx);
     }
 
     #[test]

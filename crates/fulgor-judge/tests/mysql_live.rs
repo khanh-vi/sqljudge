@@ -16,7 +16,7 @@ fn get_mysql_url() -> Option<String> {
         .ok()
 }
 
-fn create_sample_spec() -> (ProblemSpec, DatasetSpec) {
+fn create_sample_spec(schema_namespace: &str) -> (ProblemSpec, DatasetSpec) {
     let problem = ProblemSpec {
         id: 301,
         slug: "mysql-parity".to_string(),
@@ -45,7 +45,7 @@ fn create_sample_spec() -> (ProblemSpec, DatasetSpec) {
         id: 1,
         problem_id: 301,
         dialect: Dialect::Mysql,
-        schema_namespace: "sample".to_string(),
+        schema_namespace: schema_namespace.to_string(),
         is_public: true,
         weight_score: 100,
         ddl_script: "CREATE TABLE Employees (id INT PRIMARY KEY, name VARCHAR(100), Department VARCHAR(100));".to_string(),
@@ -66,9 +66,10 @@ async fn accepts_parity_query() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = fulgor_judge::Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees WHERE id = 1";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, "sample").unwrap();
+    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, ns.as_str()).unwrap();
 
     let out = run_mysql_sandbox(verified, problem, dataset, &url)
         .await
@@ -86,9 +87,10 @@ async fn wrong_answer_on_missing_where() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = fulgor_judge::Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, "sample").unwrap();
+    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, ns.as_str()).unwrap();
 
     let out = run_mysql_sandbox(verified, problem, dataset, &url)
         .await
@@ -106,11 +108,12 @@ async fn tle_cross_join_under_time_limit_plus_500ms() {
         return;
     };
 
-    let (mut problem, dataset) = create_sample_spec();
+    let ns = fulgor_judge::Namespace::new();
+    let (mut problem, dataset) = create_sample_spec(ns.as_str());
     problem.time_limit_ms = 500;
 
     let query = "SELECT e1.name FROM Employees e1 CROSS JOIN Employees e2";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, "sample").unwrap();
+    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, ns.as_str()).unwrap();
 
     let start = Instant::now();
     let res = run_mysql_sandbox(verified, problem, dataset, &url).await;
@@ -130,9 +133,10 @@ async fn no_sj_schema_left() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = fulgor_judge::Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees WHERE id = 1";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, "sample").unwrap();
+    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Mysql, ns.as_str()).unwrap();
 
     let _ = run_mysql_sandbox(verified, problem, dataset, &url).await;
 

@@ -4,7 +4,7 @@
 use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec, Verdict};
 use fulgor_judge::sandbox::postgres::run_postgres_sandbox;
-use fulgor_judge::FastRowBuffer;
+use fulgor_judge::{FastRowBuffer, Namespace};
 use std::env;
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ fn get_pg_url() -> Option<String> {
         .ok()
 }
 
-fn create_sample_spec() -> (ProblemSpec, DatasetSpec) {
+fn create_sample_spec(namespace: &str) -> (ProblemSpec, DatasetSpec) {
     let problem = ProblemSpec {
         id: 201,
         slug: "pg-parity".to_string(),
@@ -43,7 +43,7 @@ fn create_sample_spec() -> (ProblemSpec, DatasetSpec) {
         id: 1,
         problem_id: 201,
         dialect: Dialect::Postgres,
-        schema_namespace: "sample".to_string(),
+        schema_namespace: namespace.to_string(),
         is_public: true,
         weight_score: 100,
         ddl_script: "CREATE TABLE Employees (id INT PRIMARY KEY, name VARCHAR(100), Department VARCHAR(100));".to_string(),
@@ -64,9 +64,11 @@ async fn accepts_parity_query() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees WHERE id = 1";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Postgres, "sample").unwrap();
+    let (verified, _) =
+        verify_and_rewrite(query, &problem, Dialect::Postgres, ns.as_str()).unwrap();
 
     let out = run_postgres_sandbox(verified, problem, dataset, &url)
         .await
@@ -84,9 +86,11 @@ async fn wrong_answer_on_missing_where() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Postgres, "sample").unwrap();
+    let (verified, _) =
+        verify_and_rewrite(query, &problem, Dialect::Postgres, ns.as_str()).unwrap();
 
     let out = run_postgres_sandbox(verified, problem, dataset, &url)
         .await
@@ -104,17 +108,18 @@ async fn tle_cross_join_under_time_limit_plus_500ms() {
         return;
     };
 
-    let (mut problem, dataset) = create_sample_spec();
+    let ns = Namespace::new();
+    let (mut problem, dataset) = create_sample_spec(ns.as_str());
     problem.time_limit_ms = 500;
 
     let query = "SELECT e1.name FROM Employees e1 CROSS JOIN Employees e2";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Postgres, "sample").unwrap();
+    let (verified, _) =
+        verify_and_rewrite(query, &problem, Dialect::Postgres, ns.as_str()).unwrap();
 
     let start = Instant::now();
     let res = run_postgres_sandbox(verified, problem, dataset, &url).await;
     let elapsed = start.elapsed();
 
-    // Either completed or timed out
     println!("Postgres query elapsed: {:?}", elapsed);
     if let Err(FulgorError::Timeout(limit)) = res {
         assert_eq!(limit, 500);
@@ -129,9 +134,11 @@ async fn no_sj_schema_left() {
         return;
     };
 
-    let (problem, dataset) = create_sample_spec();
+    let ns = Namespace::new();
+    let (problem, dataset) = create_sample_spec(ns.as_str());
     let query = "SELECT id, name, Department FROM Employees WHERE id = 1";
-    let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Postgres, "sample").unwrap();
+    let (verified, _) =
+        verify_and_rewrite(query, &problem, Dialect::Postgres, ns.as_str()).unwrap();
 
     let _ = run_postgres_sandbox(verified, problem, dataset, &url).await;
 

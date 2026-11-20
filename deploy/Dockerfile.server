@@ -9,11 +9,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy workspace manifests
+# Copy workspace manifests and database migrations (embedded at compile time)
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY compiler/ compiler/
 COPY backend/ backend/
+COPY migrations/ migrations/
 
 # Build optimized release binary
 RUN cargo build --release --bin sqljudge-server
@@ -27,9 +28,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
     curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --create-home --uid 10001 sqljudge
 
 COPY --from=builder /app/target/release/sqljudge-server /app/sqljudge-server
+RUN chown sqljudge:sqljudge /app/sqljudge-server
+
+USER sqljudge
 
 EXPOSE 8080
 

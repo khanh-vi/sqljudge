@@ -16,9 +16,9 @@ bb8-tiberius = { workspace = true }
 tokio-postgres = { workspace = true }
 deadpool-postgres = { workspace = true }
 rust_decimal = { version = "1.0", features = ["db-postgres"] }
-tokio-postgres-rustls = "0.12"
-rustls = "0.23"
-webpki-roots = "0.26"
+tokio-postgres-rustls = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 mysql_async = { workspace = true }
 xxhash-rust = { workspace = true }
 futures-util = { workspace = true }
