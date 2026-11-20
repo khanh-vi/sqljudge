@@ -400,3 +400,312 @@ async fn public_dry_run_rejects_mssql_before_execution() {
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn security_headers_present_on_health_and_api() {
+    let app = setup_test_app();
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::OK);
+    let headers = res.headers();
+    assert_eq!(
+        headers
+            .get("strict-transport-security")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "max-age=31536000; includeSubDomains"
+    );
+    assert_eq!(
+        headers
+            .get("x-content-type-options")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "nosniff"
+    );
+    assert_eq!(
+        headers.get("x-frame-options").unwrap().to_str().unwrap(),
+        "DENY"
+    );
+    assert_eq!(
+        headers
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "default-src 'none'; frame-ancestors 'none'"
+    );
+}
+
+#[tokio::test]
+async fn source_code_exceeding_64kib_returns_413_source_too_large() {
+    let app = setup_test_app();
+    let oversized_sql = format!("SELECT id FROM Employees; -- {}", "a".repeat(65_536 + 64));
+    let payload = serde_json::json!({
+        "dialect": "sqlite",
+        "source_code": oversized_sql
+    });
+
+    let dry_run_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/problems/engineering-staff-roster/run")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(dry_run_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = dry_run_res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error_code"], "SOURCE_TOO_LARGE");
+
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let sub_payload = serde_json::json!({
+        "problem_id": 1,
+        "dialect": "sqlite",
+        "source_code": format!("SELECT id FROM Employees; -- {}", "b".repeat(65_536 + 64))
+    });
+    let sub_res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/submissions")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(sub_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(sub_res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let sub_bytes = sub_res.into_body().collect().await.unwrap().to_bytes();
+    let sub_json: serde_json::Value = serde_json::from_slice(&sub_bytes).unwrap();
+    assert_eq!(sub_json["error_code"], "SOURCE_TOO_LARGE");
+}
+
+#[tokio::test]
+async fn submissions_privacy_redaction_and_stream_authorization() {
+    let (job_tx, _job_rx) = flume::bounded::<SubmissionJob>(100);
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state);
+    let owner_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let other_member_token = create_jwt(4, "student_mai", UserRole::Member).unwrap();
+    let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    let sub_payload = serde_json::json!({
+        "problem_id": 1,
+        "dialect": "sqlite",
+        "source_code": "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering';"
+    });
+
+    let submit_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/submissions")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(sub_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(submit_res.status(), StatusCode::OK);
+    let submit_bytes = submit_res.into_body().collect().await.unwrap().to_bytes();
+    let submit_json: serde_json::Value = serde_json::from_slice(&submit_bytes).unwrap();
+    let sub_id = submit_json["submission_id"].as_i64().unwrap();
+
+    // 1. Other member sees redacted source_code ("") on GET /api/v1/submissions/:id
+    let other_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submissions/{sub_id}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {other_member_token}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_get.status(), StatusCode::OK);
+    let other_bytes = other_get.into_body().collect().await.unwrap().to_bytes();
+    let other_json: serde_json::Value = serde_json::from_slice(&other_bytes).unwrap();
+    assert_eq!(other_json["source_code"], "");
+    assert!(other_json["submitter_ip"].is_null());
+
+    // 2. Owner sees own source_code
+    let owner_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submissions/{sub_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_get.status(), StatusCode::OK);
+    let owner_bytes = owner_get.into_body().collect().await.unwrap().to_bytes();
+    let owner_json: serde_json::Value = serde_json::from_slice(&owner_bytes).unwrap();
+    assert!(owner_json["source_code"]
+        .as_str()
+        .unwrap()
+        .contains("Employees"));
+
+    // 3. Admin sees source_code on list
+    let admin_list = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/submissions")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_list.status(), StatusCode::OK);
+    let list_bytes = admin_list.into_body().collect().await.unwrap().to_bytes();
+    let list_json: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+    assert!(list_json[0]["source_code"]
+        .as_str()
+        .unwrap()
+        .contains("Employees"));
+
+    // 4. Other member gets 403 on SSE /stream
+    let forbidden_stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submissions/{sub_id}/stream"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {other_member_token}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbidden_stream.status(), StatusCode::FORBIDDEN);
+
+    // 5. Owner can authenticate SSE /stream via ?token= query parameter
+    let owner_stream = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/submissions/{sub_id}/stream?token={owner_token}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_stream.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn password_protected_contest_and_environment_schema_routes() {
+    let app = setup_test_app();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member_token = create_jwt(99, "new_student", UserRole::Member).unwrap();
+
+    let create_payload = serde_json::json!({
+        "title": "Secret Lab Exam",
+        "slug": "secret-lab-exam",
+        "description_md": "Protected room",
+        "rule_type": "icpc",
+        "allowed_dialects": ["sqlite"],
+        "start_time": "2025-01-01T00:00:00Z",
+        "end_time": "2028-01-01T00:00:00Z",
+        "penalty_minutes": 20,
+        "problem_ids": [1],
+        "access_password": "UIT-Lab-Password-2026"
+    });
+    let create_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/contests")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+
+    let bad_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/contests/secret-lab-exam/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "access_password": "wrong" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_join.status(), StatusCode::FORBIDDEN);
+    let bad_bytes = bad_join.into_body().collect().await.unwrap().to_bytes();
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad_bytes).unwrap();
+    assert_eq!(bad_json["error_code"], "INVALID_CONTEST_PASSWORD");
+
+    let ok_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/contests/secret-lab-exam/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "access_password": "UIT-Lab-Password-2026" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_join.status(), StatusCode::OK);
+
+    let schema_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/environments/corporate-hr/schema")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(schema_res.status(), StatusCode::OK);
+    let schema_bytes = schema_res.into_body().collect().await.unwrap().to_bytes();
+    let schema_json: serde_json::Value = serde_json::from_slice(&schema_bytes).unwrap();
+    assert_eq!(schema_json["tables"][0]["name"], "Employees");
+}

@@ -14,8 +14,16 @@ export default function SubmissionDetailPage() {
   const provider = getDataProvider();
   const [copied, setCopied] = React.useState(false);
   const { data, loading } = useAsync(async () => {
-    const [subs, problems] = await Promise.all([provider.getSubmissions(1000), provider.getProblems()]);
-    const sub = subs.find((s) => String(s.id) === id) ?? null;
+    const numericId = Number(id);
+    const [directSub, problems] = await Promise.all([
+      Number.isFinite(numericId) ? provider.getSubmissionById(numericId) : Promise.resolve(null),
+      provider.getProblems(),
+    ]);
+    let sub = directSub;
+    if (!sub) {
+      const subs = await provider.getSubmissions(200);
+      sub = subs.find((s) => String(s.id) === id) ?? null;
+    }
     return { sub, problem: sub ? problems.find((p) => p.id === sub.problem_id) ?? null : null };
   }, [id]);
 
@@ -62,10 +70,18 @@ export default function SubmissionDetailPage() {
 
       <div className="two-col">
         <div>
-          <div className="code-view">
-            <button type="button" className="btn btn-sm copy" onClick={copy}><Copy />{copied ? 'Đã chép' : 'Sao chép'}</button>
-            <pre>{sub.source_code}</pre>
-          </div>
+          {sub.source_code ? (
+            <div className="code-view">
+              <button type="button" className="btn btn-sm copy" onClick={copy}><Copy />{copied ? 'Đã chép' : 'Sao chép'}</button>
+              <pre>{sub.source_code}</pre>
+            </div>
+          ) : (
+            <div className="card">
+              <div className="card-body muted">
+                Ma nguon cua bai nop nay duoc an de bao ve quyen rieng tu thi sinh.
+              </div>
+            </div>
+          )}
           {sub.error_message && <p className="error" style={{ marginTop: '1rem' }}>{sub.error_message}</p>}
           {sub.diff_payload && (
             <>

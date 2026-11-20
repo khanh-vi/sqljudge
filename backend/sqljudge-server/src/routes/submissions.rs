@@ -1,7 +1,7 @@
-//! Submission handling, rate limiting enforcement, and real-time SSE streaming.
+//! Submission handling, privacy redaction, rate limiting enforcement, and real-time SSE streaming.
 
 use axum::{
-    extract::{ConnectInfo, Path, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::sse::{Event, KeepAlive, Sse},
     Json,
@@ -15,9 +15,10 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, OptionalAuthUser};
+use crate::errors::source_too_large_error;
 use crate::models::SubmissionRecord;
-use crate::security::RateLimitVerdict;
+use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::{AppState, SubmissionJob};
 
 #[derive(Debug, Deserialize)]
@@ -35,25 +36,29 @@ pub struct SubmitSolutionResponse {
     pub message: Option<String>,
 }
 
-fn extract_client_ip(
-    headers: &HeaderMap,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
-) -> Option<String> {
-    if let Some(cf_ip) = headers
-        .get("cf-connecting-ip")
-        .and_then(|v| v.to_str().ok())
-    {
-        return Some(cf_ip.to_string());
-    }
-    if let Some(forwarded) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = forwarded.split(',').next() {
-            return Some(first.trim().to_string());
-        }
-    }
-    connect_info.map(|ci| ci.0.ip().to_string())
+#[derive(Debug, Deserialize)]
+pub struct ListSubmissionsQuery {
+    pub limit: Option<usize>,
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
+
+fn redact_submission_for_viewer(
+    mut rec: SubmissionRecord,
+    viewer: Option<&AuthUser>,
+) -> SubmissionRecord {
+    let can_view_code =
+        viewer.is_some_and(|u| u.id == rec.user_id || u.role.is_subadmin_or_higher());
+    if !can_view_code {
+        rec.source_code = String::new();
+        rec.ast_fingerprint = None;
+    }
+    let can_view_ip = viewer.is_some_and(|u| u.role.is_subadmin_or_higher());
+    if !can_view_ip {
+        rec.submitter_ip = None;
+    }
+    rec
+}
 
 /// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.
 pub async fn submit_solution(
@@ -64,20 +69,10 @@ pub async fn submit_solution(
     Json(payload): Json<SubmitSolutionRequest>,
 ) -> Result<Json<SubmitSolutionResponse>, (StatusCode, Json<serde_json::Value>)> {
     if payload.source_code.len() > MAX_SOURCE_CODE_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error_code": "SOURCE_TOO_LARGE",
-                "message": format!(
-                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
-                    MAX_SOURCE_CODE_BYTES,
-                    MAX_SOURCE_CODE_BYTES / 1024
-                ),
-            })),
-        ));
+        return Err(source_too_large_error());
     }
 
-    let client_ip = extract_client_ip(&headers, connect_info);
+    let client_ip = extract_trusted_client_ip(&headers, connect_info.map(|c| c.0));
 
     // 1. Multi-Tier Anti-Bot & Rate Limiting Enforcement
     match state
@@ -328,36 +323,60 @@ pub async fn submit_solution(
     }))
 }
 
-/// GET /api/v1/submissions/:id/stream — SSE real-time grading progress.
+/// GET /api/v1/submissions/:id/stream — SSE real-time grading progress (authorized owner or staff).
 pub async fn stream_submission_verdicts(
+    auth_user: AuthUser,
     Path(id): Path<i64>,
     State(state): State<AppState>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let mut rx = state.event_broadcaster.subscribe();
-
-    // Check if the submission already terminated before connection or subscription
-    let initial_rec = if let Some(ref db) = state.db {
-        db.get_submission_by_id(id).await.ok().flatten()
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<serde_json::Value>)>
+{
+    let rec = if let Some(ref db) = state.db {
+        db.get_submission_by_id(id).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
     } else {
         let subs = crate::state::read_lock(&state.submissions);
         subs.iter().find(|s| s.id == id).cloned()
     };
 
-    let initial_event = initial_rec.and_then(|rec| {
-        if rec.verdict.is_final() {
-            Some(crate::state::SubmissionEvent {
-                submission_id: id,
-                verdict: rec.verdict,
-                current_dataset: rec.passed_test_count,
-                total_datasets: rec.total_test_count,
-                output: None,
-                diff: rec.diff_payload,
-                message: rec.error_message,
-            })
-        } else {
-            None
-        }
-    });
+    let sub = rec.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error_code": "SUBMISSION_NOT_FOUND",
+                "message": format!("Submission #{id} not found.")
+            })),
+        )
+    })?;
+
+    if sub.user_id != auth_user.id && !auth_user.role.is_subadmin_or_higher() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error_code": "SUBMISSION_ACCESS_DENIED",
+                "message": "You do not have permission to subscribe to another user's submission stream."
+            })),
+        ));
+    }
+
+    let mut rx = state.event_broadcaster.subscribe();
+
+    let initial_event = if sub.verdict.is_final() {
+        Some(crate::state::SubmissionEvent {
+            submission_id: id,
+            verdict: sub.verdict,
+            current_dataset: sub.passed_test_count,
+            total_datasets: sub.total_test_count,
+            output: None,
+            diff: sub.diff_payload,
+            message: sub.error_message,
+        })
+    } else {
+        None
+    };
 
     let stream = async_stream::stream! {
         if let Some(event) = initial_event {
@@ -378,26 +397,67 @@ pub async fn stream_submission_verdicts(
         }
     };
 
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
-/// GET /api/v1/submissions — list recent submissions.
+/// GET /api/v1/submissions — list recent submissions with privacy redaction.
 pub async fn list_submissions(
     State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
+    Query(query): Query<ListSubmissionsQuery>,
 ) -> Result<Json<Vec<SubmissionRecord>>, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(ref db) = state.db {
-        let list = db.list_submissions(50).await.map_err(|e| {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+
+    let list = if let Some(ref db) = state.db {
+        db.list_submissions(limit as i64).await.map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
             )
-        })?;
-        return Ok(Json(list));
-    }
+        })?
+    } else {
+        let subs = crate::state::read_lock(&state.submissions);
+        let mut cloned = subs.clone();
+        cloned.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        cloned.truncate(limit);
+        cloned
+    };
 
-    let subs = crate::state::read_lock(&state.submissions);
-    let mut list = subs.clone();
-    list.sort_by_key(|s| std::cmp::Reverse(s.created_at));
-    list.truncate(50);
-    Ok(Json(list))
+    let redacted: Vec<SubmissionRecord> = list
+        .into_iter()
+        .map(|rec| redact_submission_for_viewer(rec, viewer.as_ref()))
+        .collect();
+
+    Ok(Json(redacted))
+}
+
+/// GET /api/v1/submissions/:id — fetch one submission with privacy redaction.
+pub async fn get_submission_by_id(
+    State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
+    Path(id): Path<i64>,
+) -> Result<Json<SubmissionRecord>, (StatusCode, Json<serde_json::Value>)> {
+    let rec = if let Some(ref db) = state.db {
+        db.get_submission_by_id(id).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
+        let subs = crate::state::read_lock(&state.submissions);
+        subs.iter().find(|s| s.id == id).cloned()
+    };
+
+    let sub = rec.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error_code": "SUBMISSION_NOT_FOUND",
+                "message": format!("Submission #{id} not found.")
+            })),
+        )
+    })?;
+
+    Ok(Json(redact_submission_for_viewer(sub, viewer.as_ref())))
 }

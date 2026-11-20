@@ -1,25 +1,36 @@
-//! Problem Bank and dry-run preview endpoints.
+//! Problem Bank, schema inspection, and dry-run preview endpoints.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemMode, VerificationOutput};
+use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
-use crate::auth::AdminUser;
+use crate::auth::{AdminUser, OptionalAuthUser};
+use crate::diff_builder::build_result_set_diff;
+use crate::errors::source_too_large_error;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
 use crate::models::{ProblemDatasetRecord, ProblemRecord, TagDto};
+use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct RunQueryRequest {
     pub dialect: String,
     pub source_code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DryRunResponse {
+    #[serde(flatten)]
+    pub output: VerificationOutput,
+    pub diff: Option<ResultSetDiff>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,13 +131,43 @@ pub async fn get_problem(
     Ok(Json(ProblemDetailDto::from(&problem)))
 }
 
+/// GET /api/v1/environments/:slug/schema — database schema metadata & sample rows.
+pub async fn get_environment_schema(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let env = if let Some(ref db) = state.db {
+        db.get_environment_by_slug(&slug).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
+        let envs = crate::state::read_lock(&state.environments);
+        envs.get(&slug).cloned()
+    };
+
+    let record = env.ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error_code": "ENVIRONMENT_NOT_FOUND",
+                "message": format!("Environment '{slug}' not found.")
+            })),
+        )
+    })?;
+
+    Ok(Json(record.schema_metadata))
+}
+
 async fn resolve_public_dataset(
     state: &AppState,
     problem_record: &ProblemRecord,
     problem_spec: &fulgor_core::ProblemSpec,
     dialect: Dialect,
     runtime_namespace: &str,
-) -> fulgor_core::DatasetSpec {
+) -> (String, fulgor_core::DatasetSpec) {
     if let Ok(datasets) = state
         .load_datasets_for_problem(problem_record.environment_id, dialect)
         .await
@@ -136,9 +177,10 @@ async fn resolve_public_dataset(
             .find(|d| d.is_public)
             .or_else(|| datasets.first())
         {
-            return state
+            let spec = state
                 .prepare_dataset_spec(problem_spec, ds, runtime_namespace)
                 .await;
+            return (ds.dataset_name.clone(), spec);
         }
     }
 
@@ -159,29 +201,46 @@ async fn resolve_public_dataset(
         ddl_script: sample.ddl_script,
         seed_script: sample.seed_script,
     };
-    state
+    let spec = state
         .prepare_dataset_spec(problem_spec, &fallback_rec, runtime_namespace)
-        .await
+        .await;
+    ("Public Test #1".to_string(), spec)
 }
 
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
 pub async fn run_query(
     State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
     if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error_code": "SOURCE_TOO_LARGE",
-                "message": format!(
-                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
-                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES,
-                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES / 1024
-                ),
-            })),
-        ));
+        return Err(source_too_large_error());
+    }
+
+    let client_ip = extract_trusted_client_ip(&headers, connect_info.map(|c| c.0));
+    let actor_key = viewer
+        .as_ref()
+        .map(|u| format!("user:{}", u.id))
+        .or_else(|| client_ip.as_ref().map(|ip| format!("ip:{ip}")));
+
+    if let Some(key) = actor_key {
+        match state.rate_limiter.check_dry_run(&key, client_ip.as_deref()) {
+            RateLimitVerdict::UserThrottled { retry_after_secs }
+            | RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "error_code": "DRY_RUN_RATE_LIMIT_EXCEEDED",
+                        "message": format!("Dry-run rate limit exceeded. Retry in {retry_after_secs}s."),
+                        "retry_after_secs": retry_after_secs,
+                    })),
+                ));
+            }
+            RateLimitVerdict::Allowed | RateLimitVerdict::ActiveJudgingInProgress => {}
+        }
     }
 
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
@@ -225,8 +284,12 @@ pub async fn run_query(
 
     let problem_spec = problem_record.to_problem_spec();
     let namespace = new_sandbox_namespace();
-    let dataset =
+    let (ds_name, dataset) =
         resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace).await;
+
+    let expected_cols = dataset.expected_columns.clone();
+    let expected_preview = dataset.expected_preview.clone().unwrap_or_default();
+    let expected_total_rows = dataset.expected_row_count;
 
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem_spec, dialect, &namespace).map_err(
@@ -241,19 +304,37 @@ pub async fn run_query(
             },
         )?;
 
-    let output = execute_sandbox(verified_sql, problem_spec, dataset, &state.endpoints)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "error_code": "EXECUTION_ERROR",
-                    "message": e.to_string()
-                })),
-            )
-        })?;
+    let output = execute_sandbox(
+        verified_sql,
+        problem_spec.clone(),
+        dataset,
+        &state.endpoints,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error_code": "EXECUTION_ERROR",
+                "message": e.to_string()
+            })),
+        )
+    })?;
 
-    Ok(Json(output))
+    let diff = Some(build_result_set_diff(
+        &ds_name,
+        true,
+        &problem_spec,
+        &expected_cols,
+        &expected_preview,
+        expected_total_rows,
+        &output.actual_columns,
+        output.actual_preview.as_deref().unwrap_or(&[]),
+        output.actual_row_count,
+        output.verdict,
+    ));
+
+    Ok(Json(DryRunResponse { output, diff }))
 }
 
 /// POST /api/v1/admin/sandboxes/:slug/run — internal Azure SQL dry run.
@@ -262,19 +343,9 @@ pub async fn run_mssql_query(
     _admin: AdminUser,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
     if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error_code": "SOURCE_TOO_LARGE",
-                "message": format!(
-                    "Source code exceeds maximum size limit of {} bytes ({} KiB).",
-                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES,
-                    crate::routes::submissions::MAX_SOURCE_CODE_BYTES / 1024
-                ),
-            })),
-        ));
+        return Err(source_too_large_error());
     }
 
     if !crate::mssql_judge_enabled() {
@@ -337,8 +408,12 @@ pub async fn run_mssql_query(
 
     let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
-    let dataset =
+    let (ds_name, dataset) =
         resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace).await;
+
+    let expected_cols = dataset.expected_columns.clone();
+    let expected_preview = dataset.expected_preview.clone().unwrap_or_default();
+    let expected_total_rows = dataset.expected_row_count;
 
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem, Dialect::Mssql, &namespace).map_err(
@@ -365,7 +440,7 @@ pub async fn run_mssql_query(
         })?;
     let output = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
         verified_sql,
-        problem,
+        problem.clone(),
         dataset,
         &connection_string,
     )
@@ -380,5 +455,18 @@ pub async fn run_mssql_query(
         )
     })?;
 
-    Ok(Json(output))
+    let diff = Some(build_result_set_diff(
+        &ds_name,
+        true,
+        &problem,
+        &expected_cols,
+        &expected_preview,
+        expected_total_rows,
+        &output.actual_columns,
+        output.actual_preview.as_deref().unwrap_or(&[]),
+        output.actual_row_count,
+        output.verdict,
+    ));
+
+    Ok(Json(DryRunResponse { output, diff }))
 }

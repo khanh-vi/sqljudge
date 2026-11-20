@@ -90,13 +90,19 @@ if (-not $SkipDockerCheck) {
 }
 
 # ------------------------------------------------------------------------------
-# 1. Health Probe
+# 1. Health Probe & HTTP Security Headers
 # ------------------------------------------------------------------------------
-Write-Header "Step 1: Server Health Probe (GET /health)"
+Write-Header "Step 1: Server Health Probe & Security Headers (GET /health)"
 try {
     $healthRes = Invoke-WebRequest -Uri "$BaseUrl/health" -Method Get -TimeoutSec 10
     Assert-Test ($healthRes.StatusCode -eq 200) "HTTP 200 OK returned from /health"
     Assert-Test ($healthRes.Content.Trim() -eq "OK") "Body is exactly 'OK'"
+    $nosniff = $healthRes.Headers["X-Content-Type-Options"]
+    $xfo = $healthRes.Headers["X-Frame-Options"]
+    $hsts = $healthRes.Headers["Strict-Transport-Security"]
+    Assert-Test ("$nosniff" -eq "nosniff") "X-Content-Type-Options: nosniff header present"
+    Assert-Test ("$xfo" -eq "DENY") "X-Frame-Options: DENY header present"
+    Assert-Test ("$hsts" -match "max-age=31536000") "Strict-Transport-Security header present"
 } catch {
     Assert-Test $false "Failed to reach /health at $BaseUrl : $($_.Exception.Message)"
 }
@@ -145,6 +151,45 @@ if ($loginRes) {
 
 $AuthHeaders = @{
     "Authorization" = "Bearer $AdminToken"
+    "Content-Type"  = "application/json"
+}
+
+# ------------------------------------------------------------------------------
+# 2b. Student Registration & /api/v1/auth/me Verification
+# ------------------------------------------------------------------------------
+Write-Header "Step 2b: Student Registration & Profile Check (/auth/register, /auth/me)"
+$StudentToken = $null
+$SmokeSuffix = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$SmokeUsername = "smoke_student_$SmokeSuffix"
+try {
+    $regBody = @{
+        username = $SmokeUsername
+        email = "$SmokeUsername@student.uit.edu.vn"
+        password = "SmokeStudentPassword-2026"
+        full_name = "Smoke Test Student"
+        student_code = "2252$($SmokeSuffix % 10000)"
+    } | ConvertTo-Json
+
+    $regRes = Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/register" `
+        -Method Post `
+        -Body $regBody `
+        -ContentType "application/json" `
+        -TimeoutSec 10
+
+    $StudentToken = $regRes.token
+    Assert-Test (![string]::IsNullOrEmpty($StudentToken)) "Student registration returned JWT token"
+    Assert-Test ($regRes.user.role -eq "member") "Registered student role defaults to 'member'"
+
+    $meRes = Invoke-RestMethod -Uri "$BaseUrl/api/v1/auth/me" `
+        -Method Get `
+        -Headers @{ "Authorization" = "Bearer $StudentToken" } `
+        -TimeoutSec 10
+    Assert-Test ($meRes.username -eq $SmokeUsername) "GET /api/v1/auth/me matches newly registered user"
+} catch {
+    Assert-Test $false "Student registration or /auth/me failed: $($_.Exception.Message)"
+}
+$StudentHeaders = @{
+    "Authorization" = "Bearer $StudentToken"
     "Content-Type"  = "application/json"
 }
 
@@ -281,11 +326,11 @@ try {
             -ContentType "application/json" `
             -TimeoutSec 10
     } catch {
-        if ($_.Exception.Response.StatusCode -eq [System.Net.HttpStatusCode]::BadRequest) {
+        if ([int]$_.Exception.Response.StatusCode -eq 413) {
             $capCaught = $true
         }
     }
-    Assert-Test $capCaught "Oversized submission (>64 KiB) rejected with HTTP 400 Bad Request"
+    Assert-Test $capCaught "Oversized submission (>64 KiB) rejected with HTTP 413 Payload Too Large"
 } catch {
     Assert-Test $false "Memory cap test error: $($_.Exception.Message)"
 }
@@ -343,6 +388,66 @@ try {
     Assert-Test ($terminalVerdict -eq "Accepted") "SSE stream emitted terminal verdict 'Accepted'"
 } catch {
     Assert-Test $false "Formal submission or SSE stream failed: $($_.Exception.Message)"
+}
+
+# ------------------------------------------------------------------------------
+# 6b. Privacy Redaction Verification
+# ------------------------------------------------------------------------------
+Write-Header "Step 6b: Submission Privacy Redaction (Member cannot view Admin SQL)"
+try {
+    $redactedView = Invoke-RestMethod -Uri "$BaseUrl/api/v1/submissions/$submissionId" `
+        -Method Get `
+        -Headers $StudentHeaders `
+        -TimeoutSec 10
+    Assert-Test ([string]::IsNullOrEmpty($redactedView.source_code)) "Other member receives redacted empty source_code"
+    Assert-Test ($null -eq $redactedView.submitter_ip) "Other member receives null submitter_ip"
+} catch {
+    Assert-Test $false "Privacy redaction probe failed: $($_.Exception.Message)"
+}
+
+# ------------------------------------------------------------------------------
+# 6c. Rate-Limit Protection Verification (HTTP 429)
+# ------------------------------------------------------------------------------
+Write-Header "Step 6c: Multi-Tier Rate-Limit Enforcement (HTTP 429)"
+try {
+    $throttled = $false
+    $burstBody = @{
+        problem_id = 1
+        dialect = "sqlite"
+        source_code = "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
+    } | ConvertTo-Json
+
+    for ($i = 0; $i -lt 5; $i++) {
+        try {
+            Invoke-RestMethod -Uri "$BaseUrl/api/v1/submissions" `
+                -Method Post `
+                -Headers $StudentHeaders `
+                -Body $burstBody `
+                -TimeoutSec 10 | Out-Null
+        } catch {
+            if ([int]$_.Exception.Response.StatusCode -eq 429) {
+                $throttled = $true
+                break
+            }
+        }
+    }
+    Assert-Test $throttled "Rapid submission burst triggers HTTP 429 Too Many Requests"
+} catch {
+    Assert-Test $false "Rate-limit probe failed: $($_.Exception.Message)"
+}
+
+if (-not $SkipDockerCheck) {
+    $dockerCmd = Get-Command "docker" -ErrorAction SilentlyContinue
+    if ($dockerCmd) {
+        try {
+            $pgOrphans = docker compose -f deploy/docker-compose.yml exec -T postgres-sandbox psql -U fulgor_admin -d sqljudge_sandbox -tAc "SELECT COUNT(*) FROM pg_namespace WHERE nspname LIKE 'sj\_%';" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $pgOrphans -match '^\d+$') {
+                Assert-Test ([int]$pgOrphans -eq 0) "Zero orphaned sj_% schemas remain in Postgres sandbox"
+            }
+        } catch {
+            Write-Info "Optional Docker schema check skipped."
+        }
+    }
 }
 
 # ------------------------------------------------------------------------------

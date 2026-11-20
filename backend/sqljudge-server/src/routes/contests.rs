@@ -1,4 +1,4 @@
-//! Contest lifecycle, registration gate, frozen scoreboard, and subadmin plagiarism tools.
+//! Contest lifecycle, password gate, frozen scoreboard, plagiarism tools, and classrooms.
 
 use axum::{
     extract::{Path, State},
@@ -6,13 +6,27 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
+use fulgor_core::{Dialect, ScoringRule};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::auth::jwt::verify_jwt;
-use crate::auth::{AuthError, AuthUser, SubadminUser};
-use crate::models::{ContestRecord, ContestStandingRecord, PlagiarismCluster, PlagiarismUserInfo};
+use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
+use crate::models::{
+    ClassroomDto, ContestRecord, ContestStandingRecord, PlagiarismCluster, PlagiarismUserInfo,
+    StudentGradeDto,
+};
 use crate::state::AppState;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContestProblemDto {
+    pub problem_id: i64,
+    pub display_label: String,
+    pub title: String,
+    pub slug: String,
+    pub points: i32,
+}
 
 #[derive(Debug, Serialize)]
 pub struct ContestListDto {
@@ -20,11 +34,16 @@ pub struct ContestListDto {
     pub slug: String,
     pub title: String,
     pub description_md: Option<String>,
+    pub rule_type: ScoringRule,
+    pub allowed_dialects: Vec<Dialect>,
+    pub penalty_minutes: i32,
     pub start_time: String,
     pub end_time: String,
     pub freeze_time: Option<String>,
+    pub is_published: bool,
     pub is_joined: bool,
     pub status: String, // "UPCOMING" | "RUNNING" | "FROZEN" | "ENDED"
+    pub problems: Vec<ContestProblemDto>,
 }
 
 /// Helper to optionally extract auth user from headers if present.
@@ -40,7 +59,7 @@ fn extract_optional_user(headers: &HeaderMap) -> Option<AuthUser> {
 }
 
 /// Helper to calculate contest timing state.
-fn compute_contest_status(c: &ContestRecord, now: chrono::DateTime<Utc>) -> String {
+fn compute_contest_status(c: &ContestRecord, now: DateTime<Utc>) -> String {
     if now < c.start_time {
         "UPCOMING".to_string()
     } else if now >= c.end_time {
@@ -56,6 +75,30 @@ fn compute_contest_status(c: &ContestRecord, now: chrono::DateTime<Utc>) -> Stri
     }
 }
 
+async fn load_contest_problem_dtos(state: &AppState, contest_id: i64) -> Vec<ContestProblemDto> {
+    let tuples = if let Some(ref db) = state.db {
+        db.get_contest_problems(contest_id)
+            .await
+            .unwrap_or_default()
+    } else {
+        let cp = crate::state::read_lock(&state.contest_problems);
+        cp.get(&contest_id).cloned().unwrap_or_default()
+    };
+
+    tuples
+        .into_iter()
+        .map(
+            |(problem_id, display_label, title, slug, points)| ContestProblemDto {
+                problem_id,
+                display_label,
+                title,
+                slug,
+                points,
+            },
+        )
+        .collect()
+}
+
 /// GET /api/v1/contests — list available contests with user registration state.
 pub async fn list_contests(
     State(state): State<AppState>,
@@ -64,59 +107,53 @@ pub async fn list_contests(
     let user_opt = extract_optional_user(&headers);
     let now = Utc::now();
 
-    if let Some(ref db) = state.db {
-        let contests = db.list_contests().await.map_err(|e| {
+    let contests = if let Some(ref db) = state.db {
+        db.list_contests().await.map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
             )
-        })?;
-        let mut out = Vec::with_capacity(contests.len());
-        for c in contests {
-            let is_joined = match &user_opt {
-                Some(u) => db.is_contest_participant(c.id, u.id).await.unwrap_or(false),
-                None => false,
-            };
-            out.push(ContestListDto {
-                id: c.id,
-                slug: c.slug.clone(),
-                title: c.title.clone(),
-                description_md: c.description_md.clone(),
-                start_time: c.start_time.to_rfc3339(),
-                end_time: c.end_time.to_rfc3339(),
-                freeze_time: c.freeze_time.map(|t| t.to_rfc3339()),
-                is_joined,
-                status: compute_contest_status(&c, now),
-            });
-        }
-        return Ok(Json(out));
+        })?
+    } else {
+        let map = crate::state::read_lock(&state.contests);
+        let mut list: Vec<ContestRecord> = map.values().cloned().collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c.start_time));
+        list
+    };
+
+    let mut out = Vec::with_capacity(contests.len());
+    for c in contests {
+        let is_joined = match &user_opt {
+            Some(u) => {
+                if let Some(ref db) = state.db {
+                    db.is_contest_participant(c.id, u.id).await.unwrap_or(false)
+                } else {
+                    let participants = crate::state::read_lock(&state.contest_participants);
+                    participants.contains(&(c.id, u.id))
+                }
+            }
+            None => false,
+        };
+        let problems = load_contest_problem_dtos(&state, c.id).await;
+        out.push(ContestListDto {
+            id: c.id,
+            slug: c.slug.clone(),
+            title: c.title.clone(),
+            description_md: c.description_md.clone(),
+            rule_type: c.rule_type,
+            allowed_dialects: c.allowed_dialects.clone(),
+            penalty_minutes: c.penalty_minutes,
+            start_time: c.start_time.to_rfc3339(),
+            end_time: c.end_time.to_rfc3339(),
+            freeze_time: c.freeze_time.map(|t| t.to_rfc3339()),
+            is_published: c.is_published,
+            is_joined,
+            status: compute_contest_status(&c, now),
+            problems,
+        });
     }
 
-    let contests = crate::state::read_lock(&state.contests);
-    let participants = crate::state::read_lock(&state.contest_participants);
-
-    let list = contests
-        .values()
-        .map(|c| {
-            let is_joined = user_opt
-                .as_ref()
-                .is_some_and(|u| participants.contains(&(c.id, u.id)));
-
-            ContestListDto {
-                id: c.id,
-                slug: c.slug.clone(),
-                title: c.title.clone(),
-                description_md: c.description_md.clone(),
-                start_time: c.start_time.to_rfc3339(),
-                end_time: c.end_time.to_rfc3339(),
-                freeze_time: c.freeze_time.map(|t| t.to_rfc3339()),
-                is_joined,
-                status: compute_contest_status(c, now),
-            }
-        })
-        .collect();
-
-    Ok(Json(list))
+    Ok(Json(out))
 }
 
 async fn find_contest_by_slug(
@@ -180,17 +217,229 @@ pub async fn get_contest(
         None => false,
     };
 
+    let problems = load_contest_problem_dtos(&state, contest.id).await;
+
     Ok(Json(ContestListDto {
         id: contest.id,
         slug: contest.slug.clone(),
         title: contest.title.clone(),
         description_md: contest.description_md.clone(),
+        rule_type: contest.rule_type,
+        allowed_dialects: contest.allowed_dialects.clone(),
+        penalty_minutes: contest.penalty_minutes,
         start_time: contest.start_time.to_rfc3339(),
         end_time: contest.end_time.to_rfc3339(),
         freeze_time: contest.freeze_time.map(|t| t.to_rfc3339()),
+        is_published: contest.is_published,
         is_joined,
         status: compute_contest_status(&contest, now),
+        problems,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProblemCustomizationInput {
+    pub label: String,
+    pub points: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateContestRequest {
+    pub title: String,
+    pub slug: String,
+    pub description_md: Option<String>,
+    pub rule_type: ScoringRule,
+    pub allowed_dialects: Vec<Dialect>,
+    pub start_time: String,
+    pub end_time: String,
+    pub freeze_time: Option<String>,
+    pub penalty_minutes: Option<i32>,
+    pub problem_ids: Vec<i64>,
+    pub access_password: Option<String>,
+    pub problem_customizations: Option<HashMap<i64, ProblemCustomizationInput>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateContestResponse {
+    pub contest_id: i64,
+    pub slug: String,
+}
+
+/// POST /api/v1/contests — create a new contest (Subadmin or Admin only).
+pub async fn create_contest(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Json(payload): Json<CreateContestRequest>,
+) -> Result<(StatusCode, Json<CreateContestResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let start_time = DateTime::parse_from_rfc3339(payload.start_time.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error_code": "INVALID_START_TIME",
+                    "message": "start_time must be a valid RFC3339 timestamp."
+                })),
+            )
+        })?;
+    let end_time = DateTime::parse_from_rfc3339(payload.end_time.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error_code": "INVALID_END_TIME",
+                    "message": "end_time must be a valid RFC3339 timestamp."
+                })),
+            )
+        })?;
+    if end_time <= start_time {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "INVALID_CONTEST_WINDOW",
+                "message": "end_time must be after start_time."
+            })),
+        ));
+    }
+
+    let freeze_time = match payload
+        .freeze_time
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(raw) => Some(
+            DateTime::parse_from_rfc3339(raw.trim())
+                .map(|d| d.with_timezone(&Utc))
+                .map_err(|_| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error_code": "INVALID_FREEZE_TIME",
+                            "message": "freeze_time must be a valid RFC3339 timestamp."
+                        })),
+                    )
+                })?,
+        ),
+        None => None,
+    };
+
+    let access_password_hash = match payload
+        .access_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(pw) => Some(hash_password(pw).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "HASHING_ERROR", "message": e })),
+            )
+        })?),
+        None => None,
+    };
+
+    let mut problems_with_labels = Vec::with_capacity(payload.problem_ids.len());
+    for (idx, pid) in payload.problem_ids.iter().enumerate() {
+        let cust = payload
+            .problem_customizations
+            .as_ref()
+            .and_then(|m| m.get(pid));
+        let label = cust
+            .map(|c| c.label.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                let code = (b'A' + u8::try_from(idx % 26).unwrap_or(0)) as char;
+                code.to_string()
+            });
+        let pts = cust.map(|c| c.points).unwrap_or(100);
+        problems_with_labels.push((*pid, label, pts));
+    }
+
+    let slug = payload.slug.trim().to_string();
+    let penalty_minutes = payload.penalty_minutes.unwrap_or(20).max(0);
+    let dialects = if payload.allowed_dialects.is_empty() {
+        vec![Dialect::Sqlite, Dialect::Postgres, Dialect::Mysql]
+    } else {
+        payload.allowed_dialects
+    };
+
+    let contest_id = if let Some(ref db) = state.db {
+        db.create_contest(
+            &slug,
+            payload.title.trim(),
+            payload.description_md.as_deref(),
+            payload.rule_type,
+            &dialects,
+            start_time,
+            end_time,
+            freeze_time,
+            penalty_minutes,
+            access_password_hash.as_deref(),
+            true,
+            subadmin.0.id,
+            &problems_with_labels,
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error_code": "CONTEST_CREATE_FAILED", "message": e })),
+            )
+        })?
+    } else {
+        let mut contests = crate::state::write_lock(&state.contests);
+        if contests.contains_key(&slug) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error_code": "CONTEST_SLUG_EXISTS",
+                    "message": format!("Contest '{slug}' already exists.")
+                })),
+            ));
+        }
+        let cid = contests.values().map(|c| c.id).max().unwrap_or(100) + 1;
+        contests.insert(
+            slug.clone(),
+            ContestRecord {
+                id: cid,
+                slug: slug.clone(),
+                title: payload.title.trim().to_string(),
+                description_md: payload.description_md,
+                class_id: None,
+                rule_type: payload.rule_type,
+                allowed_dialects: dialects,
+                start_time,
+                end_time,
+                freeze_time,
+                penalty_minutes,
+                access_password_hash,
+                allowed_ip_cidrs: None,
+                is_published: true,
+                created_by: subadmin.0.id,
+                created_at: Utc::now(),
+            },
+        );
+        let probs_map = crate::state::read_lock(&state.problems);
+        let tuples = problems_with_labels
+            .into_iter()
+            .filter_map(|(pid, label, pts)| {
+                probs_map
+                    .values()
+                    .find(|p| p.id == pid)
+                    .map(|p| (pid, label, p.title.clone(), p.slug.clone(), pts))
+            })
+            .collect();
+        let mut cp = crate::state::write_lock(&state.contest_problems);
+        cp.insert(cid, tuples);
+        cid
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateContestResponse { contest_id, slug }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -210,9 +459,29 @@ pub async fn join_contest(
     State(state): State<AppState>,
     auth_user: AuthUser,
     Path(slug): Path<String>,
-    _payload: Option<Json<JoinContestRequest>>,
+    payload: Option<Json<JoinContestRequest>>,
 ) -> Result<Json<JoinContestResponse>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
+
+    let bypass_pw = auth_user.role.is_admin()
+        || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
+    if !bypass_pw {
+        if let Some(ref hash) = contest.access_password_hash {
+            let provided = payload
+                .as_ref()
+                .and_then(|p| p.0.access_password.as_deref())
+                .unwrap_or("");
+            if provided.is_empty() || !verify_password(provided, hash) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error_code": "INVALID_CONTEST_PASSWORD",
+                        "message": "Invalid or missing contest access password."
+                    })),
+                ));
+            }
+        }
+    }
 
     if let Some(ref db) = state.db {
         db.join_contest(contest.id, auth_user.id, None)
@@ -246,13 +515,11 @@ async fn verify_contest_access(
 ) -> Result<(), AuthError> {
     let now = Utc::now();
 
-    // 1. Privilege bypass: Admin or contest owner Subadmin
     if user.role.is_admin() || (user.role.is_subadmin_or_higher() && contest.created_by == user.id)
     {
         return Ok(());
     }
 
-    // 2. Registration Check (Strict Gate)
     let is_joined = if let Some(ref db) = state.db {
         db.is_contest_participant(contest.id, user.id)
             .await
@@ -270,7 +537,6 @@ async fn verify_contest_access(
         });
     }
 
-    // 3. Timing Check
     if !allow_upcoming && now < contest.start_time {
         return Err(AuthError {
             status: StatusCode::FORBIDDEN,
@@ -283,15 +549,6 @@ async fn verify_contest_access(
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
-pub struct ContestProblemDto {
-    pub problem_id: i64,
-    pub display_label: String,
-    pub title: String,
-    pub slug: String,
-    pub points: i32,
-}
-
 /// GET /api/v1/contests/:slug/problems — GATED by Contest Access Gatekeeper.
 pub async fn get_contest_problems(
     State(state): State<AppState>,
@@ -300,7 +557,6 @@ pub async fn get_contest_problems(
 ) -> Result<Json<Vec<ContestProblemDto>>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
 
-    // Enforce Contest Access Gate
     if let Err(auth_err) = verify_contest_access(&state, &auth_user, &contest, false).await {
         return Err((
             auth_err.status,
@@ -312,31 +568,7 @@ pub async fn get_contest_problems(
         ));
     }
 
-    let tuples = if let Some(ref db) = state.db {
-        db.get_contest_problems(contest.id).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?
-    } else {
-        let cp = crate::state::read_lock(&state.contest_problems);
-        cp.get(&contest.id).cloned().unwrap_or_default()
-    };
-
-    let problems = tuples
-        .into_iter()
-        .map(
-            |(problem_id, display_label, title, slug, points)| ContestProblemDto {
-                problem_id,
-                display_label,
-                title,
-                slug,
-                points,
-            },
-        )
-        .collect();
-
+    let problems = load_contest_problem_dtos(&state, contest.id).await;
     Ok(Json(problems))
 }
 
@@ -356,7 +588,6 @@ pub async fn get_contest_standings(
 ) -> Result<Json<StandingsResponse>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
 
-    // Enforce Contest Access Gate (allow viewing standings after contest starts or if joined)
     if let Err(auth_err) = verify_contest_access(&state, &auth_user, &contest, true).await {
         return Err((
             auth_err.status,
@@ -388,7 +619,6 @@ pub async fn get_contest_standings(
         standings_map.get(&slug).cloned().unwrap_or_default()
     };
 
-    // Apply Freeze Masking if in freeze window and not god view
     let final_standings = if is_in_freeze && !is_god_view {
         raw_standings
             .into_iter()
@@ -457,6 +687,65 @@ pub async fn get_plagiarism_report(
     Ok(Json(sample_clusters))
 }
 
+/// GET /api/v1/classes — list university classrooms.
+pub async fn list_classes(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Result<Json<Vec<ClassroomDto>>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref db) = state.db {
+        let classes = db.list_classes().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        return Ok(Json(classes));
+    }
+
+    let classes = crate::state::read_lock(&state.classes);
+    Ok(Json(classes.clone()))
+}
+
+/// GET /api/v1/classes/:code/grades — student grades for a class section (Subadmin/Admin only).
+pub async fn get_class_grades(
+    State(state): State<AppState>,
+    _subadmin: SubadminUser,
+    Path(class_code): Path<String>,
+) -> Result<Json<Vec<StudentGradeDto>>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref db) = state.db {
+        let grades = db.get_class_grades(&class_code).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        return Ok(Json(grades));
+    }
+
+    Ok(Json(vec![
+        StudentGradeDto {
+            student_code: "22520001".to_string(),
+            full_name: "Nguyen Gia Huy".to_string(),
+            class_code: class_code.clone(),
+            solved_problems: 3,
+            total_problems: 3,
+            grade_10: 10.0,
+            submissions_count: 32,
+            last_submission_at: Some(Utc::now().to_rfc3339()),
+        },
+        StudentGradeDto {
+            student_code: "22520145".to_string(),
+            full_name: "Tran Thi Mai".to_string(),
+            class_code,
+            solved_problems: 2,
+            total_problems: 3,
+            grade_10: 6.67,
+            submissions_count: 28,
+            last_submission_at: Some(Utc::now().to_rfc3339()),
+        },
+    ]))
+}
+
 /// GET /api/v1/subadmin/classes/:id/gradebook/export — UTF-8 BOM CSV export for university MSSV.
 pub async fn export_class_gradebook(
     State(state): State<AppState>,
@@ -464,7 +753,6 @@ pub async fn export_class_gradebook(
     Path(class_id): Path<i64>,
 ) -> Response {
     let mut csv_data = String::new();
-    // Prepend UTF-8 BOM so Excel opens Vietnamese characters and student IDs without corruption
     csv_data.push('\u{FEFF}');
     csv_data.push_str(
         "STT,MSSV,Ho_Va_Ten,Lop_Hoc_Phan,So_Bai_Giai,Tong_So_Bai,Diem_He_10,So_Lan_Nop\n",
