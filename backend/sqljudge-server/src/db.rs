@@ -1525,7 +1525,7 @@ impl Database {
                     access_password_hash, is_published, created_by
                  ) VALUES (
                     $1, $2, $3, $4::text::scoring_rule,
-                    COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{sqlite,postgres,mysql}'::sql_dialect[]),
+                    COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{sqlite,postgres,mssql}'::sql_dialect[]),
                     $6, $7, $8, $9, $10, $11, $12
                  ) RETURNING id",
                 &[

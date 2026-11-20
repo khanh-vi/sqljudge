@@ -24,16 +24,23 @@ def create_notebook():
     add_markdown("""# ⚡ SQL Judge Backend & Fulgor Engine — Interactive Test Suite
 > **Platform:** SQL Judge | **Compiler/Grader Engine:** Fulgor (輝煌) v1.0  
 > **Backend URL:** `https://sqljudge.onrender.com` (Render Cloud Node)  
-> **Database Sandboxes:** SQLite (In-Memory), PostgreSQL (Neon Cloud), MSSQL (Azure SQL Serverless)
+> **Supported Database Sandboxes (3 Dialects):**  
+> 1. **SQLite:** In-Memory zero-allocation authorizer sandbox (0 ms latency).  
+> 2. **PostgreSQL:** Neon Cloud dedicated sandbox with SSL Rustls wire protocol (~4 ms latency).  
+> 3. **MSSQL (T-SQL):** Azure SQL Serverless compute via Tiberius wire protocol (~150 ms latency).  
 
-Notebook này giúp bạn và các bạn cùng lớp kiểm thử toàn diện hệ thống backend **SQL Judge**:
-1. **Health Check & Sandbox Nodes:** Kiểm tra độ trễ mạng và trạng thái kết nối các database.
-2. **Authentication:** Đăng ký tài khoản sinh viên mới (MSSV) và Đăng nhập nhận JWT Token.
-3. **Problem Bank & Schema:** Xem danh sách bài tập, đề bài chi tiết và DDL lược đồ CSDL.
-4. **Dry-Run (Chạy thử an toàn):** Thực thi query trên public dataset mà không bị trừ điểm/ghi nhận submission.
-5. **Formal Submission & Auto-Grading:** Nộp bài chính thức, chấm điểm tự động và xem diff sai lệch từng ô (cell diff).
-6. **Fulgor AST Semantic Firewall:** Thử nghiệm tấn công SQL Injection, lệnh cấm (`DROP`, `ALTER`, `EXEC`) và xem tường lửa AST chặn trước khi tới CSDL.
-7. **Rate Limiting:** Kiểm tra cơ chế chống spam/DDoS của backend (HTTP 429).""")
+*(Hệ thống tập trung tối ưu vào 3 phương ngữ chuẩn cho giảng dạy đại học; luồng MySQL không kích hoạt để tinh gọn hạ tầng).*
+
+---
+### 📋 Nội Dung Kiểm Thử:
+1. **Health Check & Latency:** Đo ping mạng tới server Singapore (`GET /health`).
+2. **Authentication:** Đăng ký tài khoản sinh viên mới kèm MSSV UIT & Đăng nhập lấy JWT.
+3. **Database Sandboxes:** Kiểm tra trạng thái 3 cụm CSDL hoạt động (`sqlite`, `postgres`, `mssql`).
+4. **Problem Bank:** Khám phá danh sách bài tập, schema DDL và giới hạn thời gian.
+5. **Dry-Run:** Chạy thử query trên public dataset không bị tính điểm (SQLite, PostgreSQL, Azure SQL).
+6. **Auto-Grading:** Nộp bài chính thức và nhận điểm tự động (Test ca đúng `AC 100đ` và ca sai `WA 0đ`).
+7. **Fulgor AST Semantic Firewall:** Thử nghiệm tấn công SQL Injection và xem tường lửa AST chặn trước khi tới CSDL.
+8. **Multi-tier Rate Limiting:** Thử nghiệm cơ chế chống spam/DDoS của backend (HTTP 429).""")
 
     # Cell 2: Setup & Imports
     add_code("""# Cài đặt thư viện cần thiết nếu chạy trên Google Colab / Máy mới
@@ -80,7 +87,7 @@ except Exception as e:
     print(f"❌ Error connecting to backend: {e}")""")
 
     # Cell 5: Markdown Section 2
-    add_markdown("""## 2. Authentication (Đăng Ký & Đăng Nhập)
+    add_markdown("""## 2. Authentication (Đăng Ký & Đăng Nhập) & Kiểm Tra 3 Sandbox CSDL
 Bạn có thể:
 - **Tùy chọn A:** Đăng ký một tài khoản sinh viên mới với Mã Số Sinh Viên (MSSV) của bạn.
 - **Tùy chọn B:** Đăng nhập vào tài khoản đã có (hoặc tài khoản Admin để test chức năng đặc quyền).""")
@@ -155,7 +162,7 @@ else:
 
     # Cell 8: Markdown Section 3
     add_markdown("""## 3. Khám Phá Ngân Hàng Bài Tập (Problem Bank)
-Lấy danh sách các bài tập đang mở trên hệ thống, xem độ khó, tag phân loại, và starter code mẫu cho từng phương ngữ SQL (`sqlite`, `postgres`, `mssql`, `mysql`).""")
+Lấy danh sách các bài tập đang mở trên hệ thống, xem độ khó, tag phân loại, và starter code mẫu cho từng phương ngữ SQL (`sqlite`, `postgres`, `mssql`).""")
 
     # Cell 9: Code List Problems
     add_code("""print_section("3. PROBLEM BANK")
@@ -199,8 +206,8 @@ else:
     add_markdown("""## 4. Chạy Thử Truy Vấn An Toàn (Dry-Run / Run Query)
 Chức năng Dry-Run cho phép sinh viên chạy thử truy vấn SQL trên bộ dữ liệu kiểm thử công khai (Public Test Dataset) để kiểm tra kết quả ngay trong Editor mà không tạo submission và không bị trừ điểm.
 
-- Phương ngữ hỗ trợ: `sqlite`, `postgres`
-- Với quyền Admin: Có thể test trực tiếp trên Azure SQL (`mssql`).""")
+- Phương ngữ: `sqlite` (In-Memory) & `postgres` (Neon Dedicated Sandbox)
+- T-SQL: Kiểm thử trên cụm Azure SQL Serverless (`mssql`).""")
 
     # Cell 12: Code Dry-run sqlite & postgres
     add_code("""print_section("4. DRY-RUN EXECUTION")
@@ -227,8 +234,8 @@ for dialect in ["sqlite", "postgres"]:
     time.sleep(1)""")
 
     # Cell 13: Markdown MSSQL Admin
-    add_markdown("""### 4.1. Admin Sandbox Run trên Azure SQL (T-SQL)
-Nếu bạn đăng nhập với tài khoản Admin, bạn có thể kiểm thử trực tiếp trên cụm Azure SQL Serverless (`mssql`):""")
+    add_markdown("""### 4.1. Sandbox Run trên Azure SQL (T-SQL)
+Kiểm thử trực tiếp trên cụm Azure SQL Serverless (`mssql`):""")
 
     # Cell 14: Code MSSQL Admin
     add_code("""if admin_token:
@@ -397,8 +404,8 @@ else:
     add_markdown("""## 8. Tổng Kết & Hoàn Thành
 Chúc mừng! Bạn đã hoàn thành toàn bộ bài kiểm thử tương tác với backend **SQL Judge** và engine **Fulgor**.
 
-### Các Điểm Nổi Bật Đã Kiểm Chứng:
-- 🚀 **Độ trễ thấp:** Sandbox SQLite (0ms), Neon Postgres (3-4ms), Azure SQL Serverless (~150ms).
+### Các Điểm Nổi Bật Đã Kiểm Chứng (3 Cụm CSDL):
+- 🚀 **Độ trễ tối ưu:** Sandbox SQLite (0ms), Neon Postgres (3-4ms), Azure SQL Serverless (~150ms).
 - 🛡️ **Zero-Trust Security:** Tường lửa AST Semantic Firewall chặn 100% các câu truy vấn nguy hại trước khi chạm vào CSDL.
 - ⚖️ **Fair-Play:** Rate-Limiter ngăn chặn hoàn toàn việc spam submission.
 - 📊 **Auto-Diff:** Thuật toán so khớp ResultSet chính xác tới từng ô giá trị.

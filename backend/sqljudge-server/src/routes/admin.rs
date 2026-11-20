@@ -194,11 +194,11 @@ pub async fn list_audit_logs(
 pub struct SandboxHealthResponse {
     pub status: String,
     pub active_nodes: usize,
+    pub total_supported_nodes: usize,
     pub default_engine: String,
     pub sqlite_status: String,
     pub mssql_status: String,
     pub postgres_status: String,
-    pub mysql_status: String,
 }
 
 /// POST /api/v1/admin/sandboxes — checks all configured database sandbox connections.
@@ -230,18 +230,7 @@ pub async fn check_sandboxes(
         None => "not_configured".to_string(),
     };
 
-    let mysql_status = match &state.endpoints.mysql {
-        Some(mysql) => match mysql.probe().await {
-            Ok(()) => {
-                active_nodes += 1;
-                "connected".to_string()
-            }
-            Err(_) => "connection_failed".to_string(),
-        },
-        None => "not_configured".to_string(),
-    };
-
-    let status = if active_nodes > 1 {
+    let status = if active_nodes >= 3 {
         "healthy".to_string()
     } else {
         "degraded".to_string()
@@ -250,10 +239,10 @@ pub async fn check_sandboxes(
     Json(SandboxHealthResponse {
         status,
         active_nodes,
+        total_supported_nodes: 3,
         default_engine: "sqlite-memory-authorizer".to_string(),
         sqlite_status: "connected".to_string(),
         mssql_status,
         postgres_status,
-        mysql_status,
     })
 }

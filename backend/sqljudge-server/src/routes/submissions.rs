@@ -183,6 +183,17 @@ pub async fn submit_solution(
         )
     })?;
 
+    if dialect == Dialect::Mysql {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "DIALECT_NOT_SUPPORTED",
+                "message": "MySQL is not enabled on this platform. Please use SQLite, PostgreSQL, or MSSQL."
+            })),
+        ));
+    }
+
     if dialect == Dialect::Mssql {
         let rejection = if !crate::mssql_judge_enabled() {
             Some((

@@ -471,7 +471,7 @@ export class AxumApiDataProvider implements DataProvider {
       title: raw.title,
       description_md: raw.description_md,
       rule_type: raw.rule_type ?? 'icpc',
-      allowed_dialects: raw.allowed_dialects ?? ['sqlite', 'postgres', 'mysql', 'mssql'],
+      allowed_dialects: raw.allowed_dialects ?? ['sqlite', 'postgres', 'mssql'],
       start_time: raw.start_time,
       end_time: raw.end_time,
       freeze_time: raw.freeze_time,

@@ -253,6 +253,16 @@ pub async fn run_query(
         )
     })?;
 
+    if dialect == Dialect::Mysql {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "DIALECT_NOT_SUPPORTED",
+                "message": "MySQL is not enabled on this platform. Please use SQLite, PostgreSQL, or MSSQL."
+            })),
+        ));
+    }
+
     if dialect == Dialect::Mssql {
         return Err((
             StatusCode::FORBIDDEN,

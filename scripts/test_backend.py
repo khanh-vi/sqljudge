@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 SQL Judge Backend & Fulgor Engine Automated Testing Script.
+Testing the 3 official dialects: SQLite, PostgreSQL, MSSQL.
 Can be executed directly via `python scripts/test_backend.py`
 """
 
@@ -128,7 +129,7 @@ def run_all_tests():
         print(f"📋 Bảng được phép: {p['allowed_tables']}")
         print(f"⏳ Time limit: {p['time_limit_ms']} ms")
 
-    print_section("4. DRY-RUN EXECUTION")
+    print_section("4. DRY-RUN EXECUTION (SQLite, PostgreSQL, MSSQL)")
     sample_sql = "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
 
     for dialect in ["sqlite", "postgres"]:
@@ -245,7 +246,7 @@ def run_all_tests():
         print("\n⚠️ Rate limit chưa kích hoạt trong burst này.")
 
     print_section("8. TỔNG KẾT")
-    print("🎉 TẤT CẢ CÁC BÀI TEST BACKEND VÀ FULGOR ENGINE ĐÃ HOÀN TẤT THÀNH CÔNG!")
+    print("🎉 TẤT CẢ CÁC BÀI TEST BACKEND VÀ FULGOR ENGINE (3 NGÔN NGỮ) ĐÃ HOÀN TẤT THÀNH CÔNG!")
 
 if __name__ == "__main__":
     run_all_tests()

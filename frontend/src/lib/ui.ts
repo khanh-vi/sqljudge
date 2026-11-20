@@ -38,7 +38,7 @@ export const DIALECT_LABEL: Record<SqlDialect, string> = {
  * Loại SQL cho chọn khi làm bài. SQL Server (T-SQL) là mặc định vì môn học dạy trên SSMS;
  * SQLite giữ làm phương án dự phòng. MySQL/PostgreSQL chưa có bộ chấm thật nên không hiển thị.
  */
-export const DIALECTS: SqlDialect[] = ['sqlite', 'postgres', 'mysql', 'mssql'];
+export const DIALECTS: SqlDialect[] = ['sqlite', 'postgres', 'mssql'];
 export const DEFAULT_DIALECT: SqlDialect = 'sqlite';
 
 /** Mã ngắn của kết quả chấm, giống giao diện cũ (AC, WA, TLE…). */

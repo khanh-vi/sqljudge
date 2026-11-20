@@ -366,7 +366,7 @@ pub async fn create_contest(
     let slug = payload.slug.trim().to_string();
     let penalty_minutes = payload.penalty_minutes.unwrap_or(20).max(0);
     let dialects = if payload.allowed_dialects.is_empty() {
-        vec![Dialect::Sqlite, Dialect::Postgres, Dialect::Mysql]
+        vec![Dialect::Sqlite, Dialect::Postgres, Dialect::Mssql]
     } else {
         payload.allowed_dialects
     };

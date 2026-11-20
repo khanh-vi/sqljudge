@@ -157,7 +157,7 @@ export function Footer() {
       <span className="brand-inline">
         <strong>SQL Judge</strong> · Powered by Fulgor Engine v1.0
       </span>
-      <span className="muted">Cổng chấm bài SQL tự động (SQLite, PostgreSQL, MySQL, T-SQL)</span>
+      <span className="muted">Cổng chấm bài SQL tự động (SQLite, PostgreSQL, T-SQL)</span>
     </footer>
   );
 }
