@@ -9,7 +9,6 @@ use chrono::Utc;
 use fulgor_core::UserRole;
 use fulgor_judge::sandbox::network::check_mssql_connection;
 use serde::{Deserialize, Serialize};
-use std::env;
 
 use crate::auth::AdminUser;
 use crate::models::RoleAuditLog;
@@ -33,7 +32,22 @@ pub async fn list_users(
     State(state): State<AppState>,
     _admin: AdminUser,
     Query(params): Query<ListUsersQuery>,
-) -> Json<ListUsersResponse> {
+) -> Result<Json<ListUsersResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref db) = state.db {
+        let records = db
+            .list_users(params.search.as_deref(), params.role.as_deref())
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                )
+            })?;
+        let users: Vec<UserDto> = records.iter().map(UserDto::from).collect();
+        let total = users.len();
+        return Ok(Json(ListUsersResponse { users, total }));
+    }
+
     let users = read_lock(&state.users);
     let mut list: Vec<UserDto> = users
         .values()
@@ -57,7 +71,7 @@ pub async fn list_users(
     list.sort_by_key(|u| u.id);
     let total = list.len();
 
-    Json(ListUsersResponse { users: list, total })
+    Ok(Json(ListUsersResponse { users: list, total }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +97,40 @@ pub async fn update_user_role(
     Json(payload): Json<UpdateRoleRequest>,
 ) -> Result<Json<UpdateRoleResponse>, (StatusCode, Json<serde_json::Value>)> {
     let now = Utc::now();
+
+    if let Some(ref db) = state.db {
+        let updated = db
+            .update_user_role(
+                target_id,
+                admin.0.id,
+                payload.new_role,
+                payload.reason.as_deref(),
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                )
+            })?
+            .ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "error_code": "USER_NOT_FOUND",
+                        "message": format!("Target user ID {target_id} not found.")
+                    })),
+                )
+            })?;
+
+        return Ok(Json(UpdateRoleResponse {
+            success: true,
+            user_id: target_id,
+            previous_role: updated.0,
+            new_role: updated.1,
+            updated_at: now.to_rfc3339(),
+        }));
+    }
 
     let mut users = write_lock(&state.users);
     let user = users.get_mut(&target_id).ok_or_else(|| {
@@ -127,9 +175,19 @@ pub async fn update_user_role(
 pub async fn list_audit_logs(
     State(state): State<AppState>,
     _admin: AdminUser,
-) -> Json<Vec<RoleAuditLog>> {
+) -> Result<Json<Vec<RoleAuditLog>>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref db) = state.db {
+        let logs = db.list_audit_logs().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        return Ok(Json(logs));
+    }
+
     let logs = read_lock(&state.audit_logs);
-    Json(logs.clone())
+    Ok(Json(logs.clone()))
 }
 
 #[derive(Debug, Serialize)]
@@ -137,32 +195,65 @@ pub struct SandboxHealthResponse {
     pub status: String,
     pub active_nodes: usize,
     pub default_engine: String,
+    pub sqlite_status: String,
     pub mssql_status: String,
+    pub postgres_status: String,
+    pub mysql_status: String,
 }
 
-/// POST /api/v1/admin/sandboxes — checks the configured Azure SQL sandbox connection.
-pub async fn check_sandboxes(_admin: AdminUser) -> Json<SandboxHealthResponse> {
-    let Ok(connection_string) = env::var("MSSQL_CONNECTION_STRING") else {
-        return Json(SandboxHealthResponse {
-            status: "not_configured".to_string(),
-            active_nodes: 0,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "not_configured".to_string(),
-        });
+/// POST /api/v1/admin/sandboxes — checks all configured database sandbox connections.
+pub async fn check_sandboxes(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+) -> Json<SandboxHealthResponse> {
+    let mut active_nodes = 1; // SQLite in-memory is always active
+
+    let mssql_status = match &state.endpoints.mssql {
+        Some(endpoint) => match check_mssql_connection(&endpoint.connection_string).await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
     };
 
-    match check_mssql_connection(&connection_string).await {
-        Ok(()) => Json(SandboxHealthResponse {
-            status: "healthy".to_string(),
-            active_nodes: 1,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "connected".to_string(),
-        }),
-        Err(_) => Json(SandboxHealthResponse {
-            status: "unhealthy".to_string(),
-            active_nodes: 0,
-            default_engine: "sqlite-memory-authorizer".to_string(),
-            mssql_status: "connection_failed".to_string(),
-        }),
-    }
+    let postgres_status = match &state.endpoints.pg {
+        Some(pg) => match pg.probe().await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
+    };
+
+    let mysql_status = match &state.endpoints.mysql {
+        Some(mysql) => match mysql.probe().await {
+            Ok(()) => {
+                active_nodes += 1;
+                "connected".to_string()
+            }
+            Err(_) => "connection_failed".to_string(),
+        },
+        None => "not_configured".to_string(),
+    };
+
+    let status = if active_nodes > 1 {
+        "healthy".to_string()
+    } else {
+        "degraded".to_string()
+    };
+
+    Json(SandboxHealthResponse {
+        status,
+        active_nodes,
+        default_engine: "sqlite-memory-authorizer".to_string(),
+        sqlite_status: "connected".to_string(),
+        mssql_status,
+        postgres_status,
+        mysql_status,
+    })
 }

@@ -67,3 +67,18 @@ impl fmt::Display for Verdict {
         write!(f, "{:?}", self)
     }
 }
+
+/// Maps an evaluation or driver failure to its corresponding submission verdict.
+#[must_use]
+pub fn verdict_for(err: &crate::error::FulgorError) -> Verdict {
+    match err {
+        crate::error::FulgorError::Timeout(_) => Verdict::TimeLimitExceeded,
+        crate::error::FulgorError::OutputLimitExceeded(_) => Verdict::MemoryLimitExceeded,
+        crate::error::FulgorError::SecurityViolation(_) => Verdict::SecurityViolation,
+        crate::error::FulgorError::SyntaxError(_) => Verdict::SyntaxError,
+        crate::error::FulgorError::ConfigurationError(_)
+        | crate::error::FulgorError::ConnectionError(_)
+        | crate::error::FulgorError::InternalError(_) => Verdict::SystemError,
+        crate::error::FulgorError::RuntimeError(_) => Verdict::RuntimeError,
+    }
+}

@@ -1,53 +1,187 @@
 //! Sandbox execution dispatch and dialect runners.
 
+pub mod janitor;
 pub mod mssql;
+pub mod mysql;
+pub mod namespace;
 pub mod network;
+pub mod postgres;
+pub mod script;
 pub mod sqlite;
+
+pub use janitor::{Janitor, JanitorConfig};
+pub use mysql::{run_mysql_sandbox, MySqlSandbox};
+pub use namespace::Namespace;
+pub use network::{CancelHandle, DatabaseNodeConfig, WireCancellationHandler};
+pub use postgres::{run_postgres_sandbox, PgSandbox};
+pub use script::{CollectedResult, DatasetScripts, TrustedScript};
 
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{DatasetSpec, Dialect, FulgorError, ProblemSpec, VerificationOutput};
-use std::future::Future;
-use std::pin::Pin;
 
-/// Abstract execution sandbox interface for multi-dialect grading.
-pub trait SandboxExecutor: Send + Sync {
-    /// Executes a verified SQL statement against a sandbox environment.
-    fn execute(
-        &self,
-        verified_sql: VerifiedSql,
-        problem: ProblemSpec,
-        dataset: DatasetSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<VerificationOutput, FulgorError>> + Send + '_>>;
+/// Target configuration for MSSQL execution.
+#[derive(Debug, Clone)]
+pub struct MssqlEndpoint {
+    pub connection_string: String,
 }
 
-/// Default sandbox executor dispatching to SQLite in-memory or remote wire workers.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DefaultSandboxExecutor;
+impl MssqlEndpoint {
+    #[must_use]
+    pub fn new(connection_string: String) -> Self {
+        Self { connection_string }
+    }
+}
 
-impl SandboxExecutor for DefaultSandboxExecutor {
-    fn execute(
-        &self,
-        verified_sql: VerifiedSql,
-        problem: ProblemSpec,
-        dataset: DatasetSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<VerificationOutput, FulgorError>> + Send + '_>> {
-        Box::pin(execute_sandbox(verified_sql, problem, dataset))
+/// Collection of configured database engine sandboxes available for grading.
+#[derive(Debug, Clone, Default)]
+pub struct SandboxEndpoints {
+    pub mssql: Option<MssqlEndpoint>,
+    pub pg: Option<PgSandbox>,
+    pub mysql: Option<MySqlSandbox>,
+}
+
+impl SandboxEndpoints {
+    /// Discovers configured endpoints from environment variables without active health probe.
+    pub fn from_env() -> Result<Self, FulgorError> {
+        let mssql = std::env::var("MSSQL_CONNECTION_STRING")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|connection_string| MssqlEndpoint { connection_string });
+
+        let pg_concurrency = std::env::var("POSTGRES_MAX_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4)
+            .clamp(1, 32);
+
+        let pg = match std::env::var("POSTGRES_SANDBOX_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(url) => Some(PgSandbox::from_url(&url, pg_concurrency)?),
+            None => None,
+        };
+
+        let mysql_concurrency = std::env::var("MYSQL_MAX_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(4)
+            .clamp(1, 32);
+
+        let mysql = match std::env::var("MYSQL_SANDBOX_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(url) => Some(MySqlSandbox::from_url(&url, mysql_concurrency)?),
+            None => None,
+        };
+
+        Ok(Self { mssql, pg, mysql })
     }
 }
 
 /// Executes a verified query against the target database sandbox environment.
+///
+/// Dispatches directly to the requested engine runner. Missing sandbox configurations
+/// return `FulgorError::ConfigurationError` (`SANDBOX_NOT_CONFIGURED`) without falling back.
 pub async fn execute_sandbox(
     verified_sql: VerifiedSql,
     problem: ProblemSpec,
     dataset: DatasetSpec,
+    endpoints: &SandboxEndpoints,
 ) -> Result<VerificationOutput, FulgorError> {
     match dataset.dialect {
         Dialect::Sqlite => sqlite::run_sqlite_sandbox(verified_sql, problem, dataset).await,
-        Dialect::Mssql => Err(FulgorError::ConfigurationError(
-            "MSSQL execution requires the explicitly configured Azure SQL sandbox".to_string(),
-        )),
-        Dialect::Postgres | Dialect::Mysql => {
-            sqlite::run_sqlite_sandbox(verified_sql, problem, dataset).await
+        Dialect::Mssql => {
+            let mssql_endpoint = endpoints.mssql.as_ref().ok_or_else(|| {
+                FulgorError::ConfigurationError("SANDBOX_NOT_CONFIGURED: MSSQL".to_string())
+            })?;
+            mssql::run_mssql_sandbox(
+                verified_sql,
+                problem,
+                dataset,
+                &mssql_endpoint.connection_string,
+            )
+            .await
         }
+        Dialect::Postgres => {
+            let pg_sandbox = endpoints.pg.as_ref().ok_or_else(|| {
+                FulgorError::ConfigurationError("SANDBOX_NOT_CONFIGURED: PostgreSQL".to_string())
+            })?;
+            let scripts = DatasetScripts::from_dataset(&dataset);
+            let ns =
+                Namespace::parse(&dataset.schema_namespace).unwrap_or_else(|_| Namespace::new());
+            let collected = pg_sandbox
+                .collect(&verified_sql, &problem, &dataset, &scripts, &ns)
+                .await?;
+            Ok(collected.into_verification_output(&problem, &dataset))
+        }
+        Dialect::Mysql => {
+            let mysql_sandbox = endpoints.mysql.as_ref().ok_or_else(|| {
+                FulgorError::ConfigurationError("SANDBOX_NOT_CONFIGURED: MySQL".to_string())
+            })?;
+            let scripts = DatasetScripts::from_dataset(&dataset);
+            let ns =
+                Namespace::parse(&dataset.schema_namespace).unwrap_or_else(|_| Namespace::new());
+            let collected = mysql_sandbox
+                .collect(&verified_sql, &problem, &dataset, &scripts, &ns)
+                .await?;
+            Ok(collected.into_verification_output(&problem, &dataset))
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_endpoint_is_configuration_error() {
+        let problem = ProblemSpec {
+            allowed_tables: vec!["Users".to_string()],
+            ..Default::default()
+        };
+        let mut dataset = DatasetSpec {
+            id: 1,
+            problem_id: 1,
+            dialect: Dialect::Postgres,
+            schema_namespace: "sj_test".into(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "".into(),
+            seed_script: "".into(),
+            expected_columns: Vec::new(),
+            expected_row_count: 0,
+            expected_hashes: Vec::new(),
+            expected_preview: None,
+        };
+
+        let (verified_sql, _) = fulgor_ast::verify_and_rewrite(
+            "SELECT id FROM Users",
+            &problem,
+            Dialect::Postgres,
+            &dataset.schema_namespace,
+        )
+        .expect("valid sql");
+
+        let endpoints = SandboxEndpoints::default();
+        let res = execute_sandbox(verified_sql, problem, dataset.clone(), &endpoints).await;
+        assert!(matches!(res, Err(FulgorError::ConfigurationError(_))));
+
+        dataset.dialect = Dialect::Mysql;
+        let problem_mysql = ProblemSpec {
+            allowed_tables: vec!["Users".to_string()],
+            ..Default::default()
+        };
+        let (verified_mysql, _) = fulgor_ast::verify_and_rewrite(
+            "SELECT id FROM Users",
+            &problem_mysql,
+            Dialect::Mysql,
+            &dataset.schema_namespace,
+        )
+        .expect("valid sql");
+        let res_mysql = execute_sandbox(verified_mysql, problem_mysql, dataset, &endpoints).await;
+        assert!(matches!(res_mysql, Err(FulgorError::ConfigurationError(_))));
     }
 }

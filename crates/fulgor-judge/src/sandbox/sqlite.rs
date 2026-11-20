@@ -9,28 +9,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::diff::{verify_hashes, FastRowBuffer};
-use fulgor_core::{canonicalize_f64, canonicalize_str};
+use crate::diff::FastRowBuffer;
+use crate::sandbox::script::CollectedResult;
+use fulgor_core::{canonical_numeric, canonical_numeric_i128};
+
+/// Executes a verified query inside an isolated in-memory SQLite sandbox, returning raw results.
+pub async fn run_sqlite_sandbox_collected(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+) -> Result<CollectedResult, FulgorError> {
+    tokio::task::spawn_blocking(move || {
+        execute_sqlite_sync_collected(&verified_sql, &problem, &dataset)
+    })
+    .await
+    .map_err(|e| FulgorError::InternalError(format!("Task spawn failure: {e}")))?
+}
 
 /// Executes a verified query inside an isolated in-memory SQLite sandbox.
-///
-/// Dispatches the synchronous SQLite engine onto a dedicated blocking thread pool
-/// (`tokio::task::spawn_blocking`) to prevent blocking Tokio reactor threads.
 pub async fn run_sqlite_sandbox(
     verified_sql: VerifiedSql,
     problem: ProblemSpec,
     dataset: DatasetSpec,
 ) -> Result<VerificationOutput, FulgorError> {
-    tokio::task::spawn_blocking(move || execute_sqlite_sync(&verified_sql, &problem, &dataset))
-        .await
-        .map_err(|e| FulgorError::InternalError(format!("Task spawn failure: {e}")))?
+    let collected =
+        run_sqlite_sandbox_collected(verified_sql, problem.clone(), dataset.clone()).await?;
+    Ok(collected.into_verification_output(&problem, &dataset))
 }
 
-fn execute_sqlite_sync(
+fn execute_sqlite_sync_collected(
     verified_sql: &VerifiedSql,
     problem: &ProblemSpec,
     dataset: &DatasetSpec,
-) -> Result<VerificationOutput, FulgorError> {
+) -> Result<CollectedResult, FulgorError> {
     let start_time = Instant::now();
     let conn = Connection::open_in_memory()
         .map_err(|e| FulgorError::RuntimeError(format!("Failed to open SQLite memory DB: {e}")))?;
@@ -143,18 +154,30 @@ fn execute_sqlite_sync(
 
             match val {
                 ValueRef::Null => {
-                    row_buf.push_bytes(&[0xFF, 0x00, 0xFF, 0x00, 0xAA, 0x55, 0xAA, 0x55]);
+                    row_buf.push_null();
                 }
-                ValueRef::Integer(v) => row_buf.push_i128(v as i128),
+                ValueRef::Integer(v) => {
+                    let n = canonical_numeric_i128(v as i128, problem.float_epsilon)?;
+                    row_buf.push_num(n);
+                }
                 ValueRef::Real(v) => {
-                    row_buf.push_bytes(&canonicalize_f64(v, problem.float_epsilon));
+                    let n = canonical_numeric(v, problem.float_epsilon)?;
+                    row_buf.push_num(n);
                 }
                 ValueRef::Text(v) => {
-                    let s = std::str::from_utf8(v).unwrap_or("");
-                    row_buf.push_bytes(canonicalize_str(s, problem.trim_trailing_space));
+                    let s = std::str::from_utf8(v).map_err(|e| {
+                        FulgorError::RuntimeError(format!("Invalid UTF-8 in SQLite text: {e}"))
+                    })?;
+                    let s_canon = if problem.trim_trailing_space {
+                        s.trim_end()
+                    } else {
+                        s
+                    };
+                    row_buf.push_text(s_canon)?;
                 }
                 ValueRef::Blob(b) => {
-                    row_buf.push_bytes(hex::encode(b).as_bytes());
+                    let h = hex::encode(b);
+                    row_buf.push_text(&h)?;
                 }
             }
         }
@@ -168,15 +191,15 @@ fn execute_sqlite_sync(
     }
 
     let elapsed = start_time.elapsed().as_millis() as u64;
+    let row_count = actual_hashes.len();
 
-    Ok(verify_hashes(
-        problem,
-        dataset,
-        actual_columns,
-        actual_hashes,
-        actual_preview,
-        elapsed,
-    ))
+    Ok(CollectedResult {
+        columns: actual_columns,
+        row_count,
+        hashes: actual_hashes,
+        preview: actual_preview,
+        execution_time_ms: elapsed,
+    })
 }
 
 mod hex {

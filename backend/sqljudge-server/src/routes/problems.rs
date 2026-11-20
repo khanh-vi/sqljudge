@@ -1,18 +1,23 @@
-//! Problem Bank and dry-run preview endpoints.
+//! Problem Bank, schema inspection, and dry-run preview endpoints.
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemSpec, VerificationOutput};
+use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::SocketAddr;
 
-use crate::auth::AdminUser;
+use crate::auth::{AdminUser, OptionalAuthUser};
+use crate::diff_builder::build_result_set_diff;
+use crate::errors::source_too_large_error;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
-use crate::models::ProblemRecord;
+use crate::models::{ProblemDatasetRecord, ProblemRecord, TagDto};
+use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -22,19 +27,34 @@ pub struct RunQueryRequest {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DryRunResponse {
+    #[serde(flatten)]
+    pub output: VerificationOutput,
+    pub diff: Option<ResultSetDiff>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ProblemDetailDto {
     pub id: i64,
     pub code: String,
     pub slug: String,
     pub title: String,
+    pub environment_slug: String,
     pub difficulty: String,
+    pub mode: ProblemMode,
     pub statement_md: String,
+    pub hint_md: Option<String>,
+    pub editorial_md: Option<String>,
+    pub strict_order: bool,
+    pub case_sensitive_cols: bool,
     pub allowed_tables: Vec<String>,
+    pub forbidden_ast_keywords: Vec<String>,
     pub time_limit_ms: u64,
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
-    pub starter_queries: std::collections::HashMap<String, String>,
+    pub tags: Vec<TagDto>,
+    pub starter_queries: HashMap<String, String>,
 }
 
 impl From<&ProblemRecord> for ProblemDetailDto {
@@ -44,23 +64,44 @@ impl From<&ProblemRecord> for ProblemDetailDto {
             code: p.code.clone(),
             slug: p.slug.clone(),
             title: p.title.clone(),
+            environment_slug: p.environment_slug.clone(),
             difficulty: p.difficulty.clone(),
+            mode: p.mode,
             statement_md: p.statement_md.clone(),
+            hint_md: p.hint_md.clone(),
+            editorial_md: p.editorial_md.clone(),
+            strict_order: p.strict_order,
+            case_sensitive_cols: p.case_sensitive_cols,
             allowed_tables: p.allowed_tables.clone(),
+            forbidden_ast_keywords: p.forbidden_ast_keywords.clone(),
             time_limit_ms: p.time_limit_ms,
             total_points: p.total_points,
             accepted_count: p.accepted_count,
             submission_count: p.submission_count,
+            tags: p.tags.clone(),
             starter_queries: p.starter_queries.clone(),
         }
     }
 }
 
 /// GET /api/v1/problems — list problem set.
-pub async fn list_problems(State(state): State<AppState>) -> Json<Vec<ProblemDetailDto>> {
-    let problems = crate::state::read_lock(&state.problems);
-    let list: Vec<ProblemDetailDto> = problems.values().map(ProblemDetailDto::from).collect();
-    Json(list)
+pub async fn list_problems(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ProblemDetailDto>>, (StatusCode, Json<serde_json::Value>)> {
+    let mut records = if let Some(ref db) = state.db {
+        db.list_problems().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
+        let problems = crate::state::read_lock(&state.problems);
+        problems.values().cloned().collect()
+    };
+    records.sort_by_key(|p| p.id);
+    let list: Vec<ProblemDetailDto> = records.iter().map(ProblemDetailDto::from).collect();
+    Ok(Json(list))
 }
 
 /// GET /api/v1/problems/:slug — problem statement and constraints.
@@ -68,26 +109,140 @@ pub async fn get_problem(
     State(state): State<AppState>,
     Path(slug): Path<String>,
 ) -> Result<Json<ProblemDetailDto>, (StatusCode, Json<serde_json::Value>)> {
-    let problems = crate::state::read_lock(&state.problems);
-    let problem = problems.get(&slug).ok_or_else(|| {
+    let problem = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "PROBLEM_NOT_FOUND",
+                    "message": format!("Problem '{slug}' not found.")
+                })),
+            )
+        })?;
+
+    Ok(Json(ProblemDetailDto::from(&problem)))
+}
+
+/// GET /api/v1/environments/:slug/schema — database schema metadata & sample rows.
+pub async fn get_environment_schema(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let env = if let Some(ref db) = state.db {
+        db.get_environment_by_slug(&slug).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+    } else {
+        let envs = crate::state::read_lock(&state.environments);
+        envs.get(&slug).cloned()
+    };
+
+    let record = env.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
-                "error_code": "PROBLEM_NOT_FOUND",
-                "message": format!("Problem '{slug}' not found.")
+                "error_code": "ENVIRONMENT_NOT_FOUND",
+                "message": format!("Environment '{slug}' not found.")
             })),
         )
     })?;
 
-    Ok(Json(ProblemDetailDto::from(problem)))
+    Ok(Json(record.schema_metadata))
+}
+
+async fn resolve_public_dataset(
+    state: &AppState,
+    problem_record: &ProblemRecord,
+    problem_spec: &fulgor_core::ProblemSpec,
+    dialect: Dialect,
+    runtime_namespace: &str,
+) -> (String, fulgor_core::DatasetSpec) {
+    if let Ok(datasets) = state
+        .load_datasets_for_problem(problem_record.environment_id, dialect)
+        .await
+    {
+        if let Some(ds) = datasets
+            .iter()
+            .find(|d| d.is_public)
+            .or_else(|| datasets.first())
+        {
+            let spec = state
+                .prepare_dataset_spec(problem_spec, ds, runtime_namespace)
+                .await;
+            return (ds.dataset_name.clone(), spec);
+        }
+    }
+
+    let sample = sample_dataset(
+        dialect,
+        problem_spec.id,
+        problem_spec.mode,
+        runtime_namespace,
+    );
+    let fallback_rec = ProblemDatasetRecord {
+        id: sample.id,
+        environment_id: problem_record.environment_id,
+        dialect,
+        dataset_name: "Public Test #1".to_string(),
+        schema_namespace: runtime_namespace.to_string(),
+        is_public: true,
+        weight_score: 100,
+        ddl_script: sample.ddl_script,
+        seed_script: sample.seed_script,
+    };
+    let spec = state
+        .prepare_dataset_spec(problem_spec, &fallback_rec, runtime_namespace)
+        .await;
+    ("Public Test #1".to_string(), spec)
 }
 
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
 pub async fn run_query(
     State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
+        return Err(source_too_large_error());
+    }
+
+    let client_ip = extract_trusted_client_ip(&headers, connect_info.map(|c| c.0));
+    let actor_key = viewer
+        .as_ref()
+        .map(|u| format!("user:{}", u.id))
+        .or_else(|| client_ip.as_ref().map(|ip| format!("ip:{ip}")));
+
+    if let Some(key) = actor_key {
+        match state.rate_limiter.check_dry_run(&key, client_ip.as_deref()) {
+            RateLimitVerdict::UserThrottled { retry_after_secs }
+            | RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "error_code": "DRY_RUN_RATE_LIMIT_EXCEEDED",
+                        "message": format!("Dry-run rate limit exceeded. Retry in {retry_after_secs}s."),
+                        "retry_after_secs": retry_after_secs,
+                    })),
+                ));
+            }
+            RateLimitVerdict::Allowed | RateLimitVerdict::ActiveJudgingInProgress => {}
+        }
+    }
+
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -108,9 +263,16 @@ pub async fn run_query(
         ));
     }
 
-    let problem_record = {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.get(&slug).cloned().ok_or_else(|| {
+    let problem_record = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -118,46 +280,19 @@ pub async fn run_query(
                     "message": format!("Problem '{slug}' not found.")
                 })),
             )
-        })?
-    };
+        })?;
 
-    let problem_spec = ProblemSpec {
-        id: problem_record.id,
-        slug: problem_record.slug,
-        title: problem_record.title,
-        mode: problem_record.mode,
-        allowed_tables: problem_record.allowed_tables,
-        time_limit_ms: problem_record.time_limit_ms,
-        ..Default::default()
-    };
+    let problem_spec = problem_record.to_problem_spec();
+    let namespace = new_sandbox_namespace();
+    let (ds_name, dataset) =
+        resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace).await;
 
-    let dataset = fulgor_core::DatasetSpec {
-        id: 1,
-        problem_id: problem_spec.id,
-        dialect,
-        schema_namespace: "sample".to_string(),
-        is_public: true,
-        weight_score: 100,
-        ddl_script: "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT, Department TEXT);"
-            .to_string(),
-        seed_script: "INSERT INTO Employees VALUES (1, 'Alice', 'Engineering'), (2, 'Bob', 'HR');"
-            .to_string(),
-        expected_columns: vec![
-            "id".to_string(),
-            "name".to_string(),
-            "Department".to_string(),
-        ],
-        expected_row_count: 1,
-        expected_hashes: vec![],
-        expected_preview: Some(vec![vec![
-            "1".to_string(),
-            "Alice".to_string(),
-            "Engineering".to_string(),
-        ]]),
-    };
+    let expected_cols = dataset.expected_columns.clone();
+    let expected_preview = dataset.expected_preview.clone().unwrap_or_default();
+    let expected_total_rows = dataset.expected_row_count;
 
     let (verified_sql, _) =
-        verify_and_rewrite(&payload.source_code, &problem_spec, dialect, "sample").map_err(
+        verify_and_rewrite(&payload.source_code, &problem_spec, dialect, &namespace).map_err(
             |e| {
                 (
                     StatusCode::BAD_REQUEST,
@@ -169,27 +304,50 @@ pub async fn run_query(
             },
         )?;
 
-    let output = execute_sandbox(verified_sql, problem_spec, dataset)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "error_code": "EXECUTION_ERROR",
-                    "message": e.to_string()
-                })),
-            )
-        })?;
+    let output = execute_sandbox(
+        verified_sql,
+        problem_spec.clone(),
+        dataset,
+        &state.endpoints,
+    )
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error_code": "EXECUTION_ERROR",
+                "message": e.to_string()
+            })),
+        )
+    })?;
 
-    Ok(Json(output))
+    let diff = Some(build_result_set_diff(
+        &ds_name,
+        true,
+        &problem_spec,
+        &expected_cols,
+        &expected_preview,
+        expected_total_rows,
+        &output.actual_columns,
+        output.actual_preview.as_deref().unwrap_or(&[]),
+        output.actual_row_count,
+        output.verdict,
+    ));
+
+    Ok(Json(DryRunResponse { output, diff }))
 }
+
 /// POST /api/v1/admin/sandboxes/:slug/run — internal Azure SQL dry run.
 pub async fn run_mssql_query(
     State(state): State<AppState>,
     _admin: AdminUser,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<VerificationOutput>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
+    if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
+        return Err(source_too_large_error());
+    }
+
     if !crate::mssql_judge_enabled() {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -229,9 +387,16 @@ pub async fn run_mssql_query(
         ));
     }
 
-    let record = {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.get(&slug).cloned().ok_or_else(|| {
+    let record = state
+        .load_problem_by_slug(&slug)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
+        .ok_or_else(|| {
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
@@ -239,20 +404,17 @@ pub async fn run_mssql_query(
                     "message": format!("Problem '{slug}' not found.")
                 })),
             )
-        })?
-    };
-    let problem = ProblemSpec {
-        id: record.id,
-        slug: record.slug,
-        title: record.title,
-        mode: record.mode,
-        allowed_tables: record.allowed_tables,
-        forbidden_ast_keywords: record.forbidden_ast_keywords,
-        time_limit_ms: record.time_limit_ms,
-        ..Default::default()
-    };
+        })?;
+
+    let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
-    let dataset = sample_dataset(Dialect::Mssql, problem.id, problem.mode, &namespace);
+    let (ds_name, dataset) =
+        resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace).await;
+
+    let expected_cols = dataset.expected_columns.clone();
+    let expected_preview = dataset.expected_preview.clone().unwrap_or_default();
+    let expected_total_rows = dataset.expected_row_count;
+
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem, Dialect::Mssql, &namespace).map_err(
             |error| {
@@ -278,7 +440,7 @@ pub async fn run_mssql_query(
         })?;
     let output = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
         verified_sql,
-        problem,
+        problem.clone(),
         dataset,
         &connection_string,
     )
@@ -293,5 +455,18 @@ pub async fn run_mssql_query(
         )
     })?;
 
-    Ok(Json(output))
+    let diff = Some(build_result_set_diff(
+        &ds_name,
+        true,
+        &problem,
+        &expected_cols,
+        &expected_preview,
+        expected_total_rows,
+        &output.actual_columns,
+        output.actual_preview.as_deref().unwrap_or(&[]),
+        output.actual_row_count,
+        output.verdict,
+    ));
+
+    Ok(Json(DryRunResponse { output, diff }))
 }

@@ -1,8 +1,11 @@
 //! # SQL Judge Server Library
 //!
-//! Core modules and router definitions for SQL Judge Axum Server.
+//! Core modules, security middleware, and router definitions for SQL Judge Axum Server.
 
 pub mod auth;
+pub mod db;
+pub mod diff_builder;
+pub mod errors;
 pub mod fixtures;
 pub mod models;
 pub mod routes;
@@ -10,23 +13,95 @@ pub mod security;
 pub mod state;
 
 use axum::{
+    extract::{DefaultBodyLimit, Request},
+    http::{header, HeaderName, HeaderValue, Method},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, patch, post},
     Router,
 };
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
 
-/// Creates the primary Axum router for SQL Judge API with all RBAC guards and routes.
+const MAX_HTTP_BODY_BYTES: usize = 128 * 1024; // 128 KiB JSON envelope cap
+
+fn build_cors_layer() -> CorsLayer {
+    let raw_origins = std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://localhost:3000,http://127.0.0.1:3000".to_string());
+
+    let origins: Vec<HeaderValue> = raw_origins
+        .split(',')
+        .filter_map(|origin| {
+            let trimmed = origin.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                HeaderValue::from_str(trimmed).ok()
+            }
+        })
+        .collect();
+
+    let allow_origin = if origins.is_empty() {
+        AllowOrigin::list([HeaderValue::from_static("http://localhost:3000")])
+    } else {
+        AllowOrigin::list(origins)
+    };
+
+    CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .allow_credentials(true)
+}
+
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(
+        HeaderName::from_static("strict-transport-security"),
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    res
+}
+
+/// Creates the primary Axum router for SQL Judge API with all RBAC guards and security hardening.
 pub fn create_app(state: AppState) -> Router {
     Router::new()
         // Health
         .route("/health", get(health_check))
-        // Authentication
+        // Authentication & Public Profiles
         .route("/api/v1/auth/register", post(routes::auth::register))
         .route("/api/v1/auth/login", post(routes::auth::login))
         .route("/api/v1/auth/me", get(routes::auth::get_me))
+        .route("/api/v1/users", get(routes::auth::list_public_users))
+        .route(
+            "/api/v1/users/:username",
+            get(routes::auth::get_public_user_profile),
+        )
         // Admin Console (AdminUser Guard)
         .route("/api/v1/admin/users", get(routes::admin::list_users))
         .route(
@@ -46,7 +121,10 @@ pub fn create_app(state: AppState) -> Router {
             post(routes::problems::run_mssql_query),
         )
         // Contests & Gated Arena
-        .route("/api/v1/contests", get(routes::contests::list_contests))
+        .route(
+            "/api/v1/contests",
+            get(routes::contests::list_contests).post(routes::contests::create_contest),
+        )
         .route("/api/v1/contests/:slug", get(routes::contests::get_contest))
         .route(
             "/api/v1/contests/:slug/join",
@@ -60,6 +138,16 @@ pub fn create_app(state: AppState) -> Router {
             "/api/v1/contests/:slug/standings",
             get(routes::contests::get_contest_standings),
         )
+        .route(
+            "/api/v1/contests/:slug/stream",
+            get(routes::contests::stream_contest_standings),
+        )
+        // Classrooms & Gradebooks
+        .route("/api/v1/classes", get(routes::contests::list_classes))
+        .route(
+            "/api/v1/classes/:code/grades",
+            get(routes::contests::get_class_grades),
+        )
         // Subadmin Portal
         .route(
             "/api/v1/subadmin/contests/:slug/plagiarism",
@@ -69,7 +157,11 @@ pub fn create_app(state: AppState) -> Router {
             "/api/v1/subadmin/classes/:id/gradebook/export",
             get(routes::contests::export_class_gradebook),
         )
-        // Problem Bank & Workspace
+        // Problem Bank, Schemas & Workspace
+        .route(
+            "/api/v1/environments/:slug/schema",
+            get(routes::problems::get_environment_schema),
+        )
         .route("/api/v1/problems", get(routes::problems::list_problems))
         .route("/api/v1/problems/:slug", get(routes::problems::get_problem))
         .route(
@@ -79,17 +171,19 @@ pub fn create_app(state: AppState) -> Router {
         // Submissions & Live SSE
         .route(
             "/api/v1/submissions",
-            post(routes::submissions::submit_solution),
+            post(routes::submissions::submit_solution).get(routes::submissions::list_submissions),
         )
         .route(
-            "/api/v1/submissions",
-            get(routes::submissions::list_submissions),
+            "/api/v1/submissions/:id",
+            get(routes::submissions::get_submission_by_id),
         )
         .route(
             "/api/v1/submissions/:id/stream",
             get(routes::submissions::stream_submission_verdicts),
         )
-        .layer(CorsLayer::permissive())
+        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
+        .layer(build_cors_layer())
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -39,9 +39,10 @@ async fn azure_sql_executes_verified_query_against_isolated_fixture() {
 
 fn sqljudge_server_fixture(dialect: Dialect, namespace: &str) -> fulgor_core::DatasetSpec {
     let mut row = fulgor_judge::FastRowBuffer::new();
-    row.push_i128(1);
-    row.push_bytes(b"Alice");
-    row.push_bytes(b"Engineering");
+    let num = fulgor_core::canonical_numeric_i128(1, 1e-6).unwrap_or(1_000_000);
+    row.push_num(num);
+    let _ = row.push_text("Alice");
+    let _ = row.push_text("Engineering");
 
     fulgor_core::DatasetSpec {
         id: 1,
@@ -51,7 +52,7 @@ fn sqljudge_server_fixture(dialect: Dialect, namespace: &str) -> fulgor_core::Da
         is_public: true,
         weight_score: 100,
         ddl_script: format!(
-            "CREATE SCHEMA [{namespace}]; CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
+            "CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
         ),
         seed_script: format!(
             "INSERT INTO [{namespace}].[Employees] VALUES (1, N'Alice', N'Engineering'), (2, N'Bob', N'HR');"

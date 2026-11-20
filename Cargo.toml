@@ -46,8 +46,11 @@ rusqlite = { version = "0.31", features = ["bundled", "hooks"] }
 tiberius = { version = "0.12", default-features = false, features = ["chrono", "tds73", "bigdecimal", "rustls"] }
 bb8 = "0.8"
 bb8-tiberius = "0.15"
-tokio-postgres = { version = "0.7", features = ["with-chrono-0_4"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 deadpool-postgres = "0.14"
+tokio-postgres-rustls = "0.12"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+webpki-roots = "0.26"
 mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
 
 # Hashing, Memory & Zero-Allocation Primitives
@@ -57,7 +60,7 @@ mimalloc = { version = "0.1", default-features = false }
 
 # Time & Formats
 chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1.8", features = ["v4", "serde", "js"] }
+uuid = { version = "1.8", features = ["v4", "v7", "serde", "js"] }
 
 # WebAssembly
 wasm-bindgen = "0.2"

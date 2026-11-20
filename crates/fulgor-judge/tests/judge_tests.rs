@@ -3,7 +3,7 @@
 
 use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{DatasetSpec, Dialect, ProblemMode, ProblemSpec, Verdict};
-use fulgor_judge::execute_sandbox;
+use fulgor_judge::{execute_sandbox, FastRowBuffer, SandboxEndpoints};
 
 const DDL: &str = "
 CREATE TABLE Departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
@@ -28,6 +28,7 @@ fn create_test_spec(strict_order: bool) -> (ProblemSpec, DatasetSpec) {
         mode: ProblemMode::QueryOnly,
         strict_order,
         case_sensitive_cols: false,
+        column_name_mode: fulgor_core::ColumnNameMode::Ignore,
         trim_trailing_space: true,
         float_epsilon: 1e-6,
         time_limit_ms: 1000,
@@ -50,10 +51,13 @@ fn create_test_spec(strict_order: bool) -> (ProblemSpec, DatasetSpec) {
         expected_columns: vec!["name".to_string()],
         expected_row_count: 2,
         // Pre-computed hashes for Alice and Bob
-        expected_hashes: vec![
-            xxhash_rust::xxh3::xxh3_64("Alice".as_bytes()),
-            xxhash_rust::xxh3::xxh3_64("Bob".as_bytes()),
-        ],
+        expected_hashes: {
+            let mut r1 = FastRowBuffer::new();
+            let _ = r1.push_text("Alice");
+            let mut r2 = FastRowBuffer::new();
+            let _ = r2.push_text("Bob");
+            vec![r1.finish(), r2.finish()]
+        },
         expected_preview: None,
     };
 
@@ -62,24 +66,19 @@ fn create_test_spec(strict_order: bool) -> (ProblemSpec, DatasetSpec) {
 
 #[tokio::test]
 async fn test_correct_submission_accepted() {
-    let (problem, mut dataset) = create_test_spec(false);
+    let (problem, dataset) = create_test_spec(false);
 
     let query = "SELECT name FROM Employees WHERE dept_id = 1";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    // Generate real hashes from the query itself to match exactly
-    let out = execute_sandbox(verified.clone(), problem.clone(), dataset.clone())
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
         .await
         .unwrap();
 
-    // Update expected with actual hashes to test verification
-    dataset.expected_hashes = [out.actual_preview.as_ref().unwrap()[0][0].as_bytes()]
-        .into_iter()
-        .map(xxhash_rust::xxh3::xxh3_64)
-        .collect();
-
-    let out2 = execute_sandbox(verified, problem, dataset).await.unwrap();
-    assert_eq!(out2.actual_row_count, 2);
+    assert_eq!(out.actual_row_count, 2);
+    assert!(out.matched);
+    assert_eq!(out.verdict, Verdict::Accepted);
 }
 
 #[tokio::test]
@@ -90,7 +89,10 @@ async fn test_wrong_answer_detected() {
     let query = "SELECT name FROM Employees WHERE dept_id = 2";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let out = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
+        .await
+        .unwrap();
     assert!(!out.matched);
     assert_eq!(out.verdict, Verdict::WrongAnswer);
 }
@@ -102,6 +104,9 @@ async fn test_security_authorizer_denies_attach() {
     let query = "SELECT * FROM Employees WHERE name = 'Alice'";
     let (verified, _) = verify_and_rewrite(query, &problem, Dialect::Sqlite, "sample").unwrap();
 
-    let out = execute_sandbox(verified, problem, dataset).await.unwrap();
+    let endpoints = SandboxEndpoints::default();
+    let out = execute_sandbox(verified, problem, dataset, &endpoints)
+        .await
+        .unwrap();
     assert_eq!(out.actual_row_count, 1);
 }

@@ -7,7 +7,7 @@ Một lệnh dựng đủ bốn phần: giao diện Next.js, server Rust, SQL Se
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) hoặc Docker Engine + Compose v2 (Linux). Kiểm tra: `docker compose version`.
 - Docker được cấp **ít nhất 4 GB RAM** (SQL Server cần khoảng 2 GB). Docker Desktop: *Settings → Resources*. Trên Windows dùng WSL 2 thì RAM do WSL quyết định, xem `%UserProfile%\.wslconfig`.
 - Khoảng 6 GB ổ đĩa trống cho image.
-- Các cổng `3000`, `8080`, `1433`, `5432` còn trống (đổi được, xem mục 5).
+- Các cổng `3000`, `8080`, `1433`, `5432`, `3306` còn trống (đổi được, xem mục 5).
 
 ## 2. Lần chạy đầu
 
@@ -32,6 +32,8 @@ Quy tắc mật khẩu trong `deploy/.env`:
 | `JWT_SECRET` | Ít nhất 32 ký tự, ngẫu nhiên |
 | `INITIAL_ADMIN_PASSWORD` | Ít nhất 16 ký tự. Là mật khẩu tài khoản `admin` của SQL Judge |
 | `MSSQL_SA_PASSWORD`, `MSSQL_SANDBOX_PASSWORD` | Ít nhất 8 ký tự, có đủ 3 trong 4 loại: hoa, thường, số, ký tự đặc biệt |
+| `MYSQL_ROOT_PASSWORD`, `MYSQL_SANDBOX_PASSWORD` | Mật khẩu tài khoản root và sandbox MySQL |
+| `POSTGRES_PASSWORD`, `POSTGRES_SANDBOX_PASSWORD` | Mật khẩu tài khoản chính và sandbox Postgres |
 | Mọi mật khẩu | Không dùng `'` `;` `"` `$` |
 
 Tạo chuỗi ngẫu nhiên cho `JWT_SECRET`: `openssl rand -hex 32`, hoặc trong PowerShell `-join ((48..57)+(97..102) | Get-Random -Count 32 | % {[char]$_})`.
@@ -46,6 +48,7 @@ Khi log có dòng `SQL Judge API listening on 0.0.0.0:8080`:
 | API | <http://localhost:8080/health> (trả về `OK`) |
 | SQL Server (SSMS, Azure Data Studio) | `localhost,1433`, login `sa`, mật khẩu `MSSQL_SA_PASSWORD` |
 | Postgres | `localhost:5432`, user/database `sqljudge`, mật khẩu `POSTGRES_PASSWORD` |
+| MySQL (MySQL Workbench, DBeaver) | `localhost:3306`, user/database `sqljudge_sandbox`, mật khẩu `MYSQL_SANDBOX_PASSWORD` |
 
 Kết nối SSMS: tick **Trust server certificate** (chứng chỉ của SQL Server trong Docker là tự ký). Database chấm bài là `SQLJUDGE_SANDBOX`.
 
@@ -95,6 +98,7 @@ Khi đang sửa giao diện, chạy `npm run dev` trong `frontend/` cho nhanh (t
 | `postgres` | Postgres 16, tạo bảng từ `migrations/0001_sqljudge_genesis.sql` ở lần chạy đầu. **Server chưa dùng**: dữ liệu vẫn nằm trong RAM, tắt server là mất (tầng lưu dữ liệu đang làm). |
 | `mssql` | SQL Server 2022 Developer. Dữ liệu giữ trong volume `mssqldata`. |
 | `mssql-init` | Chạy một lần rồi thoát: `deploy/init-mssql.sql` (tắt truy vấn phân tán, CLR, script ngoài; bản Linux vốn không có `xp_cmdshell` và OLE nên script bỏ qua hai mục này) và `deploy/mssql/init-sandbox.sql` (tạo database `SQLJUDGE_SANDBOX`, login `sqljudge_sandbox` chỉ có quyền tạo schema và bảng). Server chấm bài bằng login này, không dùng `sa`. |
+| `mysql` | MySQL 8.4 LTS, chạy bài nộp MySQL trong database `sqljudge_sandbox`. Khởi tạo từ `deploy/mysql/init-sandbox.sql`. Dữ liệu giữ trong volume `mysqldata`. |
 | `server` | Server Rust build từ `deploy/Dockerfile.server`. Cùng code chấm như bản Azure, chỉ khác chuỗi kết nối. |
 | `frontend` | Next.js build từ `frontend/Dockerfile`. |
 

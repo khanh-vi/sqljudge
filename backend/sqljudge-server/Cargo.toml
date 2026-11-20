@@ -25,6 +25,11 @@ chrono = { workspace = true }
 mimalloc = { workspace = true }
 argon2 = "0.5"
 jsonwebtoken = "9.3"
+tokio-postgres = { workspace = true }
+deadpool-postgres = { workspace = true }
+tokio-postgres-rustls = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
 
 [dev-dependencies]
 http-body-util = "0.1"

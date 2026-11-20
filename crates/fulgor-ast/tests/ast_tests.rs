@@ -99,7 +99,7 @@ fn test_anti_hardcoding_constant_select() {
 }
 
 #[test]
-fn test_dml_mutation_rewrite_to_temp_table() {
+fn test_dml_mutation_rewrites_to_namespace_table() {
     let problem = ProblemSpec {
         id: 1,
         mode: ProblemMode::DmlMutation,
@@ -113,7 +113,124 @@ fn test_dml_mutation_rewrite_to_temp_table() {
 
     let rewritten = verified.as_str();
     assert!(
-        rewritten.contains("#Employees"),
-        "MSSQL DML must rewrite to #TempTable"
+        rewritten.contains("ds_p101_hid1.Employees"),
+        "MSSQL DML must rewrite to schema namespace qualified table"
+    );
+}
+
+#[test]
+fn test_dml_rewrites_to_namespace_table_mssql_pg_mysql() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::DmlMutation,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+
+    let delete_sql = "DELETE FROM Employees WHERE id = 1";
+    for dialect in [Dialect::Mssql, Dialect::Postgres, Dialect::Mysql] {
+        let (verified, _) =
+            verify_and_rewrite(delete_sql, &problem, dialect, "sj_namespace").unwrap();
+        assert!(
+            verified.as_str().contains("sj_namespace.Employees"),
+            "Dialect {:?} DML must target sj_namespace.Employees",
+            dialect
+        );
+    }
+}
+
+#[test]
+fn test_rewriter_canonicalizes_table_case_from_allowed_tables() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["KHACHHANG".to_string()],
+        ..Default::default()
+    };
+
+    let sql = "SELECT * FROM khachhang";
+    let (verified, _) = verify_and_rewrite(sql, &problem, Dialect::Mysql, "sj_store").unwrap();
+    assert!(
+        verified.as_str().contains("sj_store.KHACHHANG"),
+        "Table casing must be canonicalized from allowed_tables"
+    );
+}
+
+#[test]
+fn test_subquery_firewall_blocks_unauthorized_table_in_where_and_select() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+
+    let attacks = [
+        "SELECT * FROM Employees WHERE EXISTS (SELECT 1 FROM pg_roles)",
+        "SELECT id, (SELECT COUNT(*) FROM secret) FROM Employees",
+        "SELECT * FROM pg_catalog.pg_roles",
+    ];
+    for attack in attacks {
+        assert!(
+            verify_and_rewrite(attack, &problem, Dialect::Postgres, "sj_ns").is_err(),
+            "Subquery/cross-schema attack must be rejected: {attack}"
+        );
+    }
+
+    let dml_problem = ProblemSpec {
+        id: 2,
+        mode: ProblemMode::DmlMutation,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+    assert!(
+        verify_and_rewrite(
+            "INSERT INTO Employees SELECT * FROM pg_roles",
+            &dml_problem,
+            Dialect::Postgres,
+            "sj_ns"
+        )
+        .is_err(),
+        "INSERT ... SELECT from unauthorized table must be rejected"
+    );
+}
+
+#[test]
+fn test_firewall_allows_benign_literals_containing_banned_substrings() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["Employees".to_string()],
+        forbidden_ast_keywords: vec!["LIMIT".to_string()],
+        ..Default::default()
+    };
+
+    let safe_sql =
+        "SELECT name FROM Employees WHERE dept = 'SKILLS' OR note = 'ATTACHMENT SLEEPING LIMIT 5'";
+    assert!(
+        verify_and_rewrite(safe_sql, &problem, Dialect::Postgres, "sj_ns").is_ok(),
+        "Benign string literals must not trigger keyword firewall false positives"
+    );
+}
+
+#[test]
+fn test_rewriter_preserves_cte_names_and_rewrites_subqueries() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+
+    let cte_sql = "WITH TopEmp AS (SELECT id FROM Employees WHERE id IN (SELECT id FROM Employees)) SELECT * FROM TopEmp";
+    let (verified, _) = verify_and_rewrite(cte_sql, &problem, Dialect::Postgres, "sj_ns").unwrap();
+    let rewritten = verified.as_str();
+    assert!(
+        rewritten.contains("sj_ns.Employees"),
+        "Physical table references inside CTE/subquery must be namespace-qualified: {rewritten}"
+    );
+    assert!(
+        !rewritten.contains("sj_ns.TopEmp"),
+        "CTE names must NOT be prefixed with schema namespace: {rewritten}"
     );
 }

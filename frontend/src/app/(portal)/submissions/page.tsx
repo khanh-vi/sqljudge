@@ -4,14 +4,16 @@ import * as React from 'react';
 import Link from 'next/link';
 import { getDataProvider } from '@/services/data-provider';
 import { Inbox } from 'lucide-react';
-import { CURRENT_USERNAME, formatDateTimeSec, useAsync } from '@/lib/ui';
+import { CURRENT_USERNAME, formatDateTimeSec, useAsync, useAuthSession } from '@/lib/ui';
 import { DialectBadge, Loading, PageIcon, Verdict } from '@/components/ui-kit';
 
 export default function SubmissionsPage() {
   const provider = getDataProvider();
+  const session = useAuthSession();
+  const activeUsername = session?.user.username ?? CURRENT_USERNAME;
   const [scope, setScope] = React.useState<'mine' | 'all'>('mine');
   const { data, loading } = useAsync(() => provider.getSubmissions(200), []);
-  const list = (data ?? []).filter((s) => scope === 'all' || s.username === CURRENT_USERNAME);
+  const list = (data ?? []).filter((s) => scope === 'all' || s.username === activeUsername);
 
   return (
     <div className="container">

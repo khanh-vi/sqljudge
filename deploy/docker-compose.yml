@@ -26,6 +26,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../migrations/0001_sqljudge_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
+      - ./postgres/init-sandbox.sh:/docker-entrypoint-initdb.d/02_sandbox.sh:ro
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     networks: [app_net]
@@ -87,6 +88,34 @@ services:
         echo "SQL Server sandbox đã sẵn sàng."
     networks: [judge_net]
 
+  # --- MySQL 8.4: nơi chạy bài nộp MySQL ---
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    command: --local-infile=0 --secure-file-priv=NULL
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Đặt MYSQL_ROOT_PASSWORD trong deploy/.env}
+      MYSQL_DATABASE: sqljudge_sandbox
+      MYSQL_USER: sqljudge_sandbox
+      MYSQL_PASSWORD: ${MYSQL_SANDBOX_PASSWORD:?Đặt MYSQL_SANDBOX_PASSWORD trong deploy/.env}
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1024M
+    volumes:
+      - mysqldata:/var/lib/mysql
+      - ./mysql/init-sandbox.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    networks: [judge_net]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
   # --- Server Rust (Axum) ---
   server:
     build:
@@ -98,15 +127,20 @@ services:
         condition: service_healthy
       mssql-init:
         condition: service_completed_successfully
+      mysql:
+        condition: service_healthy
     environment:
       RUST_LOG: ${RUST_LOG:-info}
       JWT_SECRET: ${JWT_SECRET:?Đặt JWT_SECRET (ít nhất 32 ký tự) trong deploy/.env}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Đặt INITIAL_ADMIN_PASSWORD (ít nhất 16 ký tự) trong deploy/.env}
       MSSQL_JUDGE_ENABLED: ${MSSQL_JUDGE_ENABLED:-true}
-      # Cùng code với Azure SQL, chỉ khác chuỗi kết nối. Chứng chỉ của SQL Server
-      # trong Docker là tự ký nên phải tin chứng chỉ server (chỉ dùng trên máy).
+      JUDGE_WORKERS: ${JUDGE_WORKERS:-4}
+      POSTGRES_MAX_CONCURRENCY: ${POSTGRES_MAX_CONCURRENCY:-4}
+      MYSQL_MAX_CONCURRENCY: ${MYSQL_MAX_CONCURRENCY:-4}
+      MSSQL_MAX_CONCURRENCY: ${MSSQL_MAX_CONCURRENCY:-4}
       MSSQL_CONNECTION_STRING: "server=tcp:mssql,1433;database=SQLJUDGE_SANDBOX;user id=sqljudge_sandbox;password=${MSSQL_SANDBOX_PASSWORD};encrypt=true;TrustServerCertificate=true"
-      # Chưa dùng: để sẵn cho tầng lưu dữ liệu Postgres.
+      POSTGRES_SANDBOX_URL: "postgres://sqljudge_sandbox:${POSTGRES_SANDBOX_PASSWORD:-DoiMatKhauPgSandbox-2026}@postgres:5432/sqljudge_sandbox?sslmode=disable"
+      MYSQL_SANDBOX_URL: "mysql://sqljudge_sandbox:${MYSQL_SANDBOX_PASSWORD:-DoiMatKhauMySandbox-2026}@mysql:3306/sqljudge_sandbox"
       DATABASE_URL: "postgres://sqljudge:${POSTGRES_PASSWORD}@postgres:5432/sqljudge"
     ports:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
@@ -132,3 +166,4 @@ services:
 volumes:
   pgdata:
   mssqldata:
+  mysqldata:

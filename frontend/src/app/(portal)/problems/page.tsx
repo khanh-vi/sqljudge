@@ -4,10 +4,9 @@ import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Database, Search, Table, Trophy, X } from 'lucide-react';
-import type { ProblemDifficulty } from '@/types/fulgor';
+import type { ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { mockTags } from '@/fixtures/problems.fixture';
-import { CURRENT_USERNAME, DIFFICULTY_LABEL, contestStatus, useAsync, useNow } from '@/lib/ui';
+import { CURRENT_USERNAME, DIFFICULTY_LABEL, contestStatus, useAsync, useAuthSession, useNow } from '@/lib/ui';
 import { DifficultyBadge, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
@@ -30,6 +29,8 @@ function ProblemList() {
   const pathname = usePathname();
   const params = useSearchParams();
   const now = useNow(60000);
+  const session = useAuthSession();
+  const activeUsername = session?.user.username ?? CURRENT_USERNAME;
 
   const q = params.get('q') ?? '';
   const difficulty = params.get('difficulty') ?? '';
@@ -68,7 +69,7 @@ function ProblemList() {
   const problems = data.problems;
   const tried = new Set(
     data.submissions
-      .filter((s) => s.username === CURRENT_USERNAME)
+      .filter((s) => s.username === activeUsername)
       .map((s) => s.problem_id),
   );
   const state = (p: (typeof problems)[number]) => (p.is_solved ? 'solved' : tried.has(p.id) ? 'tried' : null);
@@ -90,9 +91,15 @@ function ProblemList() {
     const circ = 2 * Math.PI * r;
     return { d, total, solved, r, circ, dash: total ? (circ * solved) / total : 0 };
   });
-  const tagCounts = mockTags
-    .map((t) => ({ ...t, n: problems.filter((p) => p.tags.some((x) => x.slug === t.slug)).length }))
-    .filter((t) => t.n > 0);
+  const tagMap = new Map<string, Tag & { n: number }>();
+  for (const p of problems) {
+    for (const t of p.tags) {
+      const existing = tagMap.get(t.slug);
+      if (existing) existing.n += 1;
+      else tagMap.set(t.slug, { ...t, n: 1 });
+    }
+  }
+  const tagCounts = Array.from(tagMap.values());
 
   const liveContest = now === null ? undefined : data.contests
     .filter((c) => contestStatus(c, now) !== 'ended')
@@ -101,7 +108,7 @@ function ProblemList() {
   return (
     <>
       <div className="page-hero">
-        <span className="kicker">// luyện tập</span>
+        <span className="kicker">{'//'} luyện tập</span>
         <h1>Luyện SQL qua <span className="grad-text">{problems.length} đề</span> có chấm tự động</h1>
         <p className="subtitle muted" style={{ margin: 0 }}>Chọn một đề, viết câu SQL và nộp để chấm trên các bộ test ẩn.</p>
       </div>

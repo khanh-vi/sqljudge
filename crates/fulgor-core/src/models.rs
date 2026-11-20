@@ -6,14 +6,30 @@ use std::collections::HashMap;
 use crate::dialect::Dialect;
 use crate::verdict::Verdict;
 
+/// Hard source code size limit (64 KiB) enforced prior to AST parsing.
+pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
+
 /// Mode of problem execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProblemMode {
     /// Read-only queries (SELECT / CTEs only).
     QueryOnly,
-    /// Data modification operations (INSERT / UPDATE / DELETE on isolated temp tables).
+    /// Data modification operations (INSERT / UPDATE / DELETE on isolated sandbox tables).
     DmlMutation,
+}
+
+/// Column name verification strategy during result-set comparison.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnNameMode {
+    /// Compare columns strictly by position, ignoring aliases (default for SQL Judge).
+    #[default]
+    Ignore,
+    /// Require column names to match case-insensitively.
+    Match,
+    /// Require column names to match with exact case sensitivity.
+    CaseSensitive,
 }
 
 /// Scoring rules for contests and problem evaluation.
@@ -116,6 +132,8 @@ pub struct ProblemSpec {
     pub mode: ProblemMode,
     pub strict_order: bool,
     pub case_sensitive_cols: bool,
+    #[serde(default)]
+    pub column_name_mode: ColumnNameMode,
     pub trim_trailing_space: bool,
     pub float_epsilon: f64,
     pub time_limit_ms: u64,
@@ -135,6 +153,7 @@ impl Default for ProblemSpec {
             mode: ProblemMode::QueryOnly,
             strict_order: false,
             case_sensitive_cols: false,
+            column_name_mode: ColumnNameMode::Ignore,
             trim_trailing_space: true,
             float_epsilon: 1e-6,
             time_limit_ms: 2000,
@@ -145,6 +164,47 @@ impl Default for ProblemSpec {
             verification_queries: None,
         }
     }
+}
+
+impl ProblemSpec {
+    /// Resolves the effective column-name comparison strategy, preserving backward
+    /// compatibility with `case_sensitive_cols`.
+    #[must_use]
+    pub const fn effective_column_name_mode(&self) -> ColumnNameMode {
+        if self.case_sensitive_cols {
+            ColumnNameMode::CaseSensitive
+        } else {
+            self.column_name_mode
+        }
+    }
+
+    /// Returns the dialect-specific verification query (for DML problems), if configured.
+    #[must_use]
+    pub fn verification_query_for(&self, dialect: Dialect) -> Option<&str> {
+        let map = self.verification_queries.as_ref()?;
+        map.get(dialect.as_str())
+            .or_else(|| map.get("default"))
+            .map(String::as_str)
+    }
+
+    /// Returns the dialect-specific reference solution query, if configured.
+    #[must_use]
+    pub fn solution_query_for(&self, dialect: Dialect) -> Option<&str> {
+        self.solution_queries
+            .get(dialect.as_str())
+            .or_else(|| self.solution_queries.get("default"))
+            .map(String::as_str)
+    }
+}
+
+/// Output captured by executing a trusted reference solution against a dataset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReferenceOutput {
+    pub columns: Vec<String>,
+    pub row_count: usize,
+    pub hashes: Vec<u64>,
+    pub preview: Option<Vec<Vec<String>>>,
+    pub execution_time_ms: u64,
 }
 
 /// Problem dataset / testcase specification.

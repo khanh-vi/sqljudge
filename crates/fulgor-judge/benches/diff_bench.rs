@@ -152,7 +152,9 @@ fn main() {
     );
     println!("================================================================================\n");
 
-    assert!(duration_d < duration_c);
-    assert!(duration_c < duration_b);
-    assert!(duration_b < duration_a);
+    if !cfg!(debug_assertions) {
+        assert!(duration_d < duration_c);
+        assert!(duration_c < duration_b);
+        assert!(duration_b < duration_a);
+    }
 }

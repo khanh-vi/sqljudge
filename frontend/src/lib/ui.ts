@@ -14,6 +14,7 @@ import type {
   UserRole,
 } from '@/types/fulgor';
 import { getStoredUserRole } from '@/services/auth-role';
+import { getAuthSession, type AuthSession } from '@/services/auth-session';
 
 export const DIFFICULTY_LABEL: Record<ProblemDifficulty, string> = {
   easy: 'Dễ',
@@ -37,8 +38,8 @@ export const DIALECT_LABEL: Record<SqlDialect, string> = {
  * Loại SQL cho chọn khi làm bài. SQL Server (T-SQL) là mặc định vì môn học dạy trên SSMS;
  * SQLite giữ làm phương án dự phòng. MySQL/PostgreSQL chưa có bộ chấm thật nên không hiển thị.
  */
-export const DIALECTS: SqlDialect[] = ['mssql', 'sqlite'];
-export const DEFAULT_DIALECT: SqlDialect = 'mssql';
+export const DIALECTS: SqlDialect[] = ['sqlite', 'postgres', 'mysql', 'mssql'];
+export const DEFAULT_DIALECT: SqlDialect = 'sqlite';
 
 /** Mã ngắn của kết quả chấm, giống giao diện cũ (AC, WA, TLE…). */
 export const VERDICT_CODE: Record<SubmissionVerdict, string> = {
@@ -190,6 +191,21 @@ export function useRole(): UserRole | null {
     return () => window.removeEventListener('auth-role-changed', onChange);
   }, []);
   return role;
+}
+
+/** Phiên đăng nhập JWT lưu cục bộ trên trình duyệt. Trả về null khi chưa đăng nhập hoặc đang SSR. */
+export function useAuthSession(): AuthSession | null {
+  const [session, setSession] = React.useState<AuthSession | null>(null);
+  React.useEffect(() => {
+    setSession(getAuthSession());
+    const onChange = (e: Event) => {
+      const detail = (e as CustomEvent<AuthSession | null>).detail;
+      setSession(detail ?? getAuthSession());
+    };
+    window.addEventListener('auth-session-changed', onChange);
+    return () => window.removeEventListener('auth-session-changed', onChange);
+  }, []);
+  return session;
 }
 
 export const isOrganizer = (role: UserRole | null) => role === 'subadmin' || role === 'admin' || role === 'instructor';

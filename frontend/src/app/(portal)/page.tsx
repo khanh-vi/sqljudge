@@ -70,7 +70,7 @@ export default function HomePage() {
       <div className="container">
         <section className="section" style={{ paddingTop: 56 }}>
           <div className="section-head">
-            <span className="kicker">// tính năng</span>
+            <span className="kicker">{'//'} tính năng</span>
             <h2>Mọi thứ để học SQL <span className="grad-text">thật sự hiểu</span></h2>
             <p>Không chỉ báo đúng hay sai. SQL Judge cho bạn thấy bảng kết quả, dòng thiếu, dòng thừa, và vì sao.</p>
           </div>
@@ -143,7 +143,7 @@ export default function HomePage() {
         {live.length > 0 && now !== null && (
           <section className="section">
             <div className="page-head">
-              <div><span className="kicker">// kỳ thi</span><h2 style={{ margin: '.3rem 0 0', fontSize: '1.6rem', fontWeight: 800 }}>Đang và sắp diễn ra</h2></div>
+              <div><span className="kicker">{'//'} kỳ thi</span><h2 style={{ margin: '.3rem 0 0', fontSize: '1.6rem', fontWeight: 800 }}>Đang và sắp diễn ra</h2></div>
               <Link href="/contests">Xem tất cả <ArrowRight /></Link>
             </div>
             <div className="cards">

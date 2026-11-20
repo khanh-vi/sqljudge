@@ -886,3 +886,13 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 
 /* Lựa chọn trong form tạo kỳ thi: đánh dấu đề đã chọn */
 .field .choices label:has(input:checked) { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+
+/* ---------- Auth Portal (/login, /register) ---------- */
+.auth-shell { max-width: 460px; margin: 2.5rem auto; padding: 0 1rem; }
+.auth-card { padding: 1.75rem; }
+.auth-head { margin-bottom: 1.35rem; }
+.auth-head h1 { margin: 0 0 .35rem; font-size: 1.45rem; }
+.auth-head p { margin: 0; color: var(--muted); font-size: .92rem; }
+.auth-error { padding: .65rem .85rem; border-radius: var(--radius-sm); background: var(--bad-soft); color: var(--bad); font-size: .88rem; font-weight: 500; border: 1px solid color-mix(in srgb, var(--bad) 25%, transparent); }
+.auth-footer { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: .9rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+

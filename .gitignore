@@ -13,3 +13,4 @@ target/
 node_modules/
 .neon
 .env.local
+docs/ENGINEERING_STATE_AND_ROADMAP.md

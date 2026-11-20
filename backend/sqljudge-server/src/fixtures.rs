@@ -1,11 +1,10 @@
 //! Synthetic datasets used by the internal SQL execution smoke path.
 
 use fulgor_core::{DatasetSpec, Dialect, ProblemMode};
-use fulgor_judge::FastRowBuffer;
-use uuid::Uuid;
+use fulgor_judge::{FastRowBuffer, Namespace};
 
 pub fn new_sandbox_namespace() -> String {
-    format!("sj_{}", Uuid::new_v4().simple())
+    Namespace::new().as_str().to_string()
 }
 
 pub fn sample_dataset(
@@ -15,17 +14,13 @@ pub fn sample_dataset(
     namespace: &str,
 ) -> DatasetSpec {
     let (ddl_script, seed_script) = match (dialect, mode) {
-        (Dialect::Mssql, ProblemMode::QueryOnly) => (
+        (Dialect::Mssql, ProblemMode::QueryOnly | ProblemMode::DmlMutation) => (
             format!(
-                "CREATE SCHEMA [{namespace}]; CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
+                "CREATE TABLE [{namespace}].[Employees] (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));"
             ),
             format!(
                 "INSERT INTO [{namespace}].[Employees] VALUES (1, N'Alice', N'Engineering'), (2, N'Bob', N'HR');"
             ),
-        ),
-        (Dialect::Mssql, ProblemMode::DmlMutation) => (
-            "CREATE TABLE #Employees (id INT PRIMARY KEY, name NVARCHAR(100), Department NVARCHAR(100));".to_string(),
-            "INSERT INTO #Employees VALUES (1, N'Alice', N'Engineering'), (2, N'Bob', N'HR');".to_string(),
         ),
         _ => (
             "CREATE TABLE Employees (id INTEGER PRIMARY KEY, name TEXT, Department TEXT);".to_string(),
@@ -34,9 +29,10 @@ pub fn sample_dataset(
     };
 
     let mut row = FastRowBuffer::new();
-    row.push_i128(1);
-    row.push_bytes(b"Alice");
-    row.push_bytes(b"Engineering");
+    let num = fulgor_core::canonical_numeric_i128(1, 1e-6).unwrap_or(1_000_000);
+    row.push_num(num);
+    let _ = row.push_text("Alice");
+    let _ = row.push_text("Engineering");
 
     DatasetSpec {
         id: 1,
@@ -85,7 +81,8 @@ mod tests {
             namespace,
         )?;
 
-        let output = fulgor_judge::execute_sandbox(verified, problem, dataset).await?;
+        let endpoints = fulgor_judge::SandboxEndpoints::default();
+        let output = fulgor_judge::execute_sandbox(verified, problem, dataset, &endpoints).await?;
 
         assert_eq!(output.verdict, Verdict::Accepted);
         Ok(())

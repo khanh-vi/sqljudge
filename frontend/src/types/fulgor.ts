@@ -262,6 +262,7 @@ export interface Submission {
   problem_id: number;
   problem_code: string;
   problem_title: string;
+  contest_id?: number;
   dialect: SqlDialect;
   source_code: string;
   verdict: SubmissionVerdict;
@@ -310,6 +311,16 @@ export interface UserProfile {
     total: number;
     percentage: number;
   }[];
+}
+
+export interface RoleAuditEntry {
+  id: number;
+  target_user_id: number;
+  actor_admin_id: number;
+  old_role: UserRole;
+  new_role: UserRole;
+  reason?: string;
+  created_at: string;
 }
 
 export interface CreateContestInput {

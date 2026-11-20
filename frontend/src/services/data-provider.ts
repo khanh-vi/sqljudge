@@ -17,6 +17,8 @@ import {
   SubmissionProgressEvent,
   SubmissionVerdict,
   UserProfile,
+  UserRole,
+  RoleAuditEntry,
   CreateContestInput,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
@@ -33,6 +35,7 @@ import { mockContests, mockIcpcStandings } from '../fixtures/contests.fixture';
 import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
+import { getApiBaseUrl, getAuthToken } from './auth-session';
 
 export interface DataProvider {
   getProblems(filters?: {
@@ -49,7 +52,12 @@ export interface DataProvider {
 
   runQuery(slug: string, dialect: SqlDialect, sql: string): Promise<ResultSetDiff>;
 
-  submitQuery(problemId: number, dialect: SqlDialect, sql: string): Promise<{ submissionId: number }>;
+  submitQuery(
+    problemId: number,
+    dialect: SqlDialect,
+    sql: string,
+    contestId?: number
+  ): Promise<{ submissionId: number }>;
 
   subscribeSubmissionProgress(
     submissionId: number,
@@ -59,6 +67,8 @@ export interface DataProvider {
   getContests(): Promise<Contest[]>;
 
   getContestBySlug(slug: string): Promise<Contest | null>;
+
+  joinContest(slug: string, password?: string): Promise<{ success: boolean; message: string }>;
 
   getContestStandings(slug: string): Promise<ContestStanding[]>;
 
@@ -73,9 +83,19 @@ export interface DataProvider {
 
   getSubmissions(limit?: number): Promise<Submission[]>;
 
+  getSubmissionById(id: number): Promise<Submission | null>;
+
   getUsers(search?: string): Promise<UserProfile[]>;
 
   getUserByUsername(username: string): Promise<UserProfile | null>;
+
+  updateUserRole(
+    userId: number,
+    newRole: UserRole,
+    reason?: string
+  ): Promise<{ success: boolean; previousRole: string; newRole: string }>;
+
+  getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
 }
@@ -153,7 +173,12 @@ export class MockDataProvider implements DataProvider {
     return diffAccepted;
   }
 
-  async submitQuery(problemId: number, dialect: SqlDialect, sql: string): Promise<{ submissionId: number }> {
+  async submitQuery(
+    problemId: number,
+    dialect: SqlDialect,
+    sql: string,
+    contestId?: number
+  ): Promise<{ submissionId: number }> {
     await sleep(120);
     const submissionId = Math.floor(10000 + Math.random() * 90000);
     const prob = mockProblems.find((p) => p.id === problemId) ?? mockProblems[0];
@@ -165,6 +190,7 @@ export class MockDataProvider implements DataProvider {
       problem_id: problemId,
       problem_code: prob.code,
       problem_title: prob.title,
+      contest_id: contestId,
       dialect,
       source_code: sql,
       verdict: 'Judging',
@@ -200,7 +226,7 @@ export class MockDataProvider implements DataProvider {
           // Sai ở test thứ 2 → dừng chấm, 1/4 test đúng.
           { delay: 300, current: 1, total: 4, verdict: 'Judging' },
           { delay: 700, current: 2, total: 4, verdict: 'Judging' },
-          { delay: 1000, current: 2, total: 4, verdict: 'WrongAnswer', diff: finalDiff },
+          { delay: 1000, current: 1, total: 4, verdict: 'WrongAnswer', diff: finalDiff },
         ];
 
     const timeouts = timeline.map((step) =>
@@ -218,7 +244,7 @@ export class MockDataProvider implements DataProvider {
           const sub = this.submissionsHistory.find((s) => s.id === submissionId);
           if (sub) {
             const done = step.verdict !== 'Judging';
-            const passed = step.verdict === 'Accepted' ? step.total : step.current - 1;
+            const passed = step.verdict === 'Accepted' ? step.total : step.current;
             sub.verdict = step.verdict;
             sub.passed_test_count = passed;
             sub.score = done ? Math.round((passed / step.total) * 100) : 0;
@@ -242,6 +268,34 @@ export class MockDataProvider implements DataProvider {
   async getContestBySlug(slug: string): Promise<Contest | null> {
     await sleep(40);
     return mockContests.find((c) => c.slug === slug) ?? null;
+  }
+
+  async joinContest(slug: string, _password?: string): Promise<{ success: boolean; message: string }> {
+    await sleep(40);
+    const contest = mockContests.find((c) => c.slug === slug);
+    if (contest) {
+      contest.is_joined = true;
+    }
+    return { success: true, message: 'Successfully joined contest.' };
+  }
+
+  async updateUserRole(
+    userId: number,
+    newRole: UserRole,
+    _reason?: string
+  ): Promise<{ success: boolean; previousRole: string; newRole: string }> {
+    await sleep(40);
+    const user = mockUsers.find((u) => u.id === userId);
+    const previousRole = user?.role ?? 'member';
+    if (user) {
+      user.role = newRole;
+    }
+    return { success: true, previousRole, newRole };
+  }
+
+  async getRoleAuditLogs(): Promise<RoleAuditEntry[]> {
+    await sleep(40);
+    return [];
   }
 
   async getContestStandings(_slug: string): Promise<ContestStanding[]> {
@@ -285,6 +339,11 @@ export class MockDataProvider implements DataProvider {
   async getSubmissions(limit = 20): Promise<Submission[]> {
     await sleep(50);
     return this.submissionsHistory.slice(0, limit);
+  }
+
+  async getSubmissionById(id: number): Promise<Submission | null> {
+    await sleep(25);
+    return this.submissionsHistory.find((s) => s.id === id) ?? null;
   }
 
   async getUsers(search?: string): Promise<UserProfile[]> {
@@ -354,8 +413,73 @@ export class MockDataProvider implements DataProvider {
 export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
 
-  constructor(baseUrl = process.env.NEXT_PUBLIC_AXUM_URL || 'http://localhost:8080') {
+  constructor(baseUrl = getApiBaseUrl()) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
+  }
+
+  private authHeaders(withJson = false): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (withJson) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const token = getAuthToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  private async extractError(res: Response, fallback: string): Promise<Error> {
+    try {
+      const payload = (await res.json()) as { message?: string };
+      if (payload?.message) return new Error(payload.message);
+    } catch {
+      /* ignore non-JSON errors */
+    }
+    return new Error(`${fallback}: ${res.statusText || res.status}`);
+  }
+
+  private normalizeProblem(raw: Partial<Problem> & { id: number; code: string; slug: string; title: string }): Problem {
+    return {
+      id: raw.id,
+      code: raw.code,
+      slug: raw.slug,
+      title: raw.title,
+      environment_slug: raw.environment_slug ?? 'corporate-hr',
+      difficulty: raw.difficulty ?? 'easy',
+      mode: raw.mode ?? 'query_only',
+      statement_md: raw.statement_md ?? '',
+      hint_md: raw.hint_md,
+      editorial_md: raw.editorial_md,
+      strict_order: raw.strict_order ?? false,
+      case_sensitive_cols: raw.case_sensitive_cols ?? false,
+      time_limit_ms: raw.time_limit_ms ?? 2000,
+      allowed_tables: raw.allowed_tables ?? [],
+      forbidden_ast_keywords: raw.forbidden_ast_keywords ?? [],
+      starter_queries: raw.starter_queries ?? ({} as Record<SqlDialect, string>),
+      tags: raw.tags ?? [],
+      accepted_count: raw.accepted_count ?? 0,
+      submission_count: raw.submission_count ?? 0,
+      is_solved: raw.is_solved,
+    };
+  }
+
+  private normalizeContest(raw: Partial<Contest> & { id: number; slug: string; title: string; start_time: string; end_time: string }): Contest {
+    return {
+      id: raw.id,
+      slug: raw.slug,
+      title: raw.title,
+      description_md: raw.description_md,
+      rule_type: raw.rule_type ?? 'icpc',
+      allowed_dialects: raw.allowed_dialects ?? ['sqlite', 'postgres', 'mysql', 'mssql'],
+      start_time: raw.start_time,
+      end_time: raw.end_time,
+      freeze_time: raw.freeze_time,
+      penalty_minutes: raw.penalty_minutes ?? 20,
+      is_published: raw.is_published ?? true,
+      is_joined: raw.is_joined,
+      problems: raw.problems ?? [],
+    };
   }
 
   async getProblems(filters?: {
@@ -365,25 +489,46 @@ export class AxumApiDataProvider implements DataProvider {
     search?: string;
     solvedOnly?: boolean;
   }): Promise<Problem[]> {
-    const params = new URLSearchParams();
-    if (filters?.difficulty) params.set('difficulty', filters.difficulty);
-    if (filters?.dialect) params.set('dialect', filters.dialect);
-    if (filters?.tag) params.set('tag', filters.tag);
-    if (filters?.search) params.set('search', filters.search);
-
-    const res = await fetch(`${this.baseUrl}/api/v1/problems?${params.toString()}`);
-    if (!res.ok) throw new Error(`Failed to fetch problems: ${res.statusText}`);
-    return res.json();
+    const res = await fetch(`${this.baseUrl}/api/v1/problems`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch problems');
+    const rawList = (await res.json()) as Array<Partial<Problem> & { id: number; code: string; slug: string; title: string }>;
+    let list = rawList.map((p) => this.normalizeProblem(p));
+    if (filters?.difficulty) {
+      list = list.filter((p) => p.difficulty === filters.difficulty);
+    }
+    if (filters?.tag) {
+      list = list.filter((p) => p.tags.some((t) => t.slug === filters.tag));
+    }
+    if (filters?.search) {
+      const needle = filters.search.toLowerCase();
+      list = list.filter(
+        (p) =>
+          p.title.toLowerCase().includes(needle) ||
+          p.code.toLowerCase().includes(needle) ||
+          p.slug.toLowerCase().includes(needle)
+      );
+    }
+    if (filters?.solvedOnly) {
+      list = list.filter((p) => p.is_solved);
+    }
+    return list;
   }
 
   async getProblemBySlug(slug: string): Promise<Problem | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}`);
+    const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) return null;
-    return res.json();
+    const raw = (await res.json()) as Partial<Problem> & { id: number; code: string; slug: string; title: string };
+    return this.normalizeProblem(raw);
   }
 
   async getSchemaMetadata(environmentSlug: string): Promise<SchemaMetadata | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/environments/${environmentSlug}/schema`);
+    const res = await fetch(`${this.baseUrl}/api/v1/environments/${environmentSlug}/schema`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) return null;
     return res.json();
   }
@@ -391,21 +536,66 @@ export class AxumApiDataProvider implements DataProvider {
   async runQuery(slug: string, dialect: SqlDialect, sql: string): Promise<ResultSetDiff> {
     const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}/run`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.authHeaders(true),
       body: JSON.stringify({ dialect, source_code: sql }),
     });
-    if (!res.ok) throw new Error(`Dry run failed: ${res.statusText}`);
-    return res.json();
+    if (!res.ok) throw await this.extractError(res, 'Dry run failed');
+    const data = (await res.json()) as {
+      verdict: SubmissionVerdict;
+      actual_row_count: number;
+      actual_columns: string[];
+      actual_preview?: string[][];
+      message?: string;
+      diff?: ResultSetDiff;
+    };
+    if (data.diff) return data.diff;
+
+    const previewRows = (data.actual_preview ?? []).map((row) =>
+      row.map((cell) => (cell === 'NULL' ? null : cell))
+    );
+    return {
+      dataset_name: 'Public Test #1',
+      is_public: true,
+      strict_order: false,
+      actual: {
+        columns: data.actual_columns ?? [],
+        rows: previewRows,
+        total_rows: data.actual_row_count ?? 0,
+      },
+      expected: {
+        columns: [],
+        rows: [],
+        total_rows: 0,
+      },
+      diff_summary: {
+        status: data.verdict === 'Accepted' ? 'AC' : 'WA_VALUE_MISMATCH',
+        mismatched_row_indices: [],
+        mismatched_cells: [],
+        missing_row_count: 0,
+        extra_row_count: 0,
+        hint_message: data.message,
+      },
+    };
   }
 
-  async submitQuery(problemId: number, dialect: SqlDialect, sql: string): Promise<{ submissionId: number }> {
+  async submitQuery(
+    problemId: number,
+    dialect: SqlDialect,
+    sql: string,
+    contestId?: number
+  ): Promise<{ submissionId: number }> {
     const res = await fetch(`${this.baseUrl}/api/v1/submissions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ problem_id: problemId, dialect, source_code: sql }),
+      headers: this.authHeaders(true),
+      body: JSON.stringify({
+        problem_id: problemId,
+        dialect,
+        source_code: sql,
+        contest_id: contestId ?? null,
+      }),
     });
-    if (!res.ok) throw new Error(`Submission failed: ${res.statusText}`);
-    const data = await res.json();
+    if (!res.ok) throw await this.extractError(res, 'Submission failed');
+    const data = (await res.json()) as { submission_id: number };
     return { submissionId: data.submission_id };
   }
 
@@ -414,11 +604,13 @@ export class AxumApiDataProvider implements DataProvider {
     onProgress: (event: SubmissionProgressEvent) => void
   ): () => void {
     if (typeof window === 'undefined') return () => {};
-    const es = new EventSource(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream`);
+    const token = getAuthToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const es = new EventSource(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream${qs}`);
 
     es.onmessage = (e) => {
       try {
-        const parsed = JSON.parse(e.data);
+        const parsed = JSON.parse(e.data) as SubmissionProgressEvent;
         onProgress(parsed);
       } catch (err) {
         console.error('SSE parsing error', err);
@@ -433,21 +625,49 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getContests(): Promise<Contest[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests`);
-    if (!res.ok) throw new Error('Failed to fetch contests');
-    return res.json();
+    const res = await fetch(`${this.baseUrl}/api/v1/contests`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch contests');
+    const rawList = (await res.json()) as Array<Partial<Contest> & { id: number; slug: string; title: string; start_time: string; end_time: string }>;
+    return rawList.map((c) => this.normalizeContest(c));
   }
 
   async getContestBySlug(slug: string): Promise<Contest | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}`);
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) return null;
+    const raw = (await res.json()) as Partial<Contest> & { id: number; slug: string; title: string; start_time: string; end_time: string };
+    return this.normalizeContest(raw);
+  }
+
+  async joinContest(slug: string, password?: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/join`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({ access_password: password || undefined }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to join contest');
     return res.json();
   }
 
   async getContestStandings(slug: string): Promise<ContestStanding[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`);
-    if (!res.ok) throw new Error('Failed to fetch standings');
-    return res.json();
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
+    const raw = (await res.json()) as
+      | ContestStanding[]
+      | { standings?: Array<ContestStanding & { total_penalty_sec?: number }> };
+    const list = Array.isArray(raw) ? raw : raw.standings ?? [];
+    return list.map((row) => ({
+      ...row,
+      total_penalty_min:
+        typeof row.total_penalty_min === 'number'
+          ? row.total_penalty_min
+          : Math.round(((row as { total_penalty_sec?: number }).total_penalty_sec ?? 0) / 60),
+    }));
   }
 
   subscribeContestStandings(
@@ -455,12 +675,14 @@ export class AxumApiDataProvider implements DataProvider {
     onUpdate: (standings: ContestStanding[]) => void
   ): () => void {
     if (typeof window === 'undefined') return () => {};
-    const es = new EventSource(`${this.baseUrl}/api/v1/contests/${slug}/stream`);
+    const token = getAuthToken();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    const es = new EventSource(`${this.baseUrl}/api/v1/contests/${slug}/stream${qs}`);
 
     es.onmessage = (e) => {
       try {
-        const parsed = JSON.parse(e.data);
-        if (Array.isArray(parsed)) onUpdate(parsed);
+        const parsed = JSON.parse(e.data) as unknown;
+        if (Array.isArray(parsed)) onUpdate(parsed as ContestStanding[]);
       } catch (err) {
         console.error('Contest SSE parsing error', err);
       }
@@ -470,43 +692,88 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getClassrooms(): Promise<Classroom[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes`);
-    if (!res.ok) throw new Error('Failed to fetch classes');
+    const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch classes');
     return res.json();
   }
 
   async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${classCode}/grades`);
-    if (!res.ok) throw new Error('Failed to fetch grades');
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/${classCode}/grades`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch grades');
     return res.json();
   }
 
   async getSubmissions(limit = 20): Promise<Submission[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}`);
-    if (!res.ok) throw new Error('Failed to fetch submissions');
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');
+    return res.json();
+  }
+
+  async getSubmissionById(id: number): Promise<Submission | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions/${id}`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) return null;
     return res.json();
   }
 
   async getUsers(search?: string): Promise<UserProfile[]> {
     const params = search ? `?search=${encodeURIComponent(search)}` : '';
-    const res = await fetch(`${this.baseUrl}/api/v1/users${params}`);
-    if (!res.ok) throw new Error('Failed to fetch users');
+    const res = await fetch(`${this.baseUrl}/api/v1/users${params}`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch users');
     return res.json();
   }
 
   async getUserByUsername(username: string): Promise<UserProfile | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/users/${username}`);
+    const res = await fetch(`${this.baseUrl}/api/v1/users/${username}`, {
+      headers: this.authHeaders(),
+    });
     if (!res.ok) return null;
+    return res.json();
+  }
+
+  async updateUserRole(
+    userId: number,
+    newRole: UserRole,
+    reason?: string
+  ): Promise<{ success: boolean; previousRole: string; newRole: string }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/admin/users/${userId}/role`, {
+      method: 'PATCH',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({ new_role: newRole, reason }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to update user role');
+    const data = (await res.json()) as { success: boolean; previous_role: string; new_role: string };
+    return {
+      success: data.success,
+      previousRole: data.previous_role,
+      newRole: data.new_role,
+    };
+  }
+
+  async getRoleAuditLogs(): Promise<RoleAuditEntry[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/admin/audit-logs`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch audit logs');
     return res.json();
   }
 
   async createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }> {
     const res = await fetch(`${this.baseUrl}/api/v1/contests`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw new Error('Failed to create contest');
+    if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
     return res.json();
   }
 }

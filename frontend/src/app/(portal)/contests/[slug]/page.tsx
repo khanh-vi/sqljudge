@@ -19,12 +19,17 @@ export default function ContestDetailPage() {
   const role = useRole();
   const now = useNow();
   const [joined, setJoined] = React.useState(false);
-  React.useEffect(() => setJoined(isContestJoinedLocally(slug)), [slug]);
+  const [submittingJoin, setSubmittingJoin] = React.useState(false);
+  const [joinError, setJoinError] = React.useState<string | null>(null);
 
   const { data, loading } = useAsync(async () => {
     const [contest, problems] = await Promise.all([provider.getContestBySlug(slug), provider.getProblems()]);
     return { contest, problems };
   }, [slug]);
+
+  React.useEffect(() => {
+    setJoined(Boolean(data?.contest?.is_joined || isContestJoinedLocally(slug)));
+  }, [slug, data?.contest?.is_joined]);
 
   if (loading || now === null) return <div className="container"><Loading /></div>;
   const contest = data?.contest;
@@ -48,9 +53,24 @@ export default function ContestDetailPage() {
   const byId = new Map(data.problems.map((p) => [p.id, p]));
   const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
 
-  const register = () => {
-    markContestJoinedLocally(contest.slug);
-    setJoined(true);
+  const register = async () => {
+    setJoinError(null);
+    let password: string | undefined = undefined;
+    if (contest.privacy_mode === 'password') {
+      const input = window.prompt('Nhập mật khẩu kỳ thi (Contest Access Password):');
+      if (input === null) return;
+      password = input.trim();
+    }
+    setSubmittingJoin(true);
+    try {
+      await provider.joinContest(contest.slug, password);
+      markContestJoinedLocally(contest.slug);
+      setJoined(true);
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : 'Đăng ký tham gia thất bại.');
+    } finally {
+      setSubmittingJoin(false);
+    }
   };
 
   return (
@@ -77,12 +97,15 @@ export default function ContestDetailPage() {
           {joined ? (
             <span className="badge badge-ok" style={{ height: 38, padding: '0 .9rem' }}><Check /> Bạn đã đăng ký</span>
           ) : canRegister && (
-            <button type="button" className="btn btn-primary" onClick={register}><Check />Đăng ký tham gia</button>
+            <button type="button" className="btn btn-primary" onClick={register} disabled={submittingJoin}>
+              <Check />{submittingJoin ? 'Đang đăng ký...' : 'Đăng ký tham gia'}
+            </button>
           )}
           {(status !== 'upcoming' || organizer) && (
             <Link className="btn" href={`/contests/${contest.slug}/standings`}><Trophy />Bảng xếp hạng</Link>
           )}
         </div>
+        {joinError && <div className="msg msg-error" style={{ marginTop: '.8rem' }}>{joinError}</div>}
         {organizer && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn là ban tổ chức: được xem đề trước, bài nộp không tính vào bảng xếp hạng.</p>}
         {status === 'ended' && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn vẫn có thể làm lại các đề. Bài nộp sau giờ thi không tính vào bảng xếp hạng.</p>}
       </div>
