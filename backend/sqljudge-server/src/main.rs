@@ -87,7 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let janitor_handle = Janitor::default().spawn(Arc::clone(&state.endpoints));
-    let warmup_handle = sqljudge_server::warmup::spawn_from_env();
+    let warmup_handles = sqljudge_server::warmup::spawn_all(state.db.clone(), &state.warmup_state);
 
     let worker_count = std::env::var("JUDGE_WORKERS")
         .ok()
@@ -116,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
 
     janitor_handle.abort();
-    if let Some(handle) = warmup_handle {
+    for handle in warmup_handles {
         handle.abort();
     }
     Ok(())

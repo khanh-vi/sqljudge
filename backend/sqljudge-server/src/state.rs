@@ -20,6 +20,7 @@ use crate::models::{
 };
 use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
+use crate::warmup::WarmupState;
 
 /// Acquires a read lock on an RwLock without unwrapping, recovering from poisoning if necessary.
 pub fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
@@ -68,6 +69,8 @@ pub struct AppState {
     pub rate_limiter: RateLimiter,
     /// Bounded FIFO admission gate for Azure SQL sandbox executions.
     pub sandbox_gate: Arc<SandboxGate>,
+    /// Background warm-up status for Neon PostgreSQL and Azure SQL.
+    pub warmup_state: Arc<WarmupState>,
     pub endpoints: Arc<SandboxEndpoints>,
     pub reference_cache: Arc<RwLock<HashMap<RefKey, ReferenceOutput>>>,
 
@@ -100,6 +103,9 @@ impl AppState {
         db: Option<Database>,
     ) -> Self {
         let sandbox_gate = Arc::new(SandboxGate::from_env());
+        let azure_enabled = crate::mssql_judge_enabled()
+            && std::env::var("MSSQL_CONNECTION_STRING").is_ok_and(|value| !value.trim().is_empty());
+        let warmup_state = Arc::new(WarmupState::new(db.is_some(), azure_enabled));
 
         let endpoints = Arc::new(SandboxEndpoints::from_env().unwrap_or_default());
         let reference_cache = Arc::new(RwLock::new(HashMap::new()));
@@ -110,6 +116,7 @@ impl AppState {
             event_broadcaster,
             rate_limiter: RateLimiter::new(),
             sandbox_gate,
+            warmup_state,
             endpoints,
             reference_cache,
             users: Arc::new(RwLock::new(HashMap::new())),

@@ -1,7 +1,7 @@
 //! PostgreSQL persistence repository backed by `deadpool-postgres` and `ring` TLS.
 
 use chrono::{DateTime, Utc};
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime, Timeouts};
 use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, ScoringRule, UserRole, Verdict};
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
@@ -185,7 +185,12 @@ impl Database {
             .map_err(|e| format!("Invalid DATABASE_URL: {e}"))?;
 
         let mgr_cfg = ManagerConfig {
-            recycling_method: RecyclingMethod::Fast,
+            recycling_method: RecyclingMethod::Verified,
+        };
+        let timeouts = Timeouts {
+            wait: Some(std::time::Duration::from_secs(45)),
+            create: Some(std::time::Duration::from_secs(45)),
+            recycle: Some(std::time::Duration::from_secs(15)),
         };
 
         let is_ssl_disabled = database_url.contains("sslmode=disable")
@@ -196,6 +201,7 @@ impl Database {
             let mgr = Manager::from_config(pg_cfg, NoTls, mgr_cfg);
             Pool::builder(mgr)
                 .max_size(max_pool_size)
+                .timeouts(timeouts)
                 .runtime(Runtime::Tokio1)
                 .build()
                 .map_err(|e| format!("Failed to construct NoTls Postgres pool: {e}"))?
@@ -204,6 +210,7 @@ impl Database {
             let mgr = Manager::from_config(pg_cfg, tls, mgr_cfg);
             Pool::builder(mgr)
                 .max_size(max_pool_size)
+                .timeouts(timeouts)
                 .runtime(Runtime::Tokio1)
                 .build()
                 .map_err(|e| format!("Failed to construct TLS Postgres pool: {e}"))?
@@ -217,6 +224,36 @@ impl Database {
             .get()
             .await
             .map_err(|e| format!("PostgreSQL connection error: {e}"))
+    }
+
+    /// Executes a lightweight health probe (`SELECT 1`) against PostgreSQL / Neon.
+    pub async fn ping(&self) -> Result<(), String> {
+        let client = self.client().await?;
+        client
+            .query_one("SELECT 1", &[])
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("PostgreSQL ping failed: {e}"))
+    }
+
+    /// Pre-fills the PostgreSQL / Neon pool with up to `target_conns` warm connections.
+    pub async fn prewarm(&self, target_conns: usize) -> Result<usize, String> {
+        if target_conns == 0 {
+            return Ok(0);
+        }
+        let limit = target_conns.min(self.pool.status().max_size);
+        let mut clients = Vec::with_capacity(limit);
+        for _ in 0..limit {
+            let client = self.client().await?;
+            client
+                .query_one("SELECT 1", &[])
+                .await
+                .map_err(|e| format!("PostgreSQL prewarm query failed: {e}"))?;
+            clients.push(client);
+        }
+        let opened = clients.len();
+        drop(clients);
+        Ok(opened)
     }
 
     /// Runs `0001_sqljudge_genesis.sql` if tables do not exist yet, and idempotently seeds demo data.
