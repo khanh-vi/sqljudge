@@ -1,6 +1,7 @@
 node_modules
 /.next/
 /out/
+/public/monaco/
 build
 dist
 .DS_Store

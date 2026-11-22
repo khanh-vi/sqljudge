@@ -6,7 +6,12 @@ import type { OnMount } from '@monaco-editor/react';
 import type * as Monaco from 'monaco-editor';
 import type { AstMarker, SchemaMetadata } from '@/types/fulgor';
 
-const Editor = dynamic(() => import('@monaco-editor/react'), {
+// Monaco được chép vào public/monaco/vs lúc dev/build (scripts/copy-monaco.mjs);
+// không dùng CDN mặc định vì CSP chặn và phòng thi có thể không có mạng.
+const Editor = dynamic(() => import('@monaco-editor/react').then((m) => {
+  m.loader.config({ paths: { vs: '/monaco/vs' } });
+  return m.default;
+}), {
   ssr: false,
   loading: () => <div className="editor-loading">Đang tải trình soạn thảo…</div>,
 });
