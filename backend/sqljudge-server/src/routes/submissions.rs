@@ -201,12 +201,6 @@ pub async fn submit_solution(
                 "MSSQL_JUDGE_DISABLED",
                 "Internal Azure SQL judging is disabled.",
             ))
-        } else if !auth_user.role.is_admin() {
-            Some((
-                StatusCode::FORBIDDEN,
-                "MSSQL_INTERNAL_ADMIN_ONLY",
-                "T-SQL submissions are restricted to administrators during internal testing.",
-            ))
         } else if std::env::var_os("MSSQL_CONNECTION_STRING").is_none() {
             Some((
                 StatusCode::SERVICE_UNAVAILABLE,

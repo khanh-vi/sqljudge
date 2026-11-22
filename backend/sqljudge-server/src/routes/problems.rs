@@ -330,16 +330,29 @@ pub async fn run_query(
         ));
     }
 
-    if dialect == Dialect::Mssql {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error_code": "MSSQL_INTERNAL_ADMIN_ONLY",
-                "message": "Use the administrator sandbox route for internal T-SQL testing."
-            })),
-        ));
-    }
-
+    let mssql_connection = if dialect == Dialect::Mssql {
+        if !crate::mssql_judge_enabled() {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error_code": "MSSQL_JUDGE_DISABLED",
+                    "message": "Azure SQL judging is disabled."
+                })),
+            ));
+        }
+        let connection_string = std::env::var("MSSQL_CONNECTION_STRING").map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error_code": "MSSQL_SANDBOX_NOT_CONFIGURED",
+                    "message": "Azure SQL sandbox connection is not configured."
+                })),
+            )
+        })?;
+        Some(connection_string)
+    } else {
+        None
+    };
     let problem_record = state
         .load_problem_by_slug(&slug)
         .await
@@ -382,22 +395,52 @@ pub async fn run_query(
             },
         )?;
 
-    let output = execute_sandbox(
-        verified_sql,
-        problem_spec.clone(),
-        dataset,
-        &state.endpoints,
-    )
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error_code": "EXECUTION_ERROR",
-                "message": e.to_string()
-            })),
+    let output = if let Some(connection_string) = mssql_connection {
+        let _permit = std::sync::Arc::clone(&state.mssql_semaphore)
+            .try_acquire_owned()
+            .map_err(|_| {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({
+                        "error_code": "MSSQL_SANDBOX_BUSY",
+                        "message": "An Azure SQL sandbox execution is already in progress."
+                    })),
+                )
+            })?;
+        fulgor_judge::sandbox::mssql::run_mssql_sandbox(
+            verified_sql,
+            problem_spec.clone(),
+            dataset,
+            &connection_string,
         )
-    })?;
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "error_code": "MSSQL_EXECUTION_FAILED",
+                    "message": e.to_string()
+                })),
+            )
+        })?
+    } else {
+        execute_sandbox(
+            verified_sql,
+            problem_spec.clone(),
+            dataset,
+            &state.endpoints,
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error_code": "EXECUTION_ERROR",
+                    "message": e.to_string()
+                })),
+            )
+        })?
+    };
 
     let diff = Some(build_result_set_diff(
         &ds_name,

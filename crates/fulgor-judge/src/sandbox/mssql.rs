@@ -15,14 +15,14 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 const SESSION_PROLOGUE: &str = "SET LANGUAGE us_english; SET DATEFORMAT dmy; SET XACT_ABORT ON; SET NOCOUNT ON; SET LOCK_TIMEOUT 2000;";
 
 fn setup_timeout() -> Duration {
     let ms = std::env::var("SANDBOX_SETUP_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(10_000)
+        .unwrap_or(30_000)
         .clamp(1_000, 60_000);
     Duration::from_millis(ms)
 }
