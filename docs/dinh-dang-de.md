@@ -141,37 +141,45 @@ Ngoài script, người viết đề tự chạy `solution.sql` trên SSMS với
 
 ## 7. Việc bộ chấm cần làm (Huy)
 
-Đã thử trên SQL Server trong Docker ngày 17/11 qua `/api/v1/admin/sandboxes/:slug/run`:
+Cập nhật 22/11: nộp `solution.sql` và mọi bài trong `wrong/` của 8 đề qua `POST /api/v1/submissions` (T-SQL), server và SQL Server chạy trong Docker.
 
-| Thử | Kết quả hiện tại | Cần |
+Đã xong (bản `main` ngày 20/11):
+
+- Đọc được `smalldatetime`, `datetime`, `date`; dòng dài không còn lỗi băm.
+- `SET DATEFORMAT dmy` đầu mỗi phiên.
+- So cột theo vị trí làm mặc định, không so tên cột.
+- Script môi trường tách lô theo dòng `GO`.
+- Đề `dml` chạy trong schema riêng của từng lần chấm, trong transaction rồi rollback, không còn dùng bảng `#temp`.
+- Chấm trên nhiều bộ dữ liệu, tạo đáp án bằng lời giải mẫu.
+
+Kết quả: 6 đề `query` đều đạt (lời giải Accepted trên cả 3 bộ, mọi bài sai mẫu đều bị bắt). Việc còn lại:
+
+| Việc | Hiện tại | Cần |
 | --- | --- | --- |
-| Cột `smalldatetime` | `Unsupported MSSQL result type` | Đọc được `smalldatetime`, `datetime`, `date`. Hầu hết đề QLBH/QLGV có cột ngày |
-| Ngày `'23/07/2006'` trong bài nộp | Lỗi chạy | `SET DATEFORMAT dmy` đầu mỗi phiên, trước cả script dữ liệu |
-| Dòng ~120 byte | `exceeds the 128-byte hash buffer` | Băm theo luồng hoặc nới giới hạn. Một dòng KHACHHANG đã gần 128 byte |
-| `SELECT COUNT(*) ...` (cột không tên) | `WrongAnswer`: Column name mismatch | Mặc định so theo vị trí, chỉ so tên khi `column_names = "match"` |
-| Đặt bí danh khác (`MASP AS ma`) | `WrongAnswer` | Như trên |
-| Cột `money`, tên bảng viết thường (`employees`) | Ổn | |
+| `check_query` của đề `dml` | Chạy nguyên văn, không đổi tên bảng sang schema riêng, nên báo `Invalid object name 'SANPHAM'`. QLBH-04, QLGV-04 chưa chấm được | Cho `check_query` đổi tên bảng giống bài nộp |
+| Sinh viên nộp T-SQL | Chỉ admin nộp được (`MSSQL_INTERNAL_ADMIN_ONLY`); nút chạy thử chặn cả admin, đường admin trên Render bị hết thời gian chờ | Mở cho sinh viên, sửa chạy thử |
+| Đề không có dữ liệu cho loại SQL đã chọn | Rơi về bảng mẫu `Employees`, báo lỗi khó hiểu (`no such table: SANPHAM`) | Báo rõ "đề này chỉ làm bằng SQL Server"; giao diện chỉ hiện loại SQL đề có |
+| `column_names = "match"` | Database chỉ có `case_sensitive_cols` | Thêm chế độ so tên không phân biệt hoa thường |
 
-Ngoài ra:
+## 8. Nạp vào server
 
-- Chạy script môi trường theo lô tách bằng dòng `GO`. Hiện `execute_script` tách theo `;`, sẽ hỏng khi dữ liệu có `;` trong chuỗi.
-- Đổi tên bảng sang chỗ riêng của từng lần chấm cho script môi trường viết tên bảng trần (hiện fixture tự ghi `[{namespace}]`).
-- Đề `dml`: chạy trên bảng thật của môi trường trong transaction rồi rollback, chấm bằng `check_query`, thay cho cách dùng bảng `#temp` hiện tại.
-- Chấm trên nhiều bộ dữ liệu, tạo đáp án bằng `solution.sql` (đã có trong kế hoạch, hạn 25/11).
-
-## 8. Ánh xạ sang database (Trí)
+Server đọc `problem-bank/` mỗi lần khởi động ([`problem_bank.rs`](../backend/sqljudge-server/src/problem_bank.rs)) và ghi vào Postgres trong một transaction. Nếu có file sai định dạng, server dừng khởi động để bản deploy lỗi không lên được. Thư mục lấy từ biến `PROBLEM_BANK_DIR`, mặc định là `./problem-bank` (trong Docker là `/app/problem-bank`).
 
 | File | Bảng / cột trong `migrations/0001_sqljudge_genesis.sql` |
 | --- | --- |
-| `environment.toml` | `db_environments` (`slug`, `name`, `description_md`) |
-| `schema.sql` + `data.sql` + bản vá + `constraints.sql` | `environment_datasets.ddl_script`, `seed_script`; bộ công khai có `is_public = true` |
-| `problem.toml` | `problems`: `code`, `title`, `difficulty`, `mode` (`query` → `query_only`, `dml` → `dml_mutation`), `strict_order` (= `order == "exact"`), `float_epsilon`, `time_limit_ms`, `forbidden_ast_keywords` |
+| `environment.toml` | `db_environments` (`slug`, `name`, `description_md`); `allowed_tables` và `schema_metadata` (tab lược đồ, ERD) lấy từ `schema.sql`, `constraints.sql` và vài dòng đầu của `data.sql` |
+| `schema.sql` + `data.sql` + bản vá + `constraints.sql` | `environment_datasets` (`dialect = mssql`): `ddl_script` là `schema.sql`, `seed_script` là `data.sql` + bản vá + `constraints.sql`. Bộ công khai có `is_public = true`. Điểm chia đều 100 cho các bộ |
+| `problem.toml` | `problems`: `code`, `title`, `difficulty`, `mode` (`query` → `query_only`, `dml` → `dml_mutation`), `strict_order` (= `order == "exact"`), `float_epsilon`, `time_limit_ms`, `forbidden_ast_keywords`; `tags` vào `tags` + `problem_tags` |
 | `statement.md` | `problems.statement_md` |
 | `solution.sql` | `problems.solution_queries` = `{"mssql": "..."}` |
 | `judge.check_query` | `problems.verification_queries` = `{"mssql": "..."}` |
-| Đáp án tính từ lời giải | `problem_expected_outputs` |
+| Đáp án | Không lưu. Bộ chấm chạy `solution.sql` trên từng bộ dữ liệu rồi giữ kết quả trong bộ nhớ |
 
-Cần thêm vào migration: cột `column_names` (hoặc đổi nghĩa `case_sensitive_cols`) và bảng lưu `wrong/` nếu muốn trang soạn đề giữ bài sai mẫu.
+Script môi trường viết tên bảng trần như trên SSMS. Khi nạp, server tự thêm `[{namespace}].` trước mỗi tên bảng (bỏ qua chuỗi, chú thích và tên đã có dấu chấm), để mỗi lần chấm dựng dữ liệu trong schema riêng. Vì vậy không được đặt tên cột trùng tên bảng; server báo lỗi nếu gặp.
+
+Nạp lại là cập nhật theo `slug`: sửa đề thì đề trên server đổi theo. Bộ ẩn bị xóa khỏi thư mục thì bị xóa khỏi server. Đề bị xóa khỏi thư mục thì bị ẩn (`is_visible = false`), không xóa, để bài nộp cũ vẫn xem được.
+
+Chưa hỗ trợ: `column_names = "match"` (database mới có `case_sensitive_cols`, tức so đúng từng chữ hoa thường), nên server từ chối đề dùng giá trị này. Bài sai mẫu `wrong/` chưa lưu vào database, chỉ dùng cho script kiểm tra.
 
 ## 9. Chưa làm đợt này
 
@@ -179,9 +187,9 @@ Cần thêm vào migration: cột `column_names` (hoặc đổi nghĩa `case_sen
 - Trigger, function, stored procedure (tài liệu `Trigger.pdf`).
 - Nhiều câu lệnh trong một bài nộp (ví dụ `SELECT INTO` rồi `UPDATE` như câu II.2 QLBH).
 
-## 10. Cần chốt với Huy
+## 10. Đã chốt với Huy
 
-1. So cột theo vị trí làm mặc định: đồng ý không?
-2. `SET DATEFORMAT dmy` cho mọi phiên: có ảnh hưởng gì phía Azure không?
-3. Đề `dml` chạy trên bảng thật trong transaction thay cho `#temp`: có vướng gì với cách đổi tên bảng hiện tại không?
-4. Đọc file `problem-bank/` khi server khởi động (trước khi có database) hay đợi tầng lưu dữ liệu của Trí rồi nạp vào database?
+1. So cột theo vị trí làm mặc định: Huy đã làm.
+2. `SET DATEFORMAT dmy` cho mọi phiên: Huy đã làm.
+3. Đề `dml`: Huy dùng schema riêng cho từng lần chấm, chạy trong transaction rồi rollback. Còn lỗi `check_query` ở mục 7.
+4. Nạp `problem-bank/`: server đọc thư mục lúc khởi động rồi ghi vào Postgres (mục 8).
