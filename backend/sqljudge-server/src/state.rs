@@ -676,41 +676,24 @@ impl AppState {
                 "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
                     .to_string(),
             )]);
-            let hr_starter = HashMap::from([
-                (
-                    "sqlite".to_string(),
-                    "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
-                        .to_string(),
-                ),
-                (
-                    "postgres".to_string(),
-                    "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
-                        .to_string(),
-                ),
-                (
-                    "mysql".to_string(),
-                    "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
-                        .to_string(),
-                ),
-                (
-                    "mssql".to_string(),
-                    "SELECT id, name, Department FROM Employees WHERE Department = N'Engineering' ORDER BY id ASC;"
-                        .to_string(),
-                ),
-            ]);
+            let hr_starter: HashMap<String, String> = ["sqlite", "postgres", "mysql", "mssql"]
+                .into_iter()
+                .map(|d| (d.to_string(), "-- Viết câu SQL của bạn cho đề QLGV00
+".to_string()))
+                .collect();
             problems.insert(
                 "engineering-staff-roster".to_string(),
                 ProblemRecord {
                     id: 1,
                     code: "QLGV00".to_string(),
                     slug: "engineering-staff-roster".to_string(),
-                    title: "Engineering Staff Roster".to_string(),
+                    title: "Danh sách nhân viên phòng Engineering".to_string(),
                     environment_id: 1,
                     environment_slug: "corporate-hr".to_string(),
                     difficulty: "easy".to_string(),
                     mode: ProblemMode::QueryOnly,
-                    statement_md: "Find all employees (`id`, `name`, `Department`) working in the `Engineering` department, ordered by `id` ascending.".to_string(),
-                    hint_md: Some("Filter rows using `WHERE Department = 'Engineering'`.".to_string()),
+                    statement_md: "Liệt kê `id`, `name`, `Department` của tất cả nhân viên thuộc phòng `Engineering`, sắp xếp theo `id` tăng dần.".to_string(),
+                    hint_md: Some("Lọc dòng bằng `WHERE Department = 'Engineering'`.".to_string()),
                     editorial_md: None,
                     strict_order: true,
                     case_sensitive_cols: false,
@@ -728,7 +711,7 @@ impl AppState {
                     tags: vec![TagDto {
                         id: 1,
                         slug: "select-basics".to_string(),
-                        name: "SELECT Basics".to_string(),
+                        name: "SELECT cơ bản".to_string(),
                         color_hex: "#2563EB".to_string(),
                     }],
                     starter_queries: hr_starter,
@@ -764,13 +747,13 @@ impl AppState {
                     id: 2,
                     code: "QLGV01".to_string(),
                     slug: "student-highest-gpa-by-class".to_string(),
-                    title: "Top GPA Student Per Class".to_string(),
+                    title: "Học viên có GPA cao nhất mỗi lớp".to_string(),
                     environment_id: 2,
                     environment_slug: "quan-ly-giao-vu".to_string(),
                     difficulty: "medium".to_string(),
                     mode: ProblemMode::QueryOnly,
-                    statement_md: "For each class (`MALOP`), list (`MALOP`, `MAHV`, `HOTEN`, `GPA`) of the student with the highest GPA, ordered by `MALOP` ascending.".to_string(),
-                    hint_md: Some("Use a correlated subquery calculating `MAX(GPA)` per `MALOP`.".to_string()),
+                    statement_md: "Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.".to_string(),
+                    hint_md: Some("So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (truy vấn con tương quan).".to_string()),
                     editorial_md: None,
                     strict_order: true,
                     case_sensitive_cols: false,
@@ -789,13 +772,13 @@ impl AppState {
                         TagDto {
                             id: 2,
                             slug: "group-by".to_string(),
-                            name: "GROUP BY & Aggregation".to_string(),
+                            name: "GROUP BY & hàm gộp".to_string(),
                             color_hex: "#0D9488".to_string(),
                         },
                         TagDto {
                             id: 4,
                             slug: "subquery".to_string(),
-                            name: "Subquery & CTE".to_string(),
+                            name: "Truy vấn con & CTE".to_string(),
                             color_hex: "#EA580C".to_string(),
                         },
                     ],
@@ -836,13 +819,13 @@ impl AppState {
                     id: 3,
                     code: "QLGV02".to_string(),
                     slug: "high-gpa-students".to_string(),
-                    title: "Honors Roll Students (GPA >= 8.0)".to_string(),
+                    title: "Học viên giỏi (GPA >= 8.0)".to_string(),
                     environment_id: 2,
                     environment_slug: "quan-ly-giao-vu".to_string(),
                     difficulty: "easy".to_string(),
                     mode: ProblemMode::QueryOnly,
-                    statement_md: "List `MAHV`, `HOTEN`, `TENLOP`, and `GPA` of all students with `GPA >= 8.0`, ordered by `GPA` descending then `MAHV` ascending.".to_string(),
-                    hint_md: Some("Join `HOCVIEN` with `LOP` on `MALOP`.".to_string()),
+                    statement_md: "Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.".to_string(),
+                    hint_md: Some("Kết bảng `HOCVIEN` với `LOP` theo `MALOP`.".to_string()),
                     editorial_md: None,
                     strict_order: true,
                     case_sensitive_cols: false,
@@ -860,7 +843,7 @@ impl AppState {
                     tags: vec![TagDto {
                         id: 3,
                         slug: "join".to_string(),
-                        name: "Multi-Table JOIN".to_string(),
+                        name: "Kết nhiều bảng (JOIN)".to_string(),
                         color_hex: "#7C3AED".to_string(),
                     }],
                     starter_queries: qlgv02_starter,
@@ -910,14 +893,14 @@ impl AppState {
                     (
                         1,
                         "A".to_string(),
-                        "Engineering Staff Roster".to_string(),
+                        "Danh sách nhân viên phòng Engineering".to_string(),
                         "engineering-staff-roster".to_string(),
                         100,
                     ),
                     (
                         2,
                         "B".to_string(),
-                        "Top GPA Student Per Class".to_string(),
+                        "Học viên có GPA cao nhất mỗi lớp".to_string(),
                         "student-highest-gpa-by-class".to_string(),
                         100,
                     ),
