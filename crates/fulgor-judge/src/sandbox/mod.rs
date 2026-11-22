@@ -2,6 +2,7 @@
 
 pub mod janitor;
 pub mod mssql;
+pub mod mssql_pool;
 pub mod mysql;
 pub mod namespace;
 pub mod network;
@@ -10,6 +11,8 @@ pub mod script;
 pub mod sqlite;
 
 pub use janitor::{Janitor, JanitorConfig};
+pub use mssql::run_mssql_sandbox_pooled;
+pub use mssql_pool::{MssqlPool, MssqlPoolState};
 pub use mysql::{run_mysql_sandbox, MySqlSandbox};
 pub use namespace::Namespace;
 pub use network::{CancelHandle, DatabaseNodeConfig, WireCancellationHandler};
@@ -44,12 +47,26 @@ pub(crate) fn verification_sql(
 #[derive(Debug, Clone)]
 pub struct MssqlEndpoint {
     pub connection_string: String,
+    pub pool: Option<MssqlPool>,
 }
 
 impl MssqlEndpoint {
     #[must_use]
     pub fn new(connection_string: String) -> Self {
-        Self { connection_string }
+        let pool = MssqlPool::from_connection_string(&connection_string, 5, 2).ok();
+        Self {
+            connection_string,
+            pool,
+        }
+    }
+
+    #[must_use]
+    pub fn with_pool_sizing(connection_string: String, max_size: u32, min_idle: u32) -> Self {
+        let pool = MssqlPool::from_connection_string(&connection_string, max_size, min_idle).ok();
+        Self {
+            connection_string,
+            pool,
+        }
     }
 }
 
@@ -64,10 +81,22 @@ pub struct SandboxEndpoints {
 impl SandboxEndpoints {
     /// Discovers configured endpoints from environment variables without active health probe.
     pub fn from_env() -> Result<Self, FulgorError> {
+        let mssql_max = std::env::var("MSSQL_MAX_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(5)
+            .clamp(1, 32);
+        let mssql_min_idle = std::env::var("MSSQL_POOL_MIN_IDLE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(2)
+            .min(mssql_max);
         let mssql = std::env::var("MSSQL_CONNECTION_STRING")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .map(|connection_string| MssqlEndpoint { connection_string });
+            .map(|connection_string| {
+                MssqlEndpoint::with_pool_sizing(connection_string, mssql_max, mssql_min_idle)
+            });
 
         let pg_concurrency = std::env::var("POSTGRES_MAX_CONCURRENCY")
             .ok()
@@ -117,13 +146,17 @@ pub async fn execute_sandbox(
             let mssql_endpoint = endpoints.mssql.as_ref().ok_or_else(|| {
                 FulgorError::ConfigurationError("SANDBOX_NOT_CONFIGURED: MSSQL".to_string())
             })?;
-            mssql::run_mssql_sandbox(
-                verified_sql,
-                problem,
-                dataset,
-                &mssql_endpoint.connection_string,
-            )
-            .await
+            if let Some(ref pool) = mssql_endpoint.pool {
+                mssql::run_mssql_sandbox_pooled(verified_sql, problem, dataset, pool).await
+            } else {
+                mssql::run_mssql_sandbox(
+                    verified_sql,
+                    problem,
+                    dataset,
+                    &mssql_endpoint.connection_string,
+                )
+                .await
+            }
         }
         Dialect::Postgres => {
             let pg_sandbox = endpoints.pg.as_ref().ok_or_else(|| {

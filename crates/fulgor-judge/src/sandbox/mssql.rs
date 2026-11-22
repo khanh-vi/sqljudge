@@ -1,6 +1,7 @@
 //! Azure SQL / SQL Server execution for verified MSSQL submissions.
 
 use crate::diff::FastRowBuffer;
+use crate::sandbox::mssql_pool::MssqlPool;
 use crate::sandbox::script::CollectedResult;
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
@@ -22,8 +23,8 @@ fn setup_timeout() -> Duration {
     let ms = std::env::var("SANDBOX_SETUP_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(30_000)
-        .clamp(1_000, 60_000);
+        .unwrap_or(45_000)
+        .clamp(1_000, 90_000);
     Duration::from_millis(ms)
 }
 
@@ -115,30 +116,37 @@ fn validate_schema_namespace(namespace: &str) -> Result<(), FulgorError> {
     Ok(())
 }
 
-/// Executes one verified statement using an isolated, dedicated Azure SQL session, returning raw results.
-pub async fn run_mssql_sandbox_collected(
+/// Core execution loop on an already-connected MSSQL client.
+///
+/// Returns `(result, session_is_healthy)`. When `session_is_healthy` is `false`,
+/// callers using a connection pool MUST mark the session as broken so it is
+/// discarded instead of returned to the pool.
+async fn run_mssql_on_client(
+    client: &mut MssqlClient,
     verified_sql: VerifiedSql,
     problem: ProblemSpec,
     dataset: DatasetSpec,
-    connection_string: &str,
-) -> Result<CollectedResult, FulgorError> {
-    validate_schema_namespace(&dataset.schema_namespace)?;
-    let check_sql = super::verification_sql(&problem, Dialect::Mssql, &dataset.schema_namespace)?;
-    let start = Instant::now();
+    start: Instant,
+) -> (Result<CollectedResult, FulgorError>, bool) {
+    if let Err(err) = validate_schema_namespace(&dataset.schema_namespace) {
+        return (Err(err), true);
+    }
+    let check_sql =
+        match super::verification_sql(&problem, Dialect::Mssql, &dataset.schema_namespace) {
+            Ok(sql) => sql,
+            Err(err) => return (Err(err), true),
+        };
     let setup_limit = setup_timeout();
 
-    let mut client = timeout(CONNECTION_TIMEOUT, connect(connection_string))
-        .await
-        .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))??;
-
-    // 1. Atomic transactional sandbox setup (prologue + schema creation + DDL + seed)
+    // 1. Atomic transactional sandbox setup (prologue + schema creation + DDL + seed).
+    // Prologue runs on EVERY checkout and is never assumed from a previous run.
     let setup_res = timeout(setup_limit, async {
-        execute_batch(&mut client, SESSION_PROLOGUE).await?;
-        execute_batch(&mut client, "BEGIN TRANSACTION").await?;
+        execute_batch(client, SESSION_PROLOGUE).await?;
+        execute_batch(client, "BEGIN TRANSACTION").await?;
         let create_schema_sql = format!("CREATE SCHEMA [{ns}]", ns = dataset.schema_namespace);
-        execute_batch(&mut client, &create_schema_sql).await?;
-        execute_script(&mut client, &dataset.ddl_script).await?;
-        execute_script(&mut client, &dataset.seed_script).await
+        execute_batch(client, &create_schema_sql).await?;
+        execute_script(client, &dataset.ddl_script).await?;
+        execute_script(client, &dataset.seed_script).await
     })
     .await;
 
@@ -147,23 +155,24 @@ pub async fn run_mssql_sandbox_collected(
         Ok(Err(err)) => {
             let _ = timeout(
                 Duration::from_secs(2),
-                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+                execute_batch(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
             )
             .await;
-            drop(client);
-            return Err(err);
+            return (Err(err), false);
         }
         Err(_) => {
-            drop(client);
-            return Err(FulgorError::Timeout(setup_limit.as_millis() as u64));
+            return (
+                Err(FulgorError::Timeout(setup_limit.as_millis() as u64)),
+                false,
+            );
         }
     }
 
-    // 2. Bounded execution covering DML mutation (if any), first token, and full row drain
+    // 2. Bounded execution covering DML mutation (if any), first token, and full row drain.
     let exec_res = timeout(Duration::from_millis(problem.time_limit_ms), async {
         let query_to_run = match check_sql {
             Some(ref check) => {
-                execute_batch(&mut client, verified_sql.as_str()).await?;
+                execute_batch(client, verified_sql.as_str()).await?;
                 check.as_str()
             }
             None => verified_sql.as_str(),
@@ -180,38 +189,87 @@ pub async fn run_mssql_sandbox_collected(
 
     match exec_res {
         Ok(Ok((columns, hashes, preview))) => {
-            let _ = timeout(
-                Duration::from_secs(2),
-                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
-            )
-            .await;
-            drop(client);
+            let rollback_ok = matches!(
+                timeout(
+                    Duration::from_secs(2),
+                    execute_batch(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+                )
+                .await,
+                Ok(Ok(()))
+            );
 
             let row_count = hashes.len();
             let elapsed = start.elapsed().as_millis() as u64;
-            Ok(CollectedResult {
-                columns,
-                row_count,
-                hashes,
-                preview,
-                execution_time_ms: elapsed,
-            })
+            (
+                Ok(CollectedResult {
+                    columns,
+                    row_count,
+                    hashes,
+                    preview,
+                    execution_time_ms: elapsed,
+                }),
+                rollback_ok,
+            )
         }
         Ok(Err(err)) => {
-            let _ = timeout(
-                Duration::from_secs(2),
-                execute_batch(&mut client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
-            )
-            .await;
-            drop(client);
-            Err(err)
+            let rollback_ok = matches!(
+                timeout(
+                    Duration::from_secs(2),
+                    execute_batch(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"),
+                )
+                .await,
+                Ok(Ok(()))
+            );
+            let is_transport_error = matches!(
+                err,
+                FulgorError::ConnectionError(_) | FulgorError::Timeout(_)
+            );
+            (Err(err), rollback_ok && !is_transport_error)
         }
         Err(_) => {
-            // Drop TCP stream immediately on timeout to abort query and roll back schema atomically
-            drop(client);
-            Err(FulgorError::Timeout(problem.time_limit_ms))
+            // Caller drops TCP stream (or poisons pooled session) to abort query and roll back atomically.
+            (Err(FulgorError::Timeout(problem.time_limit_ms)), false)
         }
     }
+}
+
+/// Executes one verified statement using an isolated, dedicated Azure SQL session, returning raw results.
+pub async fn run_mssql_sandbox_collected(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+    connection_string: &str,
+) -> Result<CollectedResult, FulgorError> {
+    let start = Instant::now();
+    let mut client = timeout(CONNECTION_TIMEOUT, connect(connection_string))
+        .await
+        .map_err(|_| FulgorError::Timeout(CONNECTION_TIMEOUT.as_millis() as u64))??;
+
+    let (result, _healthy) =
+        run_mssql_on_client(&mut client, verified_sql, problem, dataset, start).await;
+    drop(client);
+    result
+}
+
+/// Executes one verified statement using a pooled Azure SQL session, returning raw results.
+///
+/// Any session that times out, hits a transport error, or fails rollback is marked
+/// broken and discarded by the pool.
+pub async fn run_mssql_sandbox_collected_pooled(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+    pool: &MssqlPool,
+) -> Result<CollectedResult, FulgorError> {
+    let start = Instant::now();
+    let mut pooled = pool.get().await?;
+    let (result, healthy) =
+        run_mssql_on_client(&mut pooled.client, verified_sql, problem, dataset, start).await;
+    if !healthy {
+        pooled.mark_broken();
+    }
+    drop(pooled);
+    result
 }
 
 /// Executes one verified statement using an isolated, dedicated Azure SQL session.
@@ -228,6 +286,19 @@ pub async fn run_mssql_sandbox(
         connection_string,
     )
     .await?;
+    Ok(collected.into_verification_output(&problem, &dataset))
+}
+
+/// Executes one verified statement using a pooled Azure SQL session.
+pub async fn run_mssql_sandbox_pooled(
+    verified_sql: VerifiedSql,
+    problem: ProblemSpec,
+    dataset: DatasetSpec,
+    pool: &MssqlPool,
+) -> Result<VerificationOutput, FulgorError> {
+    let collected =
+        run_mssql_sandbox_collected_pooled(verified_sql, problem.clone(), dataset.clone(), pool)
+            .await?;
     Ok(collected.into_verification_output(&problem, &dataset))
 }
 

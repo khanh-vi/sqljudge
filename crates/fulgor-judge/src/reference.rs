@@ -135,13 +135,23 @@ pub async fn generate_reference(
                 expected_hashes: Vec::new(),
                 expected_preview: None,
             };
-            crate::sandbox::mssql::run_mssql_sandbox_collected(
-                verified_sql,
-                problem.clone(),
-                dummy_dataset,
-                &mssql_endpoint.connection_string,
-            )
-            .await?
+            if let Some(ref pool) = mssql_endpoint.pool {
+                crate::sandbox::mssql::run_mssql_sandbox_collected_pooled(
+                    verified_sql,
+                    problem.clone(),
+                    dummy_dataset,
+                    pool,
+                )
+                .await?
+            } else {
+                crate::sandbox::mssql::run_mssql_sandbox_collected(
+                    verified_sql,
+                    problem.clone(),
+                    dummy_dataset,
+                    &mssql_endpoint.connection_string,
+                )
+                .await?
+            }
         }
     };
 

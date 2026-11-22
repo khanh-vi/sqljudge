@@ -458,31 +458,67 @@ pub async fn run_query(
             .await
             .map_err(gate_rejection_response)?;
         let waited_ms = permit.waited_ms();
-        let res = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
-            verified_sql,
-            problem_spec.clone(),
-            dataset,
-            &connection_string,
-        )
-        .await
-        .map_err(|e| {
-            json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                serde_json::json!({
-                    "error_code": "MSSQL_EXECUTION_FAILED",
-                    "message": e.to_string()
-                }),
+        let res = if let Some(pool) = state.endpoints.mssql.as_ref().and_then(|e| e.pool.as_ref()) {
+            let out = fulgor_judge::sandbox::mssql::run_mssql_sandbox_pooled(
+                verified_sql,
+                problem_spec.clone(),
+                dataset,
+                pool,
             )
-        })?;
-        let snap = state.sandbox_gate.snapshot();
-        tracing::info!(
-            target: "sqljudge::dry_run",
-            dialect = "mssql",
-            gate_wait_ms = waited_ms,
-            gate_depth = snap.waiting,
-            run_total_ms = u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "dry-run completed"
-        );
+            .await
+            .map_err(|e| {
+                json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    serde_json::json!({
+                        "error_code": "MSSQL_EXECUTION_FAILED",
+                        "message": e.to_string()
+                    }),
+                )
+            })?;
+            let ps = pool.state();
+            let snap = state.sandbox_gate.snapshot();
+            tracing::info!(
+                target: "sqljudge::dry_run",
+                dialect = "mssql",
+                pooled = true,
+                gate_wait_ms = waited_ms,
+                gate_depth = snap.waiting,
+                pool_size = ps.size,
+                pool_idle = ps.idle,
+                pool_in_use = ps.in_use,
+                run_total_ms = u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "dry-run completed"
+            );
+            out
+        } else {
+            let out = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
+                verified_sql,
+                problem_spec.clone(),
+                dataset,
+                &connection_string,
+            )
+            .await
+            .map_err(|e| {
+                json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    serde_json::json!({
+                        "error_code": "MSSQL_EXECUTION_FAILED",
+                        "message": e.to_string()
+                    }),
+                )
+            })?;
+            let snap = state.sandbox_gate.snapshot();
+            tracing::info!(
+                target: "sqljudge::dry_run",
+                dialect = "mssql",
+                pooled = false,
+                gate_wait_ms = waited_ms,
+                gate_depth = snap.waiting,
+                run_total_ms = u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "dry-run completed"
+            );
+            out
+        };
         res
     } else {
         execute_sandbox(
@@ -617,13 +653,23 @@ pub async fn run_mssql_query(
         .acquire(SandboxKind::DryRun, None)
         .await
         .map_err(gate_rejection_response)?;
-    let output = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
-        verified_sql,
-        problem.clone(),
-        dataset,
-        &connection_string,
-    )
-    .await
+    let output = if let Some(pool) = state.endpoints.mssql.as_ref().and_then(|e| e.pool.as_ref()) {
+        fulgor_judge::sandbox::mssql::run_mssql_sandbox_pooled(
+            verified_sql,
+            problem.clone(),
+            dataset,
+            pool,
+        )
+        .await
+    } else {
+        fulgor_judge::sandbox::mssql::run_mssql_sandbox(
+            verified_sql,
+            problem.clone(),
+            dataset,
+            &connection_string,
+        )
+        .await
+    }
     .map_err(|error| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,

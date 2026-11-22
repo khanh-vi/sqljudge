@@ -14,7 +14,7 @@ pub use diff::{
 pub use reference::{generate_reference, RefKey};
 pub use sandbox::network::{CancelHandle, WireCancellationHandler};
 pub use sandbox::{
-    execute_sandbox, run_mysql_sandbox, run_postgres_sandbox, CollectedResult, DatasetScripts,
-    Janitor, JanitorConfig, MssqlEndpoint, MySqlSandbox, Namespace, PgSandbox, SandboxEndpoints,
-    TrustedScript,
+    execute_sandbox, run_mssql_sandbox_pooled, run_mysql_sandbox, run_postgres_sandbox,
+    CollectedResult, DatasetScripts, Janitor, JanitorConfig, MssqlEndpoint, MssqlPool,
+    MssqlPoolState, MySqlSandbox, Namespace, PgSandbox, SandboxEndpoints, TrustedScript,
 };
