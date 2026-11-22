@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
-use crate::auth::{AdminUser, OptionalAuthUser};
+use crate::auth::{AdminUser, AuthUser};
 use crate::diff_builder::build_result_set_diff;
 use crate::errors::source_too_large_error;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
@@ -277,7 +277,7 @@ async fn resolve_public_dataset(
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
 pub async fn run_query(
     State(state): State<AppState>,
-    OptionalAuthUser(viewer): OptionalAuthUser,
+    auth_user: AuthUser,
     headers: HeaderMap,
     connect_info: Option<ConnectInfo<SocketAddr>>,
     Path(slug): Path<String>,
@@ -288,28 +288,24 @@ pub async fn run_query(
     }
 
     let client_ip = extract_trusted_client_ip(&headers, connect_info.map(|c| c.0));
-    let actor_key = viewer
-        .as_ref()
-        .map(|u| format!("user:{}", u.id))
-        .or_else(|| client_ip.as_ref().map(|ip| format!("ip:{ip}")));
-
-    if let Some(key) = actor_key {
-        match state.rate_limiter.check_dry_run(&key, client_ip.as_deref()) {
-            RateLimitVerdict::UserThrottled { retry_after_secs }
-            | RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
-                return Err((
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(serde_json::json!({
-                        "error_code": "DRY_RUN_RATE_LIMIT_EXCEEDED",
-                        "message": format!("Dry-run rate limit exceeded. Retry in {retry_after_secs}s."),
-                        "retry_after_secs": retry_after_secs,
-                    })),
-                ));
-            }
-            RateLimitVerdict::Allowed | RateLimitVerdict::ActiveJudgingInProgress => {}
+    let actor_key = format!("user:{}", auth_user.id);
+    match state
+        .rate_limiter
+        .check_dry_run(&actor_key, client_ip.as_deref())
+    {
+        RateLimitVerdict::UserThrottled { retry_after_secs }
+        | RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "DRY_RUN_RATE_LIMIT_EXCEEDED",
+                    "message": format!("Dry-run rate limit exceeded. Retry in {retry_after_secs}s."),
+                    "retry_after_secs": retry_after_secs,
+                })),
+            ));
         }
+        RateLimitVerdict::Allowed | RateLimitVerdict::ActiveJudgingInProgress => {}
     }
-
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,

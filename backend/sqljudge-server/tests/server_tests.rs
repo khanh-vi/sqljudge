@@ -386,7 +386,28 @@ async fn mssql_admin_sandbox_route_rejects_non_admins() {
 }
 
 #[tokio::test]
-async fn public_dry_run_mssql_is_open_but_requires_enabled_sandbox() {
+async fn anonymous_dry_run_is_rejected_with_401() {
+    let app = setup_test_app();
+    let payload = serde_json::json!({
+        "dialect": "sqlite",
+        "source_code": "SELECT id FROM Employees"
+    });
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/problems/engineering-staff-roster/run")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn member_dry_run_mssql_is_open_but_requires_enabled_sandbox() {
     let app = setup_test_app();
     let payload = serde_json::json!({
         "dialect": "mssql",
@@ -398,6 +419,13 @@ async fn public_dry_run_mssql_is_open_but_requires_enabled_sandbox() {
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/problems/engineering-staff-roster/run")
+                .header(
+                    header::AUTHORIZATION,
+                    format!(
+                        "Bearer {}",
+                        create_jwt(3, "student_baryuh", UserRole::Member).unwrap()
+                    ),
+                )
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))
                 .unwrap(),
@@ -469,6 +497,13 @@ async fn source_code_exceeding_64kib_returns_413_source_too_large() {
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/problems/engineering-staff-roster/run")
+                .header(
+                    header::AUTHORIZATION,
+                    format!(
+                        "Bearer {}",
+                        create_jwt(3, "student_baryuh", UserRole::Member).unwrap()
+                    ),
+                )
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(payload.to_string()))
                 .unwrap(),
@@ -978,6 +1013,13 @@ async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
             Request::builder()
                 .method("POST")
                 .uri("/api/v1/problems/qlbh-01-san-pham-trung-quoc/run")
+                .header(
+                    header::AUTHORIZATION,
+                    format!(
+                        "Bearer {}",
+                        create_jwt(3, "student_baryuh", UserRole::Member).unwrap()
+                    ),
+                )
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(run_payload.to_string()))
                 .unwrap(),
