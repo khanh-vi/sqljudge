@@ -13,5 +13,5 @@ pub use firewall::{
     inspect_statement, AnalysisResult,
 };
 pub use pre_lexer::sanitize_sql;
-pub use rewriter::verify_and_rewrite;
+pub use rewriter::{rewrite_trusted_query, verify_and_rewrite};
 pub use verified_sql::VerifiedSql;

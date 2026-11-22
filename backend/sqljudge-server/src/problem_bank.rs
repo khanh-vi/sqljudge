@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use fulgor_core::{Dialect, ProblemMode};
+use fulgor_core::{Dialect, ProblemMode, ProblemSpec};
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 
@@ -25,7 +25,9 @@ pub const BANK_DIALECT: Dialect = Dialect::Mssql;
 /// without touching the demo seed data.
 pub const BANK_NAMESPACE_PREFIX: &str = "bank_";
 const NAMESPACE_QUALIFIER: &str = "[{namespace}].";
-const SAMPLE_ROW_LIMIT: usize = 5;
+/// Rows per table shown on the workspace "sample data" tab. That tab promises the dry run uses
+/// exactly this data, so the whole public dataset is shown (class datasets are a few dozen rows).
+const SAMPLE_ROW_LIMIT: usize = 200;
 const DEFAULT_TIME_LIMIT_MS: u32 = 2000;
 const DEFAULT_FLOAT_EPSILON: f64 = 1e-6;
 
@@ -487,7 +489,7 @@ fn load_problem(path: &Path, environments: &[BankEnvironment]) -> Result<BankPro
         .filter(|k| !k.is_empty())
         .collect();
 
-    Ok(BankProblem {
+    let problem = BankProblem {
         code,
         slug,
         title,
@@ -502,7 +504,37 @@ fn load_problem(path: &Path, environments: &[BankEnvironment]) -> Result<BankPro
         float_epsilon,
         time_limit_ms,
         forbidden,
-    })
+    };
+    let tables = environments
+        .iter()
+        .find(|env| env.slug == problem.environment)
+        .map(|env| env.tables.clone())
+        .unwrap_or_default();
+    check_sql_parses(&problem, tables)?;
+    Ok(problem)
+}
+
+/// Runs the solution and check query through the same parser, firewall and table rewriting the
+/// judge uses, so a broken statement fails the load instead of every submission.
+fn check_sql_parses(problem: &BankProblem, allowed_tables: Vec<String>) -> Result<(), String> {
+    let spec = ProblemSpec {
+        slug: problem.slug.clone(),
+        mode: problem.mode,
+        strict_order: problem.strict_order,
+        float_epsilon: problem.float_epsilon,
+        allowed_tables,
+        forbidden_ast_keywords: problem.forbidden.clone(),
+        solution_queries: problem.solution_queries(),
+        verification_queries: problem.verification_queries(),
+        ..ProblemSpec::default()
+    };
+    fulgor_ast::verify_and_rewrite(&problem.solution_sql, &spec, BANK_DIALECT, "sj_load_check")
+        .map_err(|e| format!("solution.sql: {e}"))?;
+    if let Some(ref check) = problem.check_query {
+        fulgor_ast::rewrite_trusted_query(check, &spec, BANK_DIALECT, "sj_load_check")
+            .map_err(|e| format!("judge.check_query: {e}"))?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

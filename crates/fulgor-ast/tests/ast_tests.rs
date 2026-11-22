@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Integration and unit tests for fulgor-ast.
 
-use fulgor_ast::{sanitize_sql, verify_and_rewrite};
+use fulgor_ast::{rewrite_trusted_query, sanitize_sql, verify_and_rewrite};
 use fulgor_core::{Dialect, ProblemMode, ProblemSpec};
 
 #[test]
@@ -233,4 +233,57 @@ fn test_rewriter_preserves_cte_names_and_rewrites_subqueries() {
         !rewritten.contains("sj_ns.TopEmp"),
         "CTE names must NOT be prefixed with schema namespace: {rewritten}"
     );
+}
+
+#[test]
+fn test_rewrite_trusted_query_qualifies_check_query_of_dml_problem() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::DmlMutation,
+        allowed_tables: vec!["SANPHAM".to_string()],
+        ..Default::default()
+    };
+
+    let rewritten = rewrite_trusted_query(
+        "SELECT MASP, GIA FROM SANPHAM",
+        &problem,
+        Dialect::Mssql,
+        "sj_abc",
+    )
+    .unwrap();
+    let sql = rewritten.as_str();
+    assert!(
+        sql.contains("sj_abc.SANPHAM") || sql.contains("[sj_abc].[SANPHAM]"),
+        "{sql}"
+    );
+
+    let pg = rewrite_trusted_query(
+        "SELECT MASP FROM sanpham",
+        &problem,
+        Dialect::Postgres,
+        "sj_abc",
+    )
+    .unwrap();
+    assert!(pg.as_str().contains("sj_abc."), "{}", pg.as_str());
+}
+
+#[test]
+fn test_rewrite_trusted_query_requires_single_select() {
+    let problem = ProblemSpec {
+        id: 1,
+        mode: ProblemMode::DmlMutation,
+        allowed_tables: vec!["SANPHAM".to_string()],
+        ..Default::default()
+    };
+
+    for sql in [
+        "UPDATE SANPHAM SET GIA = 0",
+        "SELECT MASP FROM SANPHAM; SELECT GIA FROM SANPHAM",
+        "",
+    ] {
+        assert!(
+            rewrite_trusted_query(sql, &problem, Dialect::Mssql, "sj_abc").is_err(),
+            "must reject: {sql}"
+        );
+    }
 }

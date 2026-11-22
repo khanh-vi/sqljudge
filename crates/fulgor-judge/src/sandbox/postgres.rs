@@ -8,8 +8,7 @@ use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod};
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
     canonical_numeric, canonical_numeric_i128, format_canonical_date, format_canonical_datetime,
-    format_canonical_time, DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec,
-    VerificationOutput,
+    format_canonical_time, DatasetSpec, Dialect, FulgorError, ProblemSpec, VerificationOutput,
 };
 use futures_util::TryStreamExt;
 use rust_decimal::prelude::ToPrimitive;
@@ -155,6 +154,7 @@ impl PgSandbox {
         scripts: &DatasetScripts,
         namespace: &Namespace,
     ) -> Result<CollectedResult, FulgorError> {
+        let check_sql = super::verification_sql(problem, Dialect::Postgres, namespace.as_str())?;
         let mut client = self.pool.get().await.map_err(|e| {
             FulgorError::ConnectionError(format!(
                 "Postgres pool connection acquisition failed: {e}"
@@ -196,7 +196,7 @@ impl PgSandbox {
 
         let query_res = timeout(
             timeout_dur,
-            Self::run_query_streaming(&client, verified_sql, problem, dataset),
+            Self::run_query_streaming(&client, verified_sql, check_sql.as_ref(), problem, dataset),
         )
         .await;
 
@@ -291,25 +291,19 @@ impl PgSandbox {
     async fn run_query_streaming(
         client: &Object,
         verified_sql: &VerifiedSql,
+        check_sql: Option<&VerifiedSql>,
         problem: &ProblemSpec,
         dataset: &DatasetSpec,
     ) -> Result<(Vec<String>, Vec<u64>, Option<Vec<Vec<String>>>), FulgorError> {
-        let query_to_run = match problem.mode {
-            ProblemMode::DmlMutation => {
+        let query_to_run = match check_sql {
+            Some(check) => {
                 client
                     .batch_execute(verified_sql.as_str())
                     .await
                     .map_err(|e| Self::map_pg_error(&e))?;
-
-                problem
-                    .verification_query_for(Dialect::Postgres)
-                    .ok_or_else(|| {
-                        FulgorError::ConfigurationError(
-                            "DML problem missing verification query for PostgreSQL".to_string(),
-                        )
-                    })?
+                check.as_str()
             }
-            ProblemMode::QueryOnly => verified_sql.as_str(),
+            None => verified_sql.as_str(),
         };
 
         let stmt = client
