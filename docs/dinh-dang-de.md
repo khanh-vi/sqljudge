@@ -152,14 +152,20 @@ Cập nhật 22/11: nộp `solution.sql` và mọi bài trong `wrong/` của 8 �
 - Đề `dml` chạy trong schema riêng của từng lần chấm, trong transaction rồi rollback, không còn dùng bảng `#temp`.
 - Chấm trên nhiều bộ dữ liệu, tạo đáp án bằng lời giải mẫu.
 
-Kết quả: 6 đề `query` đều đạt (lời giải Accepted trên cả 3 bộ, mọi bài sai mẫu đều bị bắt). Việc còn lại:
+Sửa thêm ngày 22/11 (nhánh `problems/bank-import`):
+
+- `check_query` của đề `dml` được đổi tên bảng sang schema riêng giống bài nộp (`fulgor_ast::rewrite_trusted_query`). Trước đó nó chạy nguyên văn nên báo `Invalid object name 'SANPHAM'`.
+- API đề trả `supported_dialects`, là các loại SQL đề có dữ liệu. Chạy thử hoặc nộp bằng loại khác thì trả lỗi `DIALECT_NOT_AVAILABLE_FOR_PROBLEM` thay vì rơi về bảng mẫu `Employees`. Giao diện chỉ hiện loại SQL đề có.
+
+Kết quả: cả 8 đề đạt. Lời giải Accepted trên cả 3 bộ, mọi bài sai mẫu đều bị bắt, kể cả QLBH-04 và QLGV-04 (`dml`).
+
+Việc còn lại (Huy):
 
 | Việc | Hiện tại | Cần |
 | --- | --- | --- |
-| `check_query` của đề `dml` | Chạy nguyên văn, không đổi tên bảng sang schema riêng, nên báo `Invalid object name 'SANPHAM'`. QLBH-04, QLGV-04 chưa chấm được | Cho `check_query` đổi tên bảng giống bài nộp |
 | Sinh viên nộp T-SQL | Chỉ admin nộp được (`MSSQL_INTERNAL_ADMIN_ONLY`); nút chạy thử chặn cả admin, đường admin trên Render bị hết thời gian chờ | Mở cho sinh viên, sửa chạy thử |
-| Đề không có dữ liệu cho loại SQL đã chọn | Rơi về bảng mẫu `Employees`, báo lỗi khó hiểu (`no such table: SANPHAM`) | Báo rõ "đề này chỉ làm bằng SQL Server"; giao diện chỉ hiện loại SQL đề có |
 | `column_names = "match"` | Database chỉ có `case_sensitive_cols` | Thêm chế độ so tên không phân biệt hoa thường |
+| Mật khẩu sandbox Postgres trong docker compose | Container `postgres` không nhận `POSTGRES_SANDBOX_PASSWORD`, nên tài khoản sandbox luôn dùng mật khẩu mặc định, còn server dùng mật khẩu trong `.env` | Truyền biến này vào service `postgres` |
 
 ## 8. Nạp vào server
 
@@ -167,7 +173,7 @@ Server đọc `problem-bank/` mỗi lần khởi động ([`problem_bank.rs`](..
 
 | File | Bảng / cột trong `migrations/0001_sqljudge_genesis.sql` |
 | --- | --- |
-| `environment.toml` | `db_environments` (`slug`, `name`, `description_md`); `allowed_tables` và `schema_metadata` (tab lược đồ, ERD) lấy từ `schema.sql`, `constraints.sql` và vài dòng đầu của `data.sql` |
+| `environment.toml` | `db_environments` (`slug`, `name`, `description_md`); `allowed_tables` và `schema_metadata` (tab lược đồ, ERD) lấy từ `schema.sql`, `constraints.sql` và dữ liệu công khai trong `data.sql` (tab test mẫu hiện đủ, tối đa 200 dòng mỗi bảng) |
 | `schema.sql` + `data.sql` + bản vá + `constraints.sql` | `environment_datasets` (`dialect = mssql`): `ddl_script` là `schema.sql`, `seed_script` là `data.sql` + bản vá + `constraints.sql`. Bộ công khai có `is_public = true`. Điểm chia đều 100 cho các bộ |
 | `problem.toml` | `problems`: `code`, `title`, `difficulty`, `mode` (`query` → `query_only`, `dml` → `dml_mutation`), `strict_order` (= `order == "exact"`), `float_epsilon`, `time_limit_ms`, `forbidden_ast_keywords`; `tags` vào `tags` + `problem_tags` |
 | `statement.md` | `problems.statement_md` |
