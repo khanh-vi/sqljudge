@@ -11,6 +11,7 @@ use sqljudge_server::db::Database;
 use sqljudge_server::diff_builder::build_result_set_diff;
 use sqljudge_server::models::ProblemDatasetRecord;
 use sqljudge_server::problem_bank;
+use sqljudge_server::sandbox_gate::SandboxKind;
 use sqljudge_server::state::{write_lock, AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -219,30 +220,66 @@ async fn run_worker_loop(
                 &runtime_ns,
             ) {
                 Ok((verified_sql, _)) => {
-                    let _permit = if job.dialect == Dialect::Mssql {
-                        Some(Arc::clone(&state.mssql_semaphore).acquire_owned().await)
+                    let gate_permit = if job.dialect == Dialect::Mssql {
+                        let snap = state.sandbox_gate.snapshot();
+                        if snap.active >= snap.capacity || snap.waiting > 0 {
+                            let position = snap.waiting.saturating_add(1);
+                            let _ = state.event_broadcaster.send(SubmissionEvent {
+                                submission_id: job.id,
+                                verdict: Verdict::Pending,
+                                current_dataset: current_num,
+                                total_datasets,
+                                output: None,
+                                diff: None,
+                                message: Some(format!(
+                                    "Queued for sandbox (position {position}, queue depth {})",
+                                    snap.waiting
+                                )),
+                            });
+                        }
+                        match state.sandbox_gate.acquire(SandboxKind::Judge, None).await {
+                            Ok(permit) => Some(permit),
+                            Err(rej) => {
+                                warn!("Submission {} rejected by sandbox gate: {rej}", job.id);
+                                None
+                            }
+                        }
                     } else {
                         None
                     };
 
-                    match execute_sandbox(
-                        verified_sql,
-                        job.problem.clone(),
-                        dataset_spec,
-                        &state.endpoints,
-                    )
-                    .await
-                    {
-                        Ok(output) => {
-                            let ms = output.execution_time_ms;
-                            let rows = output.actual_row_count;
-                            let v = output.verdict;
-                            let msg = output.message.clone();
-                            (v, ms, Some(rows), Some(output), msg)
-                        }
-                        Err(err) => {
-                            let v = fulgor_core::verdict_for(&err);
-                            (v, 0, None, None, Some(err.to_string()))
+                    if job.dialect == Dialect::Mssql && gate_permit.is_none() {
+                        (
+                            Verdict::SystemError,
+                            0,
+                            None,
+                            None,
+                            Some(
+                                "Sandbox is temporarily busy; please retry your submission."
+                                    .to_string(),
+                            ),
+                        )
+                    } else {
+                        let _permit = gate_permit;
+                        match execute_sandbox(
+                            verified_sql,
+                            job.problem.clone(),
+                            dataset_spec,
+                            &state.endpoints,
+                        )
+                        .await
+                        {
+                            Ok(output) => {
+                                let ms = output.execution_time_ms;
+                                let rows = output.actual_row_count;
+                                let v = output.verdict;
+                                let msg = output.message.clone();
+                                (v, ms, Some(rows), Some(output), msg)
+                            }
+                            Err(err) => {
+                                let v = fulgor_core::verdict_for(&err);
+                                (v, 0, None, None, Some(err.to_string()))
+                            }
                         }
                     }
                 }

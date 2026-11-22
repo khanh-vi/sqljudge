@@ -2,7 +2,8 @@
 
 use axum::{
     extract::{ConnectInfo, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
@@ -11,14 +12,70 @@ use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use crate::auth::{AdminUser, AuthUser};
 use crate::diff_builder::build_result_set_diff;
 use crate::errors::source_too_large_error;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
 use crate::models::{ProblemDatasetRecord, ProblemRecord, TagDto};
+use crate::sandbox_gate::{GateRejection, SandboxKind};
 use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::AppState;
+
+fn json_err(status: StatusCode, body: serde_json::Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
+fn gate_rejection_response(rej: GateRejection) -> Response {
+    match rej {
+        GateRejection::QueueFull {
+            queue_depth,
+            retry_after_secs,
+        } => {
+            let mut res = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "SANDBOX_QUEUE_FULL",
+                    "message": format!("Sandbox queue is full ({queue_depth} waiting). Retry in {retry_after_secs}s."),
+                    "queue_depth": queue_depth,
+                    "retry_after_secs": retry_after_secs,
+                })),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                res.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+            res
+        }
+        GateRejection::WaitTimeout {
+            waited_ms,
+            retry_after_secs,
+        } => {
+            let mut res = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error_code": "SANDBOX_WAIT_TIMEOUT",
+                    "message": format!("Timed out waiting for a sandbox slot after {waited_ms}ms. Retry in {retry_after_secs}s."),
+                    "waited_ms": waited_ms,
+                    "retry_after_secs": retry_after_secs,
+                })),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+                res.headers_mut().insert(header::RETRY_AFTER, val);
+            }
+            res
+        }
+        GateRejection::Closed => json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({
+                "error_code": "MSSQL_EXECUTION_FAILED",
+                "message": "Sandbox gate is unavailable."
+            }),
+        ),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct RunQueryRequest {
@@ -282,9 +339,9 @@ pub async fn run_query(
     connect_info: Option<ConnectInfo<SocketAddr>>,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, Response> {
     if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
-        return Err(source_too_large_error());
+        return Err(source_too_large_error().into_response());
     }
 
     let client_ip = extract_trusted_client_ip(&headers, connect_info.map(|c| c.0));
@@ -295,54 +352,54 @@ pub async fn run_query(
     {
         RateLimitVerdict::UserThrottled { retry_after_secs }
         | RateLimitVerdict::SubnetThrottled { retry_after_secs } => {
-            return Err((
+            return Err(json_err(
                 StatusCode::TOO_MANY_REQUESTS,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "DRY_RUN_RATE_LIMIT_EXCEEDED",
                     "message": format!("Dry-run rate limit exceeded. Retry in {retry_after_secs}s."),
                     "retry_after_secs": retry_after_secs,
-                })),
+                }),
             ));
         }
         RateLimitVerdict::Allowed | RateLimitVerdict::ActiveJudgingInProgress => {}
     }
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
-        (
+        json_err(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "INVALID_DIALECT",
                 "message": e.to_string()
-            })),
+            }),
         )
     })?;
 
     if dialect == Dialect::Mysql {
-        return Err((
+        return Err(json_err(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "DIALECT_NOT_SUPPORTED",
                 "message": "MySQL is not enabled on this platform. Please use SQLite, PostgreSQL, or MSSQL."
-            })),
+            }),
         ));
     }
 
     let mssql_connection = if dialect == Dialect::Mssql {
         if !crate::mssql_judge_enabled() {
-            return Err((
+            return Err(json_err(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "MSSQL_JUDGE_DISABLED",
                     "message": "Azure SQL judging is disabled."
-                })),
+                }),
             ));
         }
         let connection_string = std::env::var("MSSQL_CONNECTION_STRING").map_err(|_| {
-            (
+            json_err(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "MSSQL_SANDBOX_NOT_CONFIGURED",
                     "message": "Azure SQL sandbox connection is not configured."
-                })),
+                }),
             )
         })?;
         Some(connection_string)
@@ -353,21 +410,23 @@ pub async fn run_query(
         .load_problem_by_slug(&slug)
         .await
         .map_err(|e| {
-            (
+            json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e }),
             )
         })?
         .ok_or_else(|| {
-            (
+            json_err(
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "PROBLEM_NOT_FOUND",
                     "message": format!("Problem '{slug}' not found.")
-                })),
+                }),
             )
         })?;
-    ensure_dialect_available(&state, &problem_record, dialect).await?;
+    ensure_dialect_available(&state, &problem_record, dialect)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     let problem_spec = problem_record.to_problem_spec();
     let namespace = new_sandbox_namespace();
@@ -381,29 +440,25 @@ pub async fn run_query(
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem_spec, dialect, &namespace).map_err(
             |e| {
-                (
+                json_err(
                     StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
+                    serde_json::json!({
                         "error_code": "AST_VALIDATION_ERROR",
                         "message": e.to_string()
-                    })),
+                    }),
                 )
             },
         )?;
 
+    let run_started = Instant::now();
     let output = if let Some(connection_string) = mssql_connection {
-        let _permit = std::sync::Arc::clone(&state.mssql_semaphore)
-            .try_acquire_owned()
-            .map_err(|_| {
-                (
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Json(serde_json::json!({
-                        "error_code": "MSSQL_SANDBOX_BUSY",
-                        "message": "An Azure SQL sandbox execution is already in progress."
-                    })),
-                )
-            })?;
-        fulgor_judge::sandbox::mssql::run_mssql_sandbox(
+        let permit = state
+            .sandbox_gate
+            .acquire(SandboxKind::DryRun, None)
+            .await
+            .map_err(gate_rejection_response)?;
+        let waited_ms = permit.waited_ms();
+        let res = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
             verified_sql,
             problem_spec.clone(),
             dataset,
@@ -411,14 +466,24 @@ pub async fn run_query(
         )
         .await
         .map_err(|e| {
-            (
+            json_err(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "MSSQL_EXECUTION_FAILED",
                     "message": e.to_string()
-                })),
+                }),
             )
-        })?
+        })?;
+        let snap = state.sandbox_gate.snapshot();
+        tracing::info!(
+            target: "sqljudge::dry_run",
+            dialect = "mssql",
+            gate_wait_ms = waited_ms,
+            gate_depth = snap.waiting,
+            run_total_ms = u64::try_from(run_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "dry-run completed"
+        );
+        res
     } else {
         execute_sandbox(
             verified_sql,
@@ -428,12 +493,12 @@ pub async fn run_query(
         )
         .await
         .map_err(|e| {
-            (
+            json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "EXECUTION_ERROR",
                     "message": e.to_string()
-                })),
+                }),
             )
         })?
     };
@@ -460,47 +525,47 @@ pub async fn run_mssql_query(
     _admin: AdminUser,
     Path(slug): Path<String>,
     Json(payload): Json<RunQueryRequest>,
-) -> Result<Json<DryRunResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<DryRunResponse>, Response> {
     if payload.source_code.len() > crate::routes::submissions::MAX_SOURCE_CODE_BYTES {
-        return Err(source_too_large_error());
+        return Err(source_too_large_error().into_response());
     }
 
     if !crate::mssql_judge_enabled() {
-        return Err((
+        return Err(json_err(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "MSSQL_JUDGE_DISABLED",
                 "message": "Internal Azure SQL judging is disabled."
-            })),
+            }),
         ));
     }
 
     let connection_string = std::env::var("MSSQL_CONNECTION_STRING").map_err(|_| {
-        (
+        json_err(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "MSSQL_SANDBOX_NOT_CONFIGURED",
                 "message": "Azure SQL sandbox connection is not configured."
-            })),
+            }),
         )
     })?;
 
     let dialect = payload.dialect.parse::<Dialect>().map_err(|e| {
-        (
+        json_err(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "INVALID_DIALECT",
                 "message": e.to_string()
-            })),
+            }),
         )
     })?;
     if dialect != Dialect::Mssql {
-        return Err((
+        return Err(json_err(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "MSSQL_DIALECT_REQUIRED",
                 "message": "This internal sandbox endpoint accepts MSSQL only."
-            })),
+            }),
         ));
     }
 
@@ -508,21 +573,23 @@ pub async fn run_mssql_query(
         .load_problem_by_slug(&slug)
         .await
         .map_err(|e| {
-            (
+            json_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e }),
             )
         })?
         .ok_or_else(|| {
-            (
+            json_err(
                 StatusCode::NOT_FOUND,
-                Json(serde_json::json!({
+                serde_json::json!({
                     "error_code": "PROBLEM_NOT_FOUND",
                     "message": format!("Problem '{slug}' not found.")
-                })),
+                }),
             )
         })?;
-    ensure_dialect_available(&state, &record, Dialect::Mssql).await?;
+    ensure_dialect_available(&state, &record, Dialect::Mssql)
+        .await
+        .map_err(IntoResponse::into_response)?;
 
     let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
@@ -536,26 +603,20 @@ pub async fn run_mssql_query(
     let (verified_sql, _) =
         verify_and_rewrite(&payload.source_code, &problem, Dialect::Mssql, &namespace).map_err(
             |error| {
-                (
+                json_err(
                     StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
+                    serde_json::json!({
                         "error_code": "AST_VALIDATION_ERROR",
                         "message": error.to_string()
-                    })),
+                    }),
                 )
             },
         )?;
-    let _permit = std::sync::Arc::clone(&state.mssql_semaphore)
-        .try_acquire_owned()
-        .map_err(|_| {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(serde_json::json!({
-                    "error_code": "MSSQL_SANDBOX_BUSY",
-                    "message": "An Azure SQL sandbox execution is already in progress."
-                })),
-            )
-        })?;
+    let _permit = state
+        .sandbox_gate
+        .acquire(SandboxKind::DryRun, None)
+        .await
+        .map_err(gate_rejection_response)?;
     let output = fulgor_judge::sandbox::mssql::run_mssql_sandbox(
         verified_sql,
         problem.clone(),
@@ -564,12 +625,12 @@ pub async fn run_mssql_query(
     )
     .await
     .map_err(|error| {
-        (
+        json_err(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
+            serde_json::json!({
                 "error_code": "MSSQL_EXECUTION_FAILED",
                 "message": error.to_string()
-            })),
+            }),
         )
     })?;
 
@@ -587,4 +648,51 @@ pub async fn run_mssql_query(
     ));
 
     Ok(Json(DryRunResponse { output, diff }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn gate_rejection_queue_full_sets_429_and_retry_after_header() {
+        let res = gate_rejection_response(GateRejection::QueueFull {
+            queue_depth: 40,
+            retry_after_secs: 4,
+        });
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            res.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("4")
+        );
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error_code"], "SANDBOX_QUEUE_FULL");
+        assert_eq!(json["queue_depth"], 40);
+        assert_eq!(json["retry_after_secs"], 4);
+    }
+
+    #[tokio::test]
+    async fn gate_rejection_wait_timeout_sets_429_and_retry_after_header() {
+        let res = gate_rejection_response(GateRejection::WaitTimeout {
+            waited_ms: 30_000,
+            retry_after_secs: 6,
+        });
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            res.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("6")
+        );
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error_code"], "SANDBOX_WAIT_TIMEOUT");
+        assert_eq!(json["waited_ms"], 30_000);
+        assert_eq!(json["retry_after_secs"], 6);
+    }
 }

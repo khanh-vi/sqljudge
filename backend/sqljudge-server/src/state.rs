@@ -9,7 +9,7 @@ use fulgor_judge::{DatasetScripts, Namespace, RefKey, SandboxEndpoints};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::broadcast;
 
 use crate::auth::hash_password;
 use crate::db::Database;
@@ -18,6 +18,7 @@ use crate::models::{
     ProblemDatasetRecord, ProblemRecord, ProblemScoreboardCell, RoleAuditLog, SubmissionRecord,
     TagDto, UserRecord,
 };
+use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
 
 /// Acquires a read lock on an RwLock without unwrapping, recovering from poisoning if necessary.
@@ -65,8 +66,8 @@ pub struct AppState {
     pub job_sender: flume::Sender<SubmissionJob>,
     pub event_broadcaster: broadcast::Sender<SubmissionEvent>,
     pub rate_limiter: RateLimiter,
-    /// Shared concurrency cap for Azure SQL executions in this process.
-    pub mssql_semaphore: Arc<Semaphore>,
+    /// Bounded FIFO admission gate for Azure SQL sandbox executions.
+    pub sandbox_gate: Arc<SandboxGate>,
     pub endpoints: Arc<SandboxEndpoints>,
     pub reference_cache: Arc<RwLock<HashMap<RefKey, ReferenceOutput>>>,
 
@@ -98,11 +99,7 @@ impl AppState {
         event_broadcaster: broadcast::Sender<SubmissionEvent>,
         db: Option<Database>,
     ) -> Self {
-        let mssql_concurrency = std::env::var("MSSQL_MAX_CONCURRENCY")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(4)
-            .clamp(1, 32);
+        let sandbox_gate = Arc::new(SandboxGate::from_env());
 
         let endpoints = Arc::new(SandboxEndpoints::from_env().unwrap_or_default());
         let reference_cache = Arc::new(RwLock::new(HashMap::new()));
@@ -112,7 +109,7 @@ impl AppState {
             job_sender,
             event_broadcaster,
             rate_limiter: RateLimiter::new(),
-            mssql_semaphore: Arc::new(Semaphore::new(mssql_concurrency)),
+            sandbox_gate,
             endpoints,
             reference_cache,
             users: Arc::new(RwLock::new(HashMap::new())),
