@@ -1,0 +1,10 @@
+code = "QLBH-02"
+title = "Hóa đơn tháng 1/2007 theo ngày và trị giá"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["select", "where", "order-by", "date"]
+source = "QlyBanHang III.7"
+
+[judge]
+order = "exact"

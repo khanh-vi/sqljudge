@@ -10,6 +10,7 @@ use sqljudge_server::create_app;
 use sqljudge_server::db::Database;
 use sqljudge_server::diff_builder::build_result_set_diff;
 use sqljudge_server::models::ProblemDatasetRecord;
+use sqljudge_server::problem_bank;
 use sqljudge_server::state::{write_lock, AppState, SubmissionEvent, SubmissionJob};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -67,6 +68,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(10_000);
 
     let state = AppState::with_database(job_tx, event_tx.clone(), db);
+
+    // Problem bank: a broken bank stops startup so a bad deploy never goes live.
+    if let Some(dir) = problem_bank::resolve_dir().map_err(std::io::Error::other)? {
+        let bank = problem_bank::load(&dir).map_err(std::io::Error::other)?;
+        problem_bank::install(&state, &bank)
+            .await
+            .map_err(std::io::Error::other)?;
+        info!(
+            "Problem bank loaded from {}: {} environments, {} problems.",
+            dir.display(),
+            bank.environments.len(),
+            bank.problems.len()
+        );
+    } else {
+        info!("No problem-bank directory found; skipping problem bank import.");
+    }
 
     let janitor_handle = Janitor::default().spawn(Arc::clone(&state.endpoints));
 

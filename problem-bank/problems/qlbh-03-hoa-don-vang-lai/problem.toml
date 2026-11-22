@@ -1,0 +1,7 @@
+code = "QLBH-03"
+title = "Đếm hóa đơn của khách vãng lai"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["aggregate", "null"]
+source = "QlyBanHang III.20"

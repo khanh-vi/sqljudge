@@ -7,8 +7,7 @@ use crate::sandbox::script::{CollectedResult, DatasetScripts};
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
     canonical_numeric, canonical_numeric_i128, format_canonical_date, format_canonical_datetime,
-    format_canonical_time, DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec,
-    VerificationOutput,
+    format_canonical_time, DatasetSpec, Dialect, FulgorError, ProblemSpec, VerificationOutput,
 };
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
@@ -263,6 +262,7 @@ impl MySqlSandbox {
         scripts: &DatasetScripts,
         namespace: &Namespace,
     ) -> Result<CollectedResult, FulgorError> {
+        let check_sql = super::verification_sql(problem, Dialect::Mysql, namespace.as_str())?;
         let mut conn = self.pool.get_conn().await.map_err(|e| {
             FulgorError::ConnectionError(format!("MySQL connection acquisition failed: {e}"))
         })?;
@@ -314,7 +314,7 @@ impl MySqlSandbox {
 
         let start_time = Instant::now();
         let query_res = self
-            .run_query_with_supervision(&mut conn, verified_sql, problem)
+            .run_query_with_supervision(&mut conn, verified_sql, check_sql.as_ref(), problem)
             .await;
 
         match query_res {
@@ -371,6 +371,7 @@ impl MySqlSandbox {
         &self,
         conn: &mut Conn,
         verified_sql: &VerifiedSql,
+        check_sql: Option<&VerifiedSql>,
         problem: &ProblemSpec,
     ) -> Result<(Vec<String>, Vec<u64>, Option<Vec<Vec<String>>>), (FulgorError, bool)> {
         let timeout_dur = Duration::from_millis(problem.time_limit_ms);
@@ -380,21 +381,14 @@ impl MySqlSandbox {
                 .await
                 .map_err(Self::map_mysql_error)?;
 
-            let query_to_run = match problem.mode {
-                ProblemMode::DmlMutation => {
+            let query_to_run = match check_sql {
+                Some(check) => {
                     conn.query_drop(verified_sql.as_str())
                         .await
                         .map_err(Self::map_mysql_error)?;
-
-                    problem
-                        .verification_query_for(Dialect::Mysql)
-                        .ok_or_else(|| {
-                            FulgorError::ConfigurationError(
-                                "DML problem missing verification query for MySQL".to_string(),
-                            )
-                        })?
+                    check.as_str()
                 }
-                ProblemMode::QueryOnly => verified_sql.as_str(),
+                None => verified_sql.as_str(),
             };
 
             let (columns, hashes, preview) = {

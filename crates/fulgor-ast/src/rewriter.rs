@@ -57,6 +57,44 @@ pub fn verify_and_rewrite(
     Ok((VerifiedSql::new(rewritten_sql), analysis))
 }
 
+/// Rewrites a trusted, author-written query (a DML problem's verification query) into the
+/// sandbox namespace, exactly like a submission's tables are rewritten.
+///
+/// The student firewall is skipped because the problem's mode is DML while this statement is a
+/// SELECT, but the statement must still be a single read-only query.
+pub fn rewrite_trusted_query(
+    raw_sql: &str,
+    problem: &ProblemSpec,
+    dialect: Dialect,
+    schema_namespace: &str,
+) -> Result<VerifiedSql, FulgorError> {
+    let sanitized = sanitize_sql(raw_sql);
+    let parser_dialect = get_parser_dialect(dialect);
+    let mut statements = Parser::parse_sql(&*parser_dialect, &sanitized).map_err(|e| {
+        FulgorError::ConfigurationError(format!("Verification query parse error: {e}"))
+    })?;
+    let [stmt] = statements.as_mut_slice() else {
+        return Err(FulgorError::ConfigurationError(
+            "Verification query must be exactly one statement".to_string(),
+        ));
+    };
+    if !matches!(stmt, Statement::Query(_)) {
+        return Err(FulgorError::ConfigurationError(
+            "Verification query must be a SELECT".to_string(),
+        ));
+    }
+
+    let empty_ctes = HashSet::new();
+    rewrite_statement_tables(
+        stmt,
+        dialect,
+        schema_namespace,
+        &problem.allowed_tables,
+        &empty_ctes,
+    );
+    Ok(VerifiedSql::new(stmt.to_string()))
+}
+
 struct RewriteCtx<'a> {
     dialect: Dialect,
     schema_namespace: &'a str,

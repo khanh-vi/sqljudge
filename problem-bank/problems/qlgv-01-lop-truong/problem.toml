@@ -1,0 +1,7 @@
+code = "QLGV-01"
+title = "Lớp trưởng của các lớp"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["join"]
+source = "QlyGiaovu III.1"

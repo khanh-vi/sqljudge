@@ -15,6 +15,7 @@ use crate::models::{
     PlagiarismCluster, PlagiarismUserInfo, ProblemDatasetRecord, ProblemRecord,
     ProblemScoreboardCell, RoleAuditLog, StudentGradeDto, SubmissionRecord, TagDto, UserRecord,
 };
+use crate::problem_bank::{ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
 const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesis.sql");
 
@@ -763,6 +764,182 @@ impl Database {
         Ok(())
     }
 
+    /// Upserts the environments, datasets and problems of `problem-bank/` in one transaction.
+    ///
+    /// Datasets dropped from the bank are deleted; problems dropped from a bank environment are
+    /// hidden rather than deleted so their submissions stay readable.
+    pub async fn sync_problem_bank(&self, bank: &ProblemBank) -> Result<(), String> {
+        let fail =
+            |what: &str, e: tokio_postgres::Error| format!("Problem bank sync ({what}): {e}");
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(|e| fail("begin", e))?;
+
+        let admin_id: Option<i64> = tx
+            .query_opt("SELECT id FROM users WHERE username = 'admin'", &[])
+            .await
+            .map_err(|e| fail("admin id", e))?
+            .map(|r| r.get(0));
+        let dialect = BANK_DIALECT.as_str();
+        let namespace_like = format!("{BANK_NAMESPACE_PREFIX}%").replace('_', "!_");
+
+        let mut env_ids: HashMap<&str, i64> = HashMap::new();
+        for env in &bank.environments {
+            let env_id: i64 = tx
+                .query_one(
+                    "INSERT INTO db_environments (slug, name, description_md, allowed_tables, schema_metadata, created_by, is_public)
+                     VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+                     ON CONFLICT (slug) DO UPDATE SET
+                         name = EXCLUDED.name,
+                         description_md = EXCLUDED.description_md,
+                         allowed_tables = EXCLUDED.allowed_tables,
+                         schema_metadata = EXCLUDED.schema_metadata,
+                         updated_at = NOW()
+                     RETURNING id",
+                    &[
+                        &env.slug,
+                        &env.name,
+                        &env.description_md,
+                        &env.tables,
+                        &Json(&env.schema_metadata),
+                        &admin_id,
+                    ],
+                )
+                .await
+                .map_err(|e| fail(&env.slug, e))?
+                .get(0);
+
+            let mut namespaces: Vec<String> = Vec::new();
+            for ds in &env.datasets {
+                tx.execute(
+                    "INSERT INTO environment_datasets (environment_id, dialect, dataset_name, schema_namespace, is_public, weight_score, ddl_script, seed_script)
+                     VALUES ($1, $2::text::sql_dialect, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (dialect, schema_namespace) DO UPDATE SET
+                         environment_id = EXCLUDED.environment_id,
+                         dataset_name = EXCLUDED.dataset_name,
+                         is_public = EXCLUDED.is_public,
+                         weight_score = EXCLUDED.weight_score,
+                         ddl_script = EXCLUDED.ddl_script,
+                         seed_script = EXCLUDED.seed_script",
+                    &[
+                        &env_id,
+                        &dialect,
+                        &ds.name,
+                        &ds.schema_namespace,
+                        &ds.is_public,
+                        &ds.weight_score,
+                        &ds.ddl_script,
+                        &ds.seed_script,
+                    ],
+                )
+                .await
+                .map_err(|e| fail(&ds.schema_namespace, e))?;
+                namespaces.push(ds.schema_namespace.clone());
+            }
+            tx.execute(
+                "DELETE FROM environment_datasets
+                 WHERE environment_id = $1 AND schema_namespace LIKE $2 ESCAPE '!'
+                   AND NOT (schema_namespace = ANY($3))",
+                &[&env_id, &namespace_like, &namespaces],
+            )
+            .await
+            .map_err(|e| fail("prune datasets", e))?;
+            env_ids.insert(env.slug.as_str(), env_id);
+        }
+
+        for problem in &bank.problems {
+            let env_id = env_ids
+                .get(problem.environment.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    format!(
+                        "Problem bank sync: unknown environment '{}'",
+                        problem.environment
+                    )
+                })?;
+            let solution = Json(problem.solution_queries());
+            let verification = problem.verification_queries().map(Json);
+            let problem_id: i64 = tx
+                .query_one(
+                    "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md,
+                                           strict_order, case_sensitive_cols, float_epsilon, time_limit_ms,
+                                           forbidden_ast_keywords, solution_queries, verification_queries, is_visible, created_by)
+                     VALUES ($1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
+                             $8, FALSE, $9, $10, $11, $12, $13, TRUE, $14)
+                     ON CONFLICT (slug) DO UPDATE SET
+                         code = EXCLUDED.code,
+                         title = EXCLUDED.title,
+                         environment_id = EXCLUDED.environment_id,
+                         difficulty = EXCLUDED.difficulty,
+                         mode = EXCLUDED.mode,
+                         statement_md = EXCLUDED.statement_md,
+                         strict_order = EXCLUDED.strict_order,
+                         case_sensitive_cols = EXCLUDED.case_sensitive_cols,
+                         float_epsilon = EXCLUDED.float_epsilon,
+                         time_limit_ms = EXCLUDED.time_limit_ms,
+                         forbidden_ast_keywords = EXCLUDED.forbidden_ast_keywords,
+                         solution_queries = EXCLUDED.solution_queries,
+                         verification_queries = EXCLUDED.verification_queries,
+                         is_visible = TRUE,
+                         updated_at = NOW()
+                     RETURNING id",
+                    &[
+                        &problem.code,
+                        &problem.slug,
+                        &problem.title,
+                        &env_id,
+                        &problem.difficulty,
+                        &problem.mode_db_value(),
+                        &problem.statement_md,
+                        &problem.strict_order,
+                        &problem.float_epsilon,
+                        &problem.time_limit_ms,
+                        &problem.forbidden,
+                        &solution,
+                        &verification,
+                        &admin_id,
+                    ],
+                )
+                .await
+                .map_err(|e| fail(&problem.slug, e))?
+                .get(0);
+
+            tx.execute(
+                "DELETE FROM problem_tags WHERE problem_id = $1",
+                &[&problem_id],
+            )
+            .await
+            .map_err(|e| fail("clear tags", e))?;
+            for tag in &problem.tags {
+                tx.execute(
+                    "INSERT INTO tags (slug, name) VALUES ($1, $1) ON CONFLICT (slug) DO NOTHING",
+                    &[tag],
+                )
+                .await
+                .map_err(|e| fail(tag, e))?;
+                tx.execute(
+                    "INSERT INTO problem_tags (problem_id, tag_id)
+                     SELECT $1, id FROM tags WHERE slug = $2
+                     ON CONFLICT DO NOTHING",
+                    &[&problem_id, tag],
+                )
+                .await
+                .map_err(|e| fail(tag, e))?;
+            }
+        }
+
+        let bank_env_ids: Vec<i64> = env_ids.values().copied().collect();
+        let bank_slugs: Vec<&str> = bank.problems.iter().map(|p| p.slug.as_str()).collect();
+        tx.execute(
+            "UPDATE problems SET is_visible = FALSE, updated_at = NOW()
+             WHERE environment_id = ANY($1) AND NOT (slug = ANY($2)) AND is_visible",
+            &[&bank_env_ids, &bank_slugs],
+        )
+        .await
+        .map_err(|e| fail("hide removed problems", e))?;
+
+        tx.commit().await.map_err(|e| fail("commit", e))
+    }
+
     // -------------------------------------------------------------------------
     // Users & Role Audit
     // -------------------------------------------------------------------------
@@ -997,6 +1174,25 @@ impl Database {
                     ddl_script: r.get(7),
                     seed_script: r.get(8),
                 })
+            })
+            .collect())
+    }
+
+    /// `(environment_id, dialect)` pairs that have at least one dataset.
+    pub async fn list_environment_dialects(&self) -> Result<Vec<(i64, Dialect)>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT environment_id, dialect::text FROM environment_datasets",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Query list_environment_dialects failed: {e}"))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let dialect: String = r.get(1);
+                dialect.parse::<Dialect>().ok().map(|d| (r.get(0), d))
             })
             .collect())
     }

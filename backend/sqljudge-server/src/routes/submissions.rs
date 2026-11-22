@@ -246,6 +246,13 @@ pub async fn submit_solution(
             )
         })?;
 
+    if let Err(rejection) =
+        crate::routes::problems::ensure_dialect_available(&state, &problem_record, dialect).await
+    {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err(rejection);
+    }
+
     let problem_spec = problem_record.to_problem_spec();
 
     if let Err(e) = verify_and_rewrite(&payload.source_code, &problem_spec, dialect, "preview") {

@@ -1,0 +1,7 @@
+code = "QLBH-01"
+title = "Sản phẩm do Trung Quốc sản xuất"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["select", "where"]
+source = "QlyBanHang III.1"

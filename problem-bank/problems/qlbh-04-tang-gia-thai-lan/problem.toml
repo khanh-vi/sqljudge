@@ -1,0 +1,11 @@
+code = "QLBH-04"
+title = "Tăng giá sản phẩm Thái Lan"
+environment = "qlbh"
+difficulty = "easy"
+mode = "dml"
+tags = ["update"]
+source = "QlyBanHang II.3"
+
+[judge]
+# Chạy sau câu UPDATE của bài nộp và của lời giải mẫu, rồi so hai kết quả.
+check_query = "SELECT MASP, GIA FROM SANPHAM"

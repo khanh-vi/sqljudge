@@ -5,7 +5,7 @@ use crate::sandbox::script::CollectedResult;
 use fulgor_ast::VerifiedSql;
 use fulgor_core::{
     canonical_numeric, canonical_numeric_i128, format_canonical_time, DatasetSpec, Dialect,
-    FulgorError, ProblemMode, ProblemSpec, VerificationOutput,
+    FulgorError, ProblemSpec, VerificationOutput,
 };
 use futures_util::TryStreamExt;
 use std::borrow::Cow;
@@ -123,6 +123,7 @@ pub async fn run_mssql_sandbox_collected(
     connection_string: &str,
 ) -> Result<CollectedResult, FulgorError> {
     validate_schema_namespace(&dataset.schema_namespace)?;
+    let check_sql = super::verification_sql(&problem, Dialect::Mssql, &dataset.schema_namespace)?;
     let start = Instant::now();
     let setup_limit = setup_timeout();
 
@@ -160,18 +161,12 @@ pub async fn run_mssql_sandbox_collected(
 
     // 2. Bounded execution covering DML mutation (if any), first token, and full row drain
     let exec_res = timeout(Duration::from_millis(problem.time_limit_ms), async {
-        let query_to_run = match problem.mode {
-            ProblemMode::DmlMutation => {
+        let query_to_run = match check_sql {
+            Some(ref check) => {
                 execute_batch(&mut client, verified_sql.as_str()).await?;
-                problem
-                    .verification_query_for(Dialect::Mssql)
-                    .ok_or_else(|| {
-                        FulgorError::ConfigurationError(
-                            "DML problem missing verification query for MSSQL".to_string(),
-                        )
-                    })?
+                check.as_str()
             }
-            ProblemMode::QueryOnly => verified_sql.as_str(),
+            None => verified_sql.as_str(),
         };
 
         let mut stream = client

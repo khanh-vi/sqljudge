@@ -17,7 +17,28 @@ pub use postgres::{run_postgres_sandbox, PgSandbox};
 pub use script::{CollectedResult, DatasetScripts, TrustedScript};
 
 use fulgor_ast::VerifiedSql;
-use fulgor_core::{DatasetSpec, Dialect, FulgorError, ProblemSpec, VerificationOutput};
+use fulgor_core::{
+    DatasetSpec, Dialect, FulgorError, ProblemMode, ProblemSpec, VerificationOutput,
+};
+
+/// For DML problems: the verification query, with its tables rewritten into the sandbox
+/// namespace the dataset was built in. `None` for query-only problems.
+pub(crate) fn verification_sql(
+    problem: &ProblemSpec,
+    dialect: Dialect,
+    schema_namespace: &str,
+) -> Result<Option<VerifiedSql>, FulgorError> {
+    if !matches!(problem.mode, ProblemMode::DmlMutation) {
+        return Ok(None);
+    }
+    let raw = problem.verification_query_for(dialect).ok_or_else(|| {
+        FulgorError::ConfigurationError(format!(
+            "DML problem missing verification query for {}",
+            dialect.as_str()
+        ))
+    })?;
+    fulgor_ast::rewrite_trusted_query(raw, problem, dialect, schema_namespace).map(Some)
+}
 
 /// Target configuration for MSSQL execution.
 #[derive(Debug, Clone)]

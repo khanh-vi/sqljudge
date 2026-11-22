@@ -34,6 +34,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /app/target/release/sqljudge-server /app/sqljudge-server
 RUN chown sqljudge:sqljudge /app/sqljudge-server
 
+# Problem bank, imported into the database at startup (see docs/dinh-dang-de.md)
+COPY problem-bank/ /app/problem-bank/
+
 USER sqljudge
 
 EXPOSE 8080

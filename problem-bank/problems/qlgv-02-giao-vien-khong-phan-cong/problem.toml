@@ -1,0 +1,7 @@
+code = "QLGV-02"
+title = "Giáo viên không được phân công giảng dạy"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["subquery", "not-exists", "null"]
+source = "QlyGiaovu III.13"
