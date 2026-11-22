@@ -16,12 +16,12 @@ pub mod state;
 pub mod warmup;
 
 use axum::{
-    extract::{DefaultBodyLimit, Request},
+    extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::Response,
     routing::{get, patch, post},
-    Router,
+    Json, Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -94,8 +94,9 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
 /// Creates the primary Axum router for SQL Judge API with all RBAC guards and security hardening.
 pub fn create_app(state: AppState) -> Router {
     Router::new()
-        // Health
+        // Health & Readiness
         .route("/health", get(health_check))
+        .route("/ready", get(readiness_check))
         // Authentication & Public Profiles
         .route("/api/v1/auth/register", post(routes::auth::register))
         .route("/api/v1/auth/login", post(routes::auth::login))
@@ -193,6 +194,35 @@ pub fn create_app(state: AppState) -> Router {
 
 pub async fn health_check() -> &'static str {
     "OK"
+}
+
+/// GET /ready — public readiness snapshot reporting Neon, Azure SQL, pool, and sandbox queue state.
+pub async fn readiness_check(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let neon = state.warmup_state.neon.snapshot();
+    let azure = state.warmup_state.azure.snapshot();
+    let pool = state
+        .endpoints
+        .mssql
+        .as_ref()
+        .and_then(|e| e.pool.as_ref())
+        .map(fulgor_judge::MssqlPool::state);
+    let queue = state.sandbox_gate.snapshot();
+    let status = if state.warmup_state.is_ready() {
+        "ready"
+    } else {
+        "warming"
+    };
+
+    Json(serde_json::json!({
+        "status": status,
+        "neon": neon,
+        "azure": {
+            "state": azure.state,
+            "last_ok_secs_ago": azure.last_ok_secs_ago,
+            "pool": pool,
+        },
+        "sandbox_queue": queue,
+    }))
 }
 
 /// Returns whether the internal Azure SQL judging path is enabled.

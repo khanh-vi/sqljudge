@@ -431,7 +431,21 @@ export class AxumApiDataProvider implements DataProvider {
 
   private async extractError(res: Response, fallback: string): Promise<Error> {
     try {
-      const payload = (await res.json()) as { message?: string };
+      const payload = (await res.json()) as {
+        error_code?: string;
+        message?: string;
+        retry_after_secs?: number;
+      };
+      if (
+        payload?.error_code === 'SANDBOX_QUEUE_FULL' ||
+        payload?.error_code === 'SANDBOX_WAIT_TIMEOUT'
+      ) {
+        const retrySecs =
+          payload.retry_after_secs ??
+          Number.parseInt(res.headers.get('Retry-After') ?? '3', 10);
+        const secs = Number.isFinite(retrySecs) && retrySecs > 0 ? retrySecs : 3;
+        return new Error(`Server busy, retrying in ${secs}s`);
+      }
       if (payload?.message) return new Error(payload.message);
     } catch {
       /* ignore non-JSON errors */

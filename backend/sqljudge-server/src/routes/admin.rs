@@ -199,6 +199,8 @@ pub struct SandboxHealthResponse {
     pub sqlite_status: String,
     pub mssql_status: String,
     pub postgres_status: String,
+    pub mssql_pool: Option<fulgor_judge::MssqlPoolState>,
+    pub sandbox_queue: crate::sandbox_gate::GateSnapshot,
 }
 
 /// POST /api/v1/admin/sandboxes — checks all configured database sandbox connections.
@@ -236,6 +238,14 @@ pub async fn check_sandboxes(
         "degraded".to_string()
     };
 
+    let mssql_pool = state
+        .endpoints
+        .mssql
+        .as_ref()
+        .and_then(|e| e.pool.as_ref())
+        .map(fulgor_judge::MssqlPool::state);
+    let sandbox_queue = state.sandbox_gate.snapshot();
+
     Json(SandboxHealthResponse {
         status,
         active_nodes,
@@ -244,5 +254,7 @@ pub async fn check_sandboxes(
         sqlite_status: "connected".to_string(),
         mssql_status,
         postgres_status,
+        mssql_pool,
+        sandbox_queue,
     })
 }

@@ -1072,3 +1072,63 @@ async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(json_body(res).await["tables"].as_array().unwrap().len(), 8);
 }
+
+#[tokio::test]
+async fn readiness_endpoint_reports_warming_then_ready_while_health_stays_200() {
+    let (job_tx, _job_rx) = flume::bounded(16);
+    let (event_tx, _) = tokio::sync::broadcast::channel(16);
+    let mut state = sqljudge_server::state::AppState::new(job_tx, event_tx);
+    let warmup_state = std::sync::Arc::new(sqljudge_server::warmup::WarmupState::new(true, true));
+    state.warmup_state = std::sync::Arc::clone(&warmup_state);
+    let app = sqljudge_server::create_app(state);
+
+    // 1. Cold/warming state: /ready reports "warming", /health stays 200 OK.
+    let health = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let ready_cold = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ready_cold.status(), StatusCode::OK);
+    let cold_json = json_body(ready_cold).await;
+    assert_eq!(cold_json["status"], "warming");
+    assert_eq!(cold_json["neon"]["state"], "cold");
+    assert_eq!(cold_json["azure"]["state"], "cold");
+    assert!(cold_json["sandbox_queue"]["capacity"].as_u64().unwrap() >= 1);
+
+    // 2. After both targets become warm, /ready reports "ready".
+    warmup_state.neon.mark_warm();
+    warmup_state.azure.mark_warm();
+
+    let ready_warm = app
+        .oneshot(
+            Request::builder()
+                .uri("/ready")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ready_warm.status(), StatusCode::OK);
+    let warm_json = json_body(ready_warm).await;
+    assert_eq!(warm_json["status"], "ready");
+    assert_eq!(warm_json["neon"]["state"], "warm");
+    assert_eq!(warm_json["azure"]["state"], "warm");
+    assert!(warm_json["neon"]["last_ok_secs_ago"].is_number());
+}
