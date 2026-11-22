@@ -910,3 +910,122 @@ async fn test_contest_sse_stream_authorization_and_data() {
         .unwrap();
     assert_eq!(admin_stream.status(), StatusCode::OK);
 }
+
+fn setup_test_app_with_problem_bank() -> axum::Router {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../problem-bank");
+    let bank = sqljudge_server::problem_bank::load(&dir).unwrap();
+    sqljudge_server::problem_bank::install_in_memory(&state, &bank);
+    create_app(state)
+}
+
+async fn json_body(res: axum::response::Response) -> serde_json::Value {
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
+    let app = setup_test_app_with_problem_bank();
+
+    // 1. The problem list reports which dialects each problem has datasets for.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list = json_body(res).await;
+    let find = |slug: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slug"] == slug)
+            .cloned()
+            .unwrap_or_else(|| panic!("problem {slug} missing"))
+    };
+    let bank_problem = find("qlbh-01-san-pham-trung-quoc");
+    assert_eq!(
+        bank_problem["supported_dialects"],
+        serde_json::json!(["mssql"])
+    );
+    assert_eq!(
+        find("engineering-staff-roster")["supported_dialects"],
+        serde_json::json!(["sqlite", "postgres", "mssql"])
+    );
+
+    // 2. Dry run in a dialect without datasets is rejected instead of using sample data.
+    let run_payload = serde_json::json!({
+        "dialect": "sqlite",
+        "source_code": "SELECT MASP, TENSP FROM SANPHAM"
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/problems/qlbh-01-san-pham-trung-quoc/run")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(run_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let json = json_body(res).await;
+    assert_eq!(json["error_code"], "DIALECT_NOT_AVAILABLE_FOR_PROBLEM");
+    assert_eq!(json["supported_dialects"], serde_json::json!(["mssql"]));
+
+    // 3. Same for submissions, and the judging slot is released so the next submit works.
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    for _ in 0..2 {
+        let sub_payload = serde_json::json!({
+            "problem_id": bank_problem["id"],
+            "dialect": "sqlite",
+            "source_code": "SELECT MASP, TENSP FROM SANPHAM"
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/submissions")
+                    .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(sub_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json_body(res).await["error_code"],
+            "DIALECT_NOT_AVAILABLE_FOR_PROBLEM"
+        );
+    }
+
+    // 4. The schema tab of a bank environment is served.
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/environments/qlgv/schema")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["tables"].as_array().unwrap().len(), 8);
+}

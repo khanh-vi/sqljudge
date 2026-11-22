@@ -164,6 +164,8 @@ export interface Problem {
   accepted_count: number;
   submission_count: number;
   is_solved?: boolean;
+  /** Loại SQL đề có dữ liệu chấm. Không có (dữ liệu mẫu, server cũ) thì coi như làm được mọi loại. */
+  supported_dialects?: SqlDialect[];
 }
 
 // ---------------------------------------------------------------------------

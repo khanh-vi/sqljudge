@@ -37,7 +37,16 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const provider = getDataProvider();
   const now = useNow();
   const [tab, setTab] = React.useState<'statement' | 'samples'>('statement');
-  const [dialect, setDialect] = React.useState<SqlDialect>(DEFAULT_DIALECT);
+  // Chỉ cho chọn loại SQL mà đề có dữ liệu chấm (đề T-SQL trong problem-bank chỉ có SQL Server).
+  const dialects = React.useMemo(() => {
+    const supported = problem.supported_dialects;
+    const list = supported?.length ? DIALECTS.filter((d) => supported.includes(d)) : DIALECTS;
+    return list.length ? list : DIALECTS;
+  }, [problem.supported_dialects]);
+  const [preferredDialect, setPreferredDialect] = React.useState<SqlDialect>(DEFAULT_DIALECT);
+  const dialect: SqlDialect = dialects.includes(preferredDialect)
+    ? preferredDialect
+    : dialects.includes(DEFAULT_DIALECT) ? DEFAULT_DIALECT : dialects[0];
   const [code, setCode] = React.useState('');
   const [codeVersion, setCodeVersion] = React.useState(0);
   const [ready, setReady] = React.useState(false);
@@ -51,7 +60,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   // Bản nháp chỉ lưu trên trình duyệt này, mỗi đề và mỗi loại SQL một bản.
   React.useEffect(() => {
     const saved = readStorage(DIALECT_KEY) as SqlDialect | null;
-    if (saved && DIALECTS.includes(saved)) setDialect(saved);
+    if (saved && DIALECTS.includes(saved)) setPreferredDialect(saved);
     setReady(true);
   }, []);
   React.useEffect(() => {
@@ -65,7 +74,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     writeStorage(draftKey, v);
   };
   const changeDialect = (d: SqlDialect) => {
-    setDialect(d);
+    setPreferredDialect(d);
     writeStorage(DIALECT_KEY, d);
   };
   const reset = () => {
@@ -268,8 +277,14 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
         <div className="pane-head">
           <div className="editor-title">
             <Code />SQL
-            <select value={dialect} onChange={(e) => changeDialect(e.target.value as SqlDialect)} aria-label="Loại SQL">
-              {DIALECTS.map((d) => <option key={d} value={d}>{DIALECT_LABEL[d]}</option>)}
+            <select
+              value={dialect}
+              onChange={(e) => changeDialect(e.target.value as SqlDialect)}
+              disabled={dialects.length < 2}
+              title={dialects.length < 2 ? `Đề này chỉ làm bằng ${DIALECT_LABEL[dialect]}` : undefined}
+              aria-label="Loại SQL"
+            >
+              {dialects.map((d) => <option key={d} value={d}>{DIALECT_LABEL[d]}</option>)}
             </select>
           </div>
           {contest && contestState === 'running' ? (

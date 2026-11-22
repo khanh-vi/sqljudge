@@ -1178,6 +1178,25 @@ impl Database {
             .collect())
     }
 
+    /// `(environment_id, dialect)` pairs that have at least one dataset.
+    pub async fn list_environment_dialects(&self) -> Result<Vec<(i64, Dialect)>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT environment_id, dialect::text FROM environment_datasets",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Query list_environment_dialects failed: {e}"))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let dialect: String = r.get(1);
+                dialect.parse::<Dialect>().ok().map(|d| (r.get(0), d))
+            })
+            .collect())
+    }
+
     async fn fetch_tags_for_problems(
         &self,
         client: &deadpool_postgres::Client,

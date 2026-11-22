@@ -169,6 +169,49 @@ impl AppState {
             .collect())
     }
 
+    /// Dialects with at least one dataset, per environment, in a stable display order.
+    /// MySQL is left out because it is disabled on the platform.
+    pub async fn dialects_by_environment(&self) -> Result<HashMap<i64, Vec<Dialect>>, String> {
+        let pairs: Vec<(i64, Dialect)> = if let Some(ref db) = self.db {
+            db.list_environment_dialects().await?
+        } else {
+            read_lock(&self.datasets)
+                .iter()
+                .map(|d| (d.environment_id, d.dialect))
+                .collect()
+        };
+        let mut map: HashMap<i64, Vec<Dialect>> = HashMap::new();
+        for (environment_id, dialect) in pairs {
+            if dialect == Dialect::Mysql {
+                continue;
+            }
+            let list = map.entry(environment_id).or_default();
+            if !list.contains(&dialect) {
+                list.push(dialect);
+            }
+        }
+        for list in map.values_mut() {
+            list.sort_by_key(|d| match d {
+                Dialect::Sqlite => 0,
+                Dialect::Postgres => 1,
+                Dialect::Mssql => 2,
+                Dialect::Mysql => 3,
+            });
+        }
+        Ok(map)
+    }
+
+    pub async fn dialects_for_environment(
+        &self,
+        environment_id: i64,
+    ) -> Result<Vec<Dialect>, String> {
+        Ok(self
+            .dialects_by_environment()
+            .await?
+            .remove(&environment_id)
+            .unwrap_or_default())
+    }
+
     pub async fn prepare_dataset_spec(
         &self,
         problem: &ProblemSpec,

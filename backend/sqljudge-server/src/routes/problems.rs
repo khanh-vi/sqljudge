@@ -55,10 +55,12 @@ pub struct ProblemDetailDto {
     pub submission_count: i32,
     pub tags: Vec<TagDto>,
     pub starter_queries: HashMap<String, String>,
+    /// Dialects this problem has datasets for; the workspace only offers these.
+    pub supported_dialects: Vec<Dialect>,
 }
 
-impl From<&ProblemRecord> for ProblemDetailDto {
-    fn from(p: &ProblemRecord) -> Self {
+impl ProblemDetailDto {
+    fn new(p: &ProblemRecord, supported_dialects: Vec<Dialect>) -> Self {
         Self {
             id: p.id,
             code: p.code.clone(),
@@ -80,8 +82,59 @@ impl From<&ProblemRecord> for ProblemDetailDto {
             submission_count: p.submission_count,
             tags: p.tags.clone(),
             starter_queries: p.starter_queries.clone(),
+            supported_dialects,
         }
     }
+}
+
+fn database_error(e: String) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({
+            "error_code": "DATABASE_ERROR",
+            "message": serde_json::Value::String(e),
+        })),
+    )
+}
+
+const fn dialect_label(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Mssql => "SQL Server (T-SQL)",
+        Dialect::Postgres => "PostgreSQL",
+        Dialect::Mysql => "MySQL",
+        Dialect::Sqlite => "SQLite",
+    }
+}
+
+/// Rejects a dialect the problem has no datasets for; otherwise the judge would silently fall
+/// back to the built-in sample table. Problems whose environment has no datasets at all keep the
+/// old sample-data behaviour.
+pub(crate) async fn ensure_dialect_available(
+    state: &AppState,
+    problem: &ProblemRecord,
+    dialect: Dialect,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let supported = state
+        .dialects_for_environment(problem.environment_id)
+        .await
+        .map_err(database_error)?;
+    if supported.is_empty() || supported.contains(&dialect) {
+        return Ok(());
+    }
+    let labels: Vec<&str> = supported.iter().map(|d| dialect_label(*d)).collect();
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error_code": "DIALECT_NOT_AVAILABLE_FOR_PROBLEM",
+            "message": format!(
+                "Problem {} cannot be solved with {}. Use: {}.",
+                problem.code,
+                dialect_label(dialect),
+                labels.join(", ")
+            ),
+            "supported_dialects": supported,
+        })),
+    ))
 }
 
 /// GET /api/v1/problems — list problem set.
@@ -100,7 +153,17 @@ pub async fn list_problems(
         problems.values().cloned().collect()
     };
     records.sort_by_key(|p| p.id);
-    let list: Vec<ProblemDetailDto> = records.iter().map(ProblemDetailDto::from).collect();
+    let dialects = state
+        .dialects_by_environment()
+        .await
+        .map_err(database_error)?;
+    let list: Vec<ProblemDetailDto> = records
+        .iter()
+        .map(|p| {
+            let supported = dialects.get(&p.environment_id).cloned().unwrap_or_default();
+            ProblemDetailDto::new(p, supported)
+        })
+        .collect();
     Ok(Json(list))
 }
 
@@ -128,7 +191,11 @@ pub async fn get_problem(
             )
         })?;
 
-    Ok(Json(ProblemDetailDto::from(&problem)))
+    let supported = state
+        .dialects_for_environment(problem.environment_id)
+        .await
+        .map_err(database_error)?;
+    Ok(Json(ProblemDetailDto::new(&problem, supported)))
 }
 
 /// GET /api/v1/environments/:slug/schema — database schema metadata & sample rows.
@@ -291,6 +358,7 @@ pub async fn run_query(
                 })),
             )
         })?;
+    ensure_dialect_available(&state, &problem_record, dialect).await?;
 
     let problem_spec = problem_record.to_problem_spec();
     let namespace = new_sandbox_namespace();
@@ -415,6 +483,7 @@ pub async fn run_mssql_query(
                 })),
             )
         })?;
+    ensure_dialect_available(&state, &record, Dialect::Mssql).await?;
 
     let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
