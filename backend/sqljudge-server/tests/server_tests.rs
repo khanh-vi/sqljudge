@@ -386,7 +386,7 @@ async fn mssql_admin_sandbox_route_rejects_non_admins() {
 }
 
 #[tokio::test]
-async fn public_dry_run_rejects_mssql_before_execution() {
+async fn public_dry_run_mssql_is_open_but_requires_enabled_sandbox() {
     let app = setup_test_app();
     let payload = serde_json::json!({
         "dialect": "mssql",
@@ -405,7 +405,8 @@ async fn public_dry_run_rejects_mssql_before_execution() {
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    // No longer admin-only: with the sandbox disabled the route answers 503, never 403.
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

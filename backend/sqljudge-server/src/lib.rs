@@ -12,6 +12,7 @@ pub mod problem_bank;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod warmup;
 
 use axum::{
     extract::{DefaultBodyLimit, Request},

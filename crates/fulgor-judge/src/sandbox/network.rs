@@ -109,7 +109,7 @@ impl WireCancellationHandler {
 
 /// Opens an encrypted TDS connection and verifies the configured SQL Server with `SELECT 1`.
 pub async fn check_mssql_connection(connection_string: &str) -> Result<(), FulgorError> {
-    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
     timeout(CONNECTION_TIMEOUT, async {
         let mut config = Config::from_ado_string(connection_string).map_err(|_| {
