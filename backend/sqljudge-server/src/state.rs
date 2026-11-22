@@ -676,10 +676,10 @@ impl AppState {
                 "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering' ORDER BY id ASC;"
                     .to_string(),
             )]);
+            let hr_comment = "-- Viết câu SQL của bạn cho đề QLGV00\n";
             let hr_starter: HashMap<String, String> = ["sqlite", "postgres", "mysql", "mssql"]
                 .into_iter()
-                .map(|d| (d.to_string(), "-- Viết câu SQL của bạn cho đề QLGV00
-".to_string()))
+                .map(|d| (d.to_string(), hr_comment.to_string()))
                 .collect();
             problems.insert(
                 "engineering-staff-roster".to_string(),
@@ -711,7 +711,7 @@ impl AppState {
                     tags: vec![TagDto {
                         id: 1,
                         slug: "select-basics".to_string(),
-                        name: "SELECT cơ bản".to_string(),
+                        name: "SELECT Basics".to_string(),
                         color_hex: "#2563EB".to_string(),
                     }],
                     starter_queries: hr_starter,
@@ -753,7 +753,7 @@ impl AppState {
                     difficulty: "medium".to_string(),
                     mode: ProblemMode::QueryOnly,
                     statement_md: "Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.".to_string(),
-                    hint_md: Some("So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (truy vấn con tương quan).".to_string()),
+                    hint_md: Some("So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (correlated subquery).".to_string()),
                     editorial_md: None,
                     strict_order: true,
                     case_sensitive_cols: false,
@@ -772,13 +772,13 @@ impl AppState {
                         TagDto {
                             id: 2,
                             slug: "group-by".to_string(),
-                            name: "GROUP BY & hàm gộp".to_string(),
+                            name: "GROUP BY & Aggregation".to_string(),
                             color_hex: "#0D9488".to_string(),
                         },
                         TagDto {
                             id: 4,
                             slug: "subquery".to_string(),
-                            name: "Truy vấn con & CTE".to_string(),
+                            name: "Subquery & CTE".to_string(),
                             color_hex: "#EA580C".to_string(),
                         },
                     ],
@@ -825,7 +825,7 @@ impl AppState {
                     difficulty: "easy".to_string(),
                     mode: ProblemMode::QueryOnly,
                     statement_md: "Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.".to_string(),
-                    hint_md: Some("Kết bảng `HOCVIEN` với `LOP` theo `MALOP`.".to_string()),
+                    hint_md: Some("`JOIN` bảng `HOCVIEN` với `LOP` theo `MALOP`.".to_string()),
                     editorial_md: None,
                     strict_order: true,
                     case_sensitive_cols: false,
@@ -843,7 +843,7 @@ impl AppState {
                     tags: vec![TagDto {
                         id: 3,
                         slug: "join".to_string(),
-                        name: "Kết nhiều bảng (JOIN)".to_string(),
+                        name: "JOIN".to_string(),
                         color_hex: "#7C3AED".to_string(),
                     }],
                     starter_queries: qlgv02_starter,

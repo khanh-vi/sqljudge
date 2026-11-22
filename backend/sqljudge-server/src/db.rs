@@ -107,28 +107,29 @@ fn verdict_to_str(v: Verdict) -> &'static str {
     }
 }
 
-/// Tên hiển thị tiếng Việt cho tag trong `problem-bank/` (file problem.toml chỉ ghi slug).
-/// Slug lạ thì giữ nguyên slug.
-fn bank_tag_name(slug: &str) -> String {
+/// Tên hiển thị của tag (problem.toml và seed chỉ ghi slug). Giữ thuật ngữ SQL bằng tiếng Anh
+/// cho thống nhất với giáo trình và tài liệu tra cứu. Slug lạ thì hiện nguyên slug.
+pub(crate) fn tag_display_name(slug: &str) -> String {
     match slug {
+        "select-basics" => "SELECT Basics",
         "select" => "SELECT",
         "where" => "WHERE",
         "order-by" => "ORDER BY",
-        "group-by" => "GROUP BY & hàm gộp",
+        "group-by" => "GROUP BY & Aggregation",
         "having" => "HAVING",
         "distinct" => "DISTINCT",
-        "join" => "Kết nhiều bảng (JOIN)",
-        "subquery" => "Truy vấn con & CTE",
+        "join" => "JOIN",
+        "subquery" => "Subquery & CTE",
         "cte" => "CTE",
         "exists" => "EXISTS",
         "not-exists" => "NOT EXISTS",
-        "aggregate" => "Hàm gộp",
-        "null" => "Giá trị NULL",
-        "date" => "Ngày tháng",
-        "string" => "Xử lý chuỗi",
-        "window" => "Hàm cửa sổ",
+        "aggregate" => "Aggregate Functions",
+        "null" => "NULL",
+        "date" => "Date & Time",
+        "string" => "String Functions",
+        "window" => "Window Functions",
         "union" => "UNION",
-        "division" => "Phép chia",
+        "division" => "Relational Division",
         "insert" => "INSERT",
         "update" => "UPDATE",
         "delete" => "DELETE",
@@ -615,12 +616,13 @@ impl Database {
         }
 
         // 4. Seed tags
-        for (slug, name, color) in [
-            ("select-basics", "SELECT cơ bản", "#2563EB"),
-            ("group-by", "GROUP BY & hàm gộp", "#0D9488"),
-            ("join", "Kết nhiều bảng (JOIN)", "#7C3AED"),
-            ("subquery", "Truy vấn con & CTE", "#EA580C"),
+        for (slug, color) in [
+            ("select-basics", "#2563EB"),
+            ("group-by", "#0D9488"),
+            ("join", "#7C3AED"),
+            ("subquery", "#EA580C"),
         ] {
+            let name = tag_display_name(slug);
             client
                 .execute(
                     "INSERT INTO tags (slug, name, color_hex) VALUES ($1, $2, $3)
@@ -657,7 +659,7 @@ impl Database {
                 "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md, hint_md, strict_order, solution_queries, total_points, accepted_count, submission_count, is_visible, created_by)
                  VALUES ('QLGV01', 'student-highest-gpa-by-class', 'Học viên có GPA cao nhất mỗi lớp', $1, 'medium', 'query_only',
                          'Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.',
-                         'So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (truy vấn con tương quan).',
+                         'So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (correlated subquery).',
                          TRUE, $2, 100, 28, 45, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
@@ -674,7 +676,7 @@ impl Database {
                 "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md, hint_md, strict_order, solution_queries, total_points, accepted_count, submission_count, is_visible, created_by)
                  VALUES ('QLGV02', 'high-gpa-students', 'Học viên giỏi (GPA >= 8.0)', $1, 'easy', 'query_only',
                          'Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.',
-                         'Kết bảng `HOCVIEN` với `LOP` theo `MALOP`.',
+                         '`JOIN` bảng `HOCVIEN` với `LOP` theo `MALOP`.',
                          TRUE, $2, 100, 41, 58, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
@@ -944,11 +946,11 @@ impl Database {
             .await
             .map_err(|e| fail("clear tags", e))?;
             for tag in &problem.tags {
-                let name = bank_tag_name(tag);
-                // Chỉ ghi đè tên còn là slug thô (do lần nạp trước tạo), không đụng tên đã đặt tay.
+                let name = tag_display_name(tag);
+                // Tên tag lấy từ tag_display_name, cập nhật lại mỗi lần nạp để đổi tên chỉ cần sửa một chỗ.
                 tx.execute(
                     "INSERT INTO tags (slug, name) VALUES ($1, $2)
-                     ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name WHERE tags.name = tags.slug",
+                     ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name",
                     &[tag, &name],
                 )
                 .await
