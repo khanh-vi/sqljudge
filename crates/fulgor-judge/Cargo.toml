@@ -12,7 +12,6 @@ serde = { workspace = true }
 rusqlite = { workspace = true }
 tiberius = { workspace = true }
 bb8 = { workspace = true }
-bb8-tiberius = { workspace = true }
 tokio-postgres = { workspace = true }
 deadpool-postgres = { workspace = true }
 rust_decimal = { version = "1.0", features = ["db-postgres"] }

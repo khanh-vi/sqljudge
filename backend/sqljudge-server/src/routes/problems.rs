@@ -332,6 +332,7 @@ async fn resolve_public_dataset(
 }
 
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
+#[allow(clippy::result_large_err)]
 pub async fn run_query(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -556,6 +557,7 @@ pub async fn run_query(
 }
 
 /// POST /api/v1/admin/sandboxes/:slug/run — internal Azure SQL dry run.
+#[allow(clippy::result_large_err)]
 pub async fn run_mssql_query(
     State(state): State<AppState>,
     _admin: AdminUser,
