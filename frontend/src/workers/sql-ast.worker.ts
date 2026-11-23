@@ -140,12 +140,23 @@ function fallbackValidate(
   }
 
   // 4. Table Extraction & Whitelist Validation
-  const tableRegex = /(?:from|join|update|into)\s+([a-zA-Z0-9_#]+)/gi;
+  // Tên CTE (WITH x AS (...), y AS (...)) không phải bảng thật, không đưa vào whitelist.
+  const cteNames = new Set<string>();
+  const cteRegex = /(?:\bwith(?:\s+recursive)?|,)\s+([a-zA-Z0-9_#]+)\s*(?:\([^)]*\)\s*)?as\s*\(/gi;
+  let cteMatch;
+  while ((cteMatch = cteRegex.exec(cleanSql)) !== null) {
+    cteNames.add(cteMatch[1].toUpperCase());
+  }
+
+  // Bắt cả tên có schema / ngoặc (dbo.SANPHAM, [SANPHAM], "SANPHAM") và chỉ giữ phần tên bảng.
+  const tableRegex = /(?:from|join|update|into)\s+((?:[\[\]"`a-zA-Z0-9_#]+\.)*[\[\]"`a-zA-Z0-9_#]+)/gi;
   const referencedTables: string[] = [];
   let tableMatch;
 
   while ((tableMatch = tableRegex.exec(cleanSql)) !== null) {
-    const rawTable = tableMatch[1].toUpperCase();
+    const parts = tableMatch[1].split('.');
+    const rawTable = parts[parts.length - 1].replace(/[\[\]"`]/g, '').toUpperCase();
+    if (!rawTable || cteNames.has(rawTable)) continue;
     if (!referencedTables.includes(rawTable) && rawTable !== 'SELECT') {
       referencedTables.push(rawTable);
     }

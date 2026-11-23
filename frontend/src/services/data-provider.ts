@@ -471,6 +471,7 @@ export class AxumApiDataProvider implements DataProvider {
       allowed_tables: raw.allowed_tables ?? [],
       forbidden_ast_keywords: raw.forbidden_ast_keywords ?? [],
       starter_queries: raw.starter_queries ?? ({} as Record<SqlDialect, string>),
+      supported_dialects: raw.supported_dialects,
       tags: raw.tags ?? [],
       accepted_count: raw.accepted_count ?? 0,
       submission_count: raw.submission_count ?? 0,
