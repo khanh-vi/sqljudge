@@ -1,21 +1,3 @@
-#!/usr/bin/env python3
-"""Kiểm thử tầng lưu dữ liệu: tắt rồi mở lại server, dữ liệu vẫn còn.
-
-Script gọi API của một server SQL Judge đang chạy (có DATABASE_URL), ghi dữ liệu,
-khởi động lại server, rồi kiểm tra dữ liệu còn nguyên.
-
-Chỉ dùng thư viện chuẩn của Python 3, không cần cài thêm gì.
-
-Cách chạy: xem docs/kiem-thu-luu-du-lieu.md. Nhanh nhất:
-
-    docker compose -f deploy/docker-compose.yml up -d --build
-    python scripts/test_persistence.py
-
-Server trên mạng (Render): khởi động lại bằng tay khi script yêu cầu.
-
-    python scripts/test_persistence.py --base-url https://<server> --restart manual
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -35,12 +17,11 @@ STUDENT_PASSWORD = "MatKhauSinhVien-123"
 SAMPLE_PROBLEM = "engineering-staff-roster"
 SUBMISSION_SQL = "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering';"
 
-# Windows console mặc định không phải UTF-8; tránh lỗi khi in tiếng Việt.
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- HTTP
+# lệnh call API HTTP cho các test persistence
 
 
 class Api:
@@ -48,7 +29,6 @@ class Api:
         self.base_url = base_url.rstrip("/")
 
     def call(self, method: str, path: str, token: str | None = None, body: dict | None = None):
-        """Trả về (status, json hoặc text). Không ném lỗi với mã HTTP 4xx/5xx."""
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base_url + path, data=data, method=method)
         req.add_header("User-Agent", "SQLJudge-PersistenceTest/1.0")
@@ -83,7 +63,7 @@ class Api:
         return False
 
 
-# --------------------------------------------------------------------------- Kết quả
+# Kết quả
 
 
 class Report:
@@ -94,17 +74,17 @@ class Report:
     def check(self, ok: bool, name: str, detail: str = "") -> bool:
         if ok:
             self.passed += 1
-            print(f"  [ĐẠT]  {name}")
+            print(f" [ĐẠT] {name}")
         else:
             self.failures.append(name)
-            print(f"  [LỖI]  {name}")
+            print(f" [LỖI] {name}")
             if detail:
-                print(f"         {detail}")
+                print(f"{detail}")
         return ok
 
 
 class Abort(Exception):
-    """Không thể chạy tiếp (ví dụ đăng ký thất bại ở bước chuẩn bị)."""
+    """Chờ đợi người dùng khởi động lại server, nếu không thì dừng hẳn test."""
 
 
 def require(ok: bool, message: str) -> None:
@@ -116,11 +96,10 @@ def section(title: str) -> None:
     print(f"\n=== {title} ===")
 
 
-# --------------------------------------------------------------------------- Các bước
+# Các bước
 
 
 def bank_slugs() -> list[str]:
-    """Slug đề trong problem-bank chính là tên thư mục (server bắt buộc như vậy)."""
     if not PROBLEM_BANK_DIR.is_dir():
         return []
     return sorted(p.name for p in PROBLEM_BANK_DIR.iterdir() if (p / "problem.toml").is_file())
@@ -144,13 +123,12 @@ def restart_server(api: Api, mode: str, compose_file: Path, service: str, timeou
             f"Lệnh khởi động lại thất bại (mã {result.returncode}):\n{result.stderr.strip()}",
         )
     else:
-        print("  Hãy khởi động lại server ngay bây giờ (ví dụ: nút Restart trên Render,")
-        print("  hoặc tắt tiến trình cargo run rồi chạy lại).")
-        input("  Nhấn Enter khi server đã được khởi động lại... ")
+        print("Hãy khởi động lại server ngay bây giờ (ví dụ: nút Restart trên Render, hoặc tắt tiến trình cargo run rồi chạy lại).")
+        input("Nhấn Enter khi server đã được khởi động lại")
 
     # Chờ server thật sự tắt rồi mới chờ nó lên lại, để không kiểm tra nhầm tiến trình cũ.
     time.sleep(3)
-    print(f"  Chờ /health trả 200 (tối đa {timeout_s} giây)...")
+    print(f"  Chờ /health trả 200")
     require(api.wait_until_up(timeout_s), "Server không lên lại sau khi khởi động lại.")
     print("  Server đã lên lại.")
 
@@ -162,17 +140,15 @@ def run(args: argparse.Namespace) -> Report:
     username = f"sv_luu_{suffix}"
     slugs = bank_slugs()
 
-    # ------------------------------------------------------------- Chuẩn bị
     section(f"0. Kết nối {api.base_url}")
     require(
         api.is_up(),
         f"Không gọi được {api.base_url}/health. Server đã chạy chưa? "
         "(docker compose -f deploy/docker-compose.yml up -d)",
     )
-    print("  Server đang chạy.")
-    print(f"  Tìm thấy {len(slugs)} đề trong problem-bank/.")
+    print("Server đang chạy.")
+    print(f"Tìm thấy {len(slugs)} đề trong problem-bank/")
 
-    # ------------------------------------------------------------- Ghi dữ liệu
     section("1. Ghi dữ liệu trước khi khởi động lại")
 
     status, reg = api.call(
@@ -213,11 +189,10 @@ def run(args: argparse.Namespace) -> Report:
     submission_id = sub["submission_id"]
     print(f"  Đã nộp bài #{submission_id} cho đề {SAMPLE_PROBLEM}.")
 
-    # ------------------------------------------------------------- Khởi động lại
     section("2. Khởi động lại server")
     restart_server(api, args.restart, Path(args.compose_file), args.service, args.timeout)
 
-    # ------------------------------------------------------------- Kiểm tra
+
     section("3. Kiểm tra sau khi khởi động lại")
 
     # Tài khoản
@@ -313,13 +288,13 @@ def main() -> int:
 
     section("Kết quả")
     total = report.passed + len(report.failures)
-    print(f"  {report.passed}/{total} kiểm tra đạt.")
+    print(f"  {report.passed}/{total} kiểm tra đạt")
     if report.failures:
         print("  Không đạt:")
         for name in report.failures:
             print(f"    - {name}")
         return 1
-    print("  Dữ liệu được lưu đúng qua lần khởi động lại.")
+    print("  Dữ liệu được lưu  qua lần khởi động lại")
     return 0
 
 
