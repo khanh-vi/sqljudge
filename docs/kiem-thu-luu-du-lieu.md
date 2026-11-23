@@ -1,0 +1,197 @@
+# Kiểm thử tầng lưu dữ liệu (Postgres)
+
+Cập nhật: 23/11/2026
+
+Script [`scripts/test_persistence.py`](../scripts/test_persistence.py) kiểm tra yêu cầu trong kế hoạch: **tắt rồi mở lại server, dữ liệu vẫn còn**. Nó kiểm tra tầng lưu dữ liệu Huy đã viết ([`db.rs`](../backend/sqljudge-server/src/db.rs)) qua API, giống như giao diện gọi.
+
+## Script làm gì
+
+**1. Ghi dữ liệu** vào server đang chạy:
+- Đăng ký một tài khoản sinh viên mới (tên `sv_luu_<số>`, mỗi lần chạy một tên khác).
+- Ghi lại id của mọi đề trong `problem-bank/`.
+- Nộp một bài SQLite cho đề mẫu `engineering-staff-roster`.
+
+**2. Khởi động lại server**, rồi chờ `/health` trả 200.
+
+**3. Kiểm tra:**
+
+| Kiểm tra | Nếu lỗi nghĩa là |
+| --- | --- |
+| Đăng nhập lại bằng mật khẩu cũ, cùng id; `/auth/me` trả đúng thông tin | Tài khoản không được lưu, hoặc seed chạy lại ghi đè mật khẩu |
+| Bài nộp vẫn còn: đúng người, đúng đề, đúng dialect, đúng code | Bài nộp chỉ nằm trong RAM |
+| Id các đề không đổi sau khi server nạp lại `problem-bank/` | Nạp lại đề làm đổi id, bài nộp cũ sẽ trỏ sai đề |
+| Mỗi đề chỉ có một bản | Nạp lại đề tạo đề trùng |
+| Tài khoản mới có trong danh sách người dùng | Seed chạy lại xóa người dùng |
+
+Script không chờ kết quả chấm, chỉ kiểm tra việc lưu.
+
+**Mã thoát:** `0` = tất cả đạt, `1` = có kiểm tra không đạt, `2` = không chạy tiếp được (server chưa chạy, đăng ký thất bại…).
+
+---
+
+## Cần cài trước
+
+| Công cụ | Ghi chú | Kiểm tra |
+| --- | --- | --- |
+| Python 3.10 trở lên | Không cần cài thư viện nào, script chỉ dùng thư viện chuẩn | `python --version` |
+| Docker Desktop | Để chạy cả hệ thống trên máy. Mở Docker Desktop và chờ nó báo "running" | `docker ps` không báo lỗi |
+
+---
+
+## Cách 1: Chạy trên máy bằng docker compose (khuyên dùng)
+
+Mọi lệnh chạy trong PowerShell, tại thư mục gốc repo `sqljudge`.
+
+**Bước 1.** Chuẩn bị `deploy/.env` theo [chay-tren-may.md](chay-tren-may.md) (nếu chưa làm).
+
+**Bước 2.** Bật cả hệ thống:
+
+```powershell
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+Lần đầu mất vài phút để build. Kiểm tra server đã chạy:
+
+```powershell
+curl.exe http://127.0.0.1:8080/health
+```
+
+Phải in ra `OK`.
+
+**Bước 3.** Chạy script:
+
+```powershell
+python scripts/test_persistence.py
+```
+
+Script tự chạy `docker compose restart server` ở giữa chừng.
+
+**Kết quả mong đợi** (rút gọn):
+
+```text
+=== 1. Ghi dữ liệu trước khi khởi động lại ===
+  Đã đăng ký sv_luu_1763870000000 (id 12).
+  [ĐẠT]  Mọi đề trong problem-bank/ có trong database
+  Đã nộp bài #34 cho đề engineering-staff-roster.
+
+=== 2. Khởi động lại server ===
+  Chạy: docker compose -f ... restart server
+  Server đã lên lại.
+
+=== 3. Kiểm tra sau khi khởi động lại ===
+  [ĐẠT]  Đăng nhập lại được bằng mật khẩu cũ
+  [ĐẠT]  Bài nộp #34 vẫn còn
+  ...
+
+=== Kết quả ===
+  13/13 kiểm tra đạt.
+  Dữ liệu được lưu đúng qua lần khởi động lại.
+```
+
+**Bước 4. Thử mạnh hơn (tùy chọn):** tắt toàn bộ hệ thống thay vì chỉ khởi động lại server. Chạy script ở chế độ `manual`:
+
+```powershell
+python scripts/test_persistence.py --restart manual
+```
+
+Khi script yêu cầu, mở một cửa sổ PowerShell khác và chạy hai lệnh sau, rồi quay lại nhấn Enter. **Không** dùng `down -v`, vì `-v` xóa luôn dữ liệu Postgres.
+
+```powershell
+docker compose -f deploy/docker-compose.yml down
+```
+
+```powershell
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+Chạy script bao nhiêu lần cũng được, không cần xóa dữ liệu giữa các lần.
+
+---
+
+## Cách 2: Server trên mạng (Render)
+
+Dùng sau khi Trí deploy bản demo. Lưu ý script sẽ tạo một tài khoản và một bài nộp thật trên server đó.
+
+```powershell
+python scripts/test_persistence.py --base-url https://<địa chỉ server> --restart manual
+```
+
+Khi script yêu cầu, vào Render dashboard, bấm **Manual Deploy → Restart service** (hoặc nút Restart), chờ xong rồi nhấn Enter. Server miễn phí trên Render có thể mất hơn 2 phút để lên lại, khi đó thêm `--timeout 300`.
+
+---
+
+## Các tùy chọn
+
+| Tùy chọn | Mặc định | Ý nghĩa |
+| --- | --- | --- |
+| `--base-url` | `http://127.0.0.1:8080` | Địa chỉ server |
+| `--restart` | `compose` | `compose`: script tự chạy `docker compose restart`; `manual`: bạn tự khởi động lại rồi nhấn Enter |
+| `--compose-file` | `deploy/docker-compose.yml` | File docker compose |
+| `--service` | `server` | Tên service server trong file compose |
+| `--timeout` | `120` | Số giây tối đa chờ server lên lại |
+
+Xem nhanh: `python scripts/test_persistence.py --help`.
+
+---
+
+## Lỗi thường gặp
+
+| Thông báo | Cách xử lý |
+| --- | --- |
+| `[DỪNG] Không gọi được .../health` | Server chưa chạy hoặc sai cổng. Chạy bước 2, kiểm tra `docker compose -f deploy/docker-compose.yml ps` |
+| `[DỪNG] Lệnh khởi động lại thất bại` | Docker Desktop chưa mở, hoặc chạy script không phải từ máy đang chạy docker compose. Dùng `--restart manual` |
+| `[DỪNG] Đăng ký tài khoản thất bại (429)` | Bị giới hạn số lần đăng nhập/đăng ký. Chờ một lúc rồi chạy lại |
+| `[DỪNG] Không thấy đề mẫu engineering-staff-roster` | Database chưa được seed, hoặc server đang chạy không có `DATABASE_URL` |
+| `[LỖI] Bài nộp ... vẫn còn` hoặc `Đăng nhập lại được...` | Lỗi thật: server có thể đang chạy **không có** `DATABASE_URL` (dữ liệu chỉ nằm trong RAM). Xem log: `docker compose -f deploy/docker-compose.yml logs server`, tìm dòng `DATABASE_URL is unset`. Nếu có `DATABASE_URL` mà vẫn mất, báo Huy / Trí |
+| `[LỖI] Id các đề không đổi...` | Lỗi thật trong `sync_problem_bank`: báo Huy |
+
+
+---
+
+## Kết quả kiểm thử
+
+### Lần chạy 23/11/2026: **ĐẠT (13/13)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Môi trường | Máy cá nhân (Windows), `docker compose -f deploy/docker-compose.yml`, Postgres 16 trong Docker |
+| Code | `main` tại commit `0e4684f` (Merge PR #22, 22/11) |
+| Lệnh | `python scripts/test_persistence.py` (khởi động lại bằng `docker compose restart server`) |
+| Mã thoát | `0` |
+
+Kết quả từng kiểm tra:
+
+| # | Kiểm tra | Kết quả |
+| --- | --- | --- |
+| 1 | Mọi đề trong `problem-bank/` (8 đề) có trong database | ĐẠT |
+| 2 | Đăng nhập lại được bằng mật khẩu cũ | ĐẠT |
+| 3 | Tài khoản giữ nguyên id | ĐẠT |
+| 4 | `/auth/me` trả đúng thông tin tài khoản | ĐẠT |
+| 5 | Bài nộp vẫn còn | ĐẠT |
+| 6 | Bài nộp đúng người nộp | ĐẠT |
+| 7 | Bài nộp đúng đề | ĐẠT |
+| 8 | Bài nộp đúng dialect | ĐẠT |
+| 9 | Bài nộp giữ nguyên code | ĐẠT |
+| 10 | Id các đề không đổi sau khi server nạp lại `problem-bank/` | ĐẠT |
+| 11 | Lấy được danh sách đề | ĐẠT |
+| 12 | Mỗi đề chỉ có một bản (không bị nhân đôi) | ĐẠT |
+| 13 | Tài khoản mới có trong danh sách người dùng | ĐẠT |
+
+Script được chạy hai lần liên tiếp trên cùng database:
+
+| Lần | Tài khoản tạo ra | Bài nộp |
+| --- | --- | --- |
+| 1 | `sv_luu_1795418176766` (id 13) | #2 |
+| 2 | `sv_luu_1795421400411` (id 18) | #3 |
+
+Id tài khoản và bài nộp tăng tiếp từ lần trước thay vì bắt đầu lại từ đầu. Đây là bằng chứng thêm rằng dữ liệu lần 1 vẫn nằm trong database khi chạy lần 2.
+
+**Kết luận:** tầng lưu dữ liệu Postgres giữ đúng tài khoản, đề và bài nộp qua lần khởi động lại server. Bước 4 của demo nội bộ 21/11 ("tắt rồi mở lại server, bài nộp vẫn còn") **đạt**.
+
+**Chưa kiểm tra:**
+- Tắt toàn bộ hệ thống (`docker compose down` rồi `up -d`, cả Postgres khởi động lại). Chạy với `--restart manual` như bước 4 ở trên.
+- Bản code mới hơn trên `origin/main` (Huy đẩy thêm 9 commit ngày 23/11). Nên chạy lại sau khi `git pull`.
+- Server trên mạng (Render), chờ Trí deploy.
+
+Lần chạy sau: thêm một mục `### Lần chạy <ngày>` ở trên mục này, giữ các lần cũ để so sánh.
