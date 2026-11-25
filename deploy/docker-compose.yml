@@ -23,6 +23,8 @@ services:
       POSTGRES_DB: sqljudge
       POSTGRES_USER: sqljudge
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong deploy/.env}
+      # init-sandbox.sh đọc biến này khi tạo tài khoản sqljudge_sandbox (chỉ chạy lần đầu, lúc volume còn trống).
+      POSTGRES_SANDBOX_PASSWORD: ${POSTGRES_SANDBOX_PASSWORD:-DoiMatKhauPgSandbox-2026}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../migrations/0001_sqljudge_genesis.sql:/docker-entrypoint-initdb.d/01_genesis.sql:ro
@@ -138,6 +140,14 @@ services:
       POSTGRES_MAX_CONCURRENCY: ${POSTGRES_MAX_CONCURRENCY:-4}
       MYSQL_MAX_CONCURRENCY: ${MYSQL_MAX_CONCURRENCY:-4}
       MSSQL_MAX_CONCURRENCY: ${MSSQL_MAX_CONCURRENCY:-4}
+      SANDBOX_QUEUE_MAX_WAITERS: ${SANDBOX_QUEUE_MAX_WAITERS:-40}
+      SANDBOX_DRYRUN_MAX_WAIT_MS: ${SANDBOX_DRYRUN_MAX_WAIT_MS:-30000}
+      SANDBOX_JUDGE_MAX_WAIT_MS: ${SANDBOX_JUDGE_MAX_WAIT_MS:-300000}
+      MSSQL_WARMUP_MAX_ATTEMPTS: ${MSSQL_WARMUP_MAX_ATTEMPTS:-8}
+      MSSQL_WARMUP_RETRY_SECS: ${MSSQL_WARMUP_RETRY_SECS:-5}
+      MSSQL_KEEPALIVE_SECS: ${MSSQL_KEEPALIVE_SECS:-0}
+      NEON_POOL_PREWARM: ${NEON_POOL_PREWARM:-2}
+      NEON_KEEPALIVE_SECS: ${NEON_KEEPALIVE_SECS:-0}
       MSSQL_CONNECTION_STRING: "server=tcp:mssql,1433;database=SQLJUDGE_SANDBOX;user id=sqljudge_sandbox;password=${MSSQL_SANDBOX_PASSWORD};encrypt=true;TrustServerCertificate=true"
       POSTGRES_SANDBOX_URL: "postgres://sqljudge_sandbox:${POSTGRES_SANDBOX_PASSWORD:-DoiMatKhauPgSandbox-2026}@postgres:5432/sqljudge_sandbox?sslmode=disable"
       MYSQL_SANDBOX_URL: "mysql://sqljudge_sandbox:${MYSQL_SANDBOX_PASSWORD:-DoiMatKhauMySandbox-2026}@mysql:3306/sqljudge_sandbox"
@@ -151,8 +161,8 @@ services:
     build:
       context: ../frontend
       args:
-        # mock: dữ liệu mẫu trong src/fixtures. live: gọi server Rust (đang nối dần, một số trang chưa có API).
-        NEXT_PUBLIC_API_MODE: ${FRONTEND_API_MODE:-mock}
+        # live: gọi server Rust. mock: dữ liệu mẫu trong src/fixtures, không cần server.
+        NEXT_PUBLIC_API_MODE: ${FRONTEND_API_MODE:-live}
         # Trình duyệt gọi thẳng địa chỉ này, nên phải là địa chỉ nhìn từ máy bạn, không phải tên service.
         NEXT_PUBLIC_AXUM_URL: http://localhost:${SERVER_PORT:-8080}
     restart: unless-stopped
