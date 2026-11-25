@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { Snowflake, Trophy } from 'lucide-react';
 import type { ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { CURRENT_USERNAME, contestFreezeAt, contestStatus, formatTime, useAsync, useNow } from '@/lib/ui';
+import { contestFreezeAt, contestStatus, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
 function IcpcCell({ c }: { c?: ProblemStanding }) {
@@ -39,6 +39,7 @@ export default function StandingsPage() {
   const { slug } = useParams<{ slug: string }>();
   const provider = getDataProvider();
   const now = useNow();
+  const currentUser = useCurrentUser();
   const { data, loading } = useAsync(async () => {
     const [contest, standings] = await Promise.all([provider.getContestBySlug(slug), provider.getContestStandings(slug)]);
     return { contest, standings };
@@ -112,7 +113,7 @@ export default function StandingsPage() {
             </thead>
             <tbody>
               {board.map((row) => (
-                <tr key={row.user_id} className={row.username === CURRENT_USERNAME ? 'me' : undefined}>
+                <tr key={row.user_id} className={row.username === currentUser?.username ? 'me' : undefined}>
                   <td className="rank"><span>{row.rank}</span></td>
                   <td className="who">
                     <div className="user-cell">
