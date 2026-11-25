@@ -1,6 +1,6 @@
 # Kế hoạch nhóm SQL Judge
 
-Cập nhật: 16/11/2026 · Nhóm trưởng: KVi
+Cập nhật: 26/11/2026 · Nhóm trưởng: KVi
 
 ## Tổng quan
 
@@ -9,26 +9,22 @@ Cập nhật: 16/11/2026 · Nhóm trưởng: KVi
 Hai thay đổi so với kế hoạch ngày 07/11:
 
 - **Nền tảng mới.** Từ 07/11 đến 14/11, Huy viết lại dự án: server bằng Rust (`backend/`, `crates/`), giao diện bằng Next.js (`frontend/`). Bản Django chuyển vào `legacy/django`, vẫn chạy được và vẫn có trong CI.
-- **Chấm bằng SQL Server.** Môn học dạy trên SSMS nên sinh viên viết T-SQL (`TOP`, `GETDATE()`, `N'...'`). Bài nộp sẽ được chấm trên SQL Server thật (Azure SQL), không chấm trên SQLite hay MySQL nữa. Huy đã làm sẵn phần chạy bài trên Azure SQL, hiện mới mở cho admin.
+- **Chấm bằng SQL Server.** Môn học dạy trên SSMS nên sinh viên viết T-SQL (`TOP`, `GETDATE()`, `N'...'`). Bài nộp sẽ được chấm trên SQL Server thật (Azure SQL), không chấm trên SQLite hay MySQL nữa. Huy đã làm phần chạy bài trên SQL Server, mở cho sinh viên từ 23/11.
 
-Tình trạng hiện tại ([repo](https://github.com/khanh-vi/sqljudge)):
+Tình trạng ngày 26/11 ([repo](https://github.com/khanh-vi/sqljudge), việc chi tiết trên [bảng tiến độ](https://github.com/users/khanh-vi/projects/1)):
 
-- **Chấm bài:** đã có lớp chặn câu lệnh nguy hiểm, giới hạn thời gian và số dòng, cập nhật kết quả trực tiếp, chạy T-SQL trên Azure SQL. Còn thiếu:
-  - T-SQL mới mở cho admin và chỉ chạy được 1 bài một lúc.
-  - Mọi bài đang chấm trên cùng một bảng `Employees` viết cứng ([fixtures.rs](backend/sqljudge-server/src/fixtures.rs)).
-  - Chưa kiểm chứng việc dừng bài quá giờ và dọn dữ liệu trên Azure.
-- **Lưu dữ liệu:** server giữ mọi thứ trong RAM, tắt là mất. Đã có file migration Postgres ([0001_sqljudge_genesis.sql](migrations/0001_sqljudge_genesis.sql)) và Neon nhưng chưa nối.
-- **Giao diện:**
-  - Đủ các trang và đã khôi phục phong cách bản cũ (nhánh `ui/restore-legacy-design`), mặc định chọn SQL Server.
-  - Vẫn chạy bằng dữ liệu mẫu và chưa có trang đăng nhập.
-- **Lớp học:** có giao diện nhưng server chưa có API lớp học; bảng điểm CSV đang trả dữ liệu viết cứng.
-- **Kỳ thi:** có ICPC/IOI, đóng băng, giao diện tạo kỳ thi. Server chưa có API tạo kỳ thi, bảng xếp hạng chưa tính từ bài nộp thật.
+- **Chấm bài:** chấm theo dữ liệu của từng đề, đáp án tạo từ lời giải mẫu, sinh viên đã nộp và chạy thử T-SQL được. Có hàng đợi và nhóm kết nối để chấm nhiều bài cùng lúc (mặc định 4). Còn thiếu:
+  - Chưa kiểm chứng trên Azure SQL thật (dừng bài quá giờ, dọn schema, cách ly, bài phá hoại), vì chưa có database Azure.
+  - Chưa ghi kết quả thử tải; `column_names = "match"` chưa hỗ trợ.
+- **Lưu dữ liệu:** tài khoản, đề, bài nộp, kỳ thi lưu trong Postgres; kiểm thử tắt/mở server đạt 13/13 ([kiem-thu-luu-du-lieu.md](docs/kiem-thu-luu-du-lieu.md)).
+- **Đề:** đủ 10 đề T-SQL của KVi (QLBH-01…05, QLGV-01…05), mỗi môi trường có 3 bộ ẩn.
+- **Giao diện:** có đăng nhập, đăng ký; Luyện tập, Làm bài, Bài nộp, Kỳ thi nối với server thật. `docker compose` mặc định chạy chế độ `live`. Có dữ liệu demo (`scripts/seed_demo.py`).
+- **Lớp học:** server mới có xem danh sách lớp, bảng điểm, xuất CSV. Chưa có tạo lớp, vào lớp bằng mã, bài tập, nộp muộn; chưa có trang soạn đề.
+- **Kỳ thi:** có API tạo kỳ thi, tham gia, bảng xếp hạng tính từ bài nộp thật. Chưa chạy trọn ICPC/IOI có đóng băng, chưa thử 100 thí sinh.
+- **Triển khai:** chưa có bản trên mạng. Database Azure chưa tạo được (subscription bị khóa).
+- **GitHub:** chưa bật được branch protection vì repo private ở gói Free ([#42](https://github.com/khanh-vi/sqljudge/issues/42)).
 
 ## Phân công
-
-Huy đã làm phần lớn việc nền tảng nên đợt này **chỉ giữ phần chấm bài SQL Server**, là phần chỉ Huy nắm rõ. Lưu dữ liệu, triển khai và giao diện chuyển sang người khác. Huy review các PR đụng vào `crates/` và luồng chấm bài thay vì tự viết.
-
-KVi giữ vai **tích hợp và demo**: nối phần của mọi người lại, giữ cho cả hệ thống chạy được trên máy bằng một lệnh, và xác nhận một việc là "xong" khi nó chạy được từ đầu đến cuối trên máy đó.
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
 | --- | --- | --- | --- | --- |
@@ -105,4 +101,4 @@ Mọi thay đổi vào `main` đều qua PR có người review, không ai push 
 
 Còn chưa chốt:
 
-- [ ] Hạn mức miễn phí của Azure SQL có đủ cho số lượt nộp của cả lớp không (Trí kiểm tra trước 21/11).
+- [ ] Hạn mức miễn phí của Azure SQL có đủ cho số lượt nộp của cả lớp không. Trí đã ước tính trong [azure-sql.md](docs/azure-sql.md), còn chờ kiểm chứng khi tạo được database.
