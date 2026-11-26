@@ -6,7 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Database, Search, Table, Trophy, X } from 'lucide-react';
 import type { ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { CURRENT_USERNAME, DIFFICULTY_LABEL, contestStatus, useAsync, useAuthSession, useNow } from '@/lib/ui';
+import { DIFFICULTY_LABEL, contestStatus, useAsync, useCurrentUser, useNow } from '@/lib/ui';
 import { DifficultyBadge, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
@@ -29,8 +29,7 @@ function ProblemList() {
   const pathname = usePathname();
   const params = useSearchParams();
   const now = useNow(60000);
-  const session = useAuthSession();
-  const activeUsername = session?.user.username ?? CURRENT_USERNAME;
+  const activeUsername = useCurrentUser()?.username ?? null;
 
   const q = params.get('q') ?? '';
   const difficulty = params.get('difficulty') ?? '';

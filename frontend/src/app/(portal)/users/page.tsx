@@ -4,13 +4,14 @@ import * as React from 'react';
 import Link from 'next/link';
 import { Award, Search } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { CURRENT_USERNAME, useAsync } from '@/lib/ui';
+import { useAsync, useCurrentUser } from '@/lib/ui';
 import { Avatar, Loading, PageIcon, Rating, ratingTier } from '@/components/ui-kit';
 
 export default function UsersPage() {
   const provider = getDataProvider();
   const [q, setQ] = React.useState('');
   const { data, loading } = useAsync(() => provider.getUsers(), []);
+  const currentUser = useCurrentUser();
   const needle = q.trim().toLowerCase();
   const users = [...(data ?? [])]
     .sort((a, b) => b.rating - a.rating || b.solved_count - a.solved_count)
@@ -44,7 +45,7 @@ export default function UsersPage() {
               </thead>
               <tbody>
                 {users.map(({ u, rank }) => (
-                  <tr key={u.id} className={u.username === CURRENT_USERNAME ? 'me' : undefined}>
+                  <tr key={u.id} className={u.username === currentUser?.username ? 'me' : undefined}>
                     <td className="rank"><span>{rank}</span></td>
                     <td className="who">
                       <div className="user-cell">

@@ -14,7 +14,8 @@ import type {
   UserRole,
 } from '@/types/fulgor';
 import { getStoredUserRole } from '@/services/auth-role';
-import { getAuthSession, type AuthSession } from '@/services/auth-session';
+import { getAuthSession, isLiveApiMode, type AuthSession } from '@/services/auth-session';
+import { mockUsers } from '@/fixtures/users.fixture';
 
 export const DIFFICULTY_LABEL: Record<ProblemDifficulty, string> = {
   easy: 'Dễ',
@@ -212,6 +213,25 @@ export const isOrganizer = (role: UserRole | null) => role === 'subadmin' || rol
 
 /** Tài khoản đang đăng nhập ở chế độ dữ liệu mẫu. */
 export const CURRENT_USERNAME = 'sql_ninja';
+
+export interface CurrentUser {
+  username: string;
+  studentCode: string | null;
+}
+
+/**
+ * Người đang dùng trang: tài khoản đăng nhập nếu có. Chưa đăng nhập thì chế độ dữ liệu mẫu dùng
+ * tài khoản mẫu `sql_ninja`, còn chế độ `live` trả về null.
+ */
+export function useCurrentUser(): CurrentUser | null {
+  const session = useAuthSession();
+  if (session) {
+    return { username: session.user.username, studentCode: session.user.student_code ?? null };
+  }
+  if (isLiveApiMode()) return null;
+  const mock = mockUsers.find((u) => u.username === CURRENT_USERNAME);
+  return { username: CURRENT_USERNAME, studentCode: mock?.student_code ?? null };
+}
 
 /** Tải dữ liệu bất đồng bộ trong component (chỉ chạy trên trình duyệt). */
 export function useAsync<T>(load: () => Promise<T>, deps: React.DependencyList): {
