@@ -1411,14 +1411,25 @@ mod tests {
         let bank = repo_bank();
         let env_slugs: Vec<&str> = bank.environments.iter().map(|e| e.slug.as_str()).collect();
         assert_eq!(env_slugs, vec!["qlbh", "qlgv"]);
-        assert!(bank.problems.len() >= 8);
+        assert!(bank.problems.len() >= 10);
 
         let qlbh = &bank.environments[0];
         assert_eq!(
             qlbh.tables,
             vec!["KHACHHANG", "NHANVIEN", "SANPHAM", "HOADON", "CTHD"]
         );
-        assert_eq!(qlbh.datasets.len(), 3);
+        // One public dataset plus one per patch in hidden/, so adding a patch needs no test change.
+        let hidden_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../problem-bank/environments/qlbh/hidden");
+        let hidden_patches = std::fs::read_dir(hidden_dir)
+            .expect("qlbh/hidden must exist")
+            .filter(|e| {
+                e.as_ref()
+                    .is_ok_and(|e| e.path().extension().is_some_and(|x| x == "sql"))
+            })
+            .count();
+        assert!(hidden_patches >= 2);
+        assert_eq!(qlbh.datasets.len(), hidden_patches + 1);
         assert!(qlbh.datasets[0].is_public);
         assert_eq!(
             qlbh.datasets.iter().map(|d| d.weight_score).sum::<i32>(),
