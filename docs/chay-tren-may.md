@@ -7,7 +7,7 @@ Một lệnh dựng đủ bốn phần: giao diện Next.js, server Rust, SQL Se
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) hoặc Docker Engine + Compose v2 (Linux). Kiểm tra: `docker compose version`.
 - Docker được cấp **ít nhất 4 GB RAM** (SQL Server cần khoảng 2 GB). Docker Desktop: *Settings → Resources*. Trên Windows dùng WSL 2 thì RAM do WSL quyết định, xem `%UserProfile%\.wslconfig`.
 - Khoảng 6 GB ổ đĩa trống cho image.
-- Các cổng `3000`, `8080`, `1433`, `5432`, `3306` còn trống (đổi được, xem mục 5).
+- Các cổng `3000`, `8080`, `1433`, `5432`, `3306` còn trống (đổi được, xem mục 6).
 
 ## 2. Lần chạy đầu
 
@@ -85,17 +85,33 @@ docker compose -f deploy/docker-compose.yml down -v            # tắt và XOÁ 
 
 Khi đang sửa giao diện, chạy `npm run dev` trong `frontend/` cho nhanh (tự tải lại), chỉ để Docker chạy phần còn lại: `docker compose -f deploy/docker-compose.yml up -d server`.
 
-## 5. Tuỳ chỉnh trong `deploy/.env`
+## 5. Dữ liệu demo
 
-- `FRONTEND_API_MODE=mock` (mặc định): giao diện dùng dữ liệu mẫu trong `frontend/src/fixtures`. `live`: gọi server Rust. Chế độ `live` đang được nối dần, một số trang (lớp học, thành viên…) chưa có API nên còn lỗi. Đổi xong phải build lại frontend.
+Server tự tạo tài khoản `admin` và nạp 10 đề trong `problem-bank/` mỗi lần khởi động. Để có thêm sinh viên mẫu, một kỳ thi có sẵn bài nộp đã chấm và một lớp học, chạy (cần Python 3.10 trở lên, không cần cài thư viện):
+
+```powershell
+python scripts/seed_demo.py
+```
+
+Script tạo:
+
+- 6 sinh viên `sv_demo_01` … `sv_demo_06`, mật khẩu `SinhVienDemo@2026` (đổi bằng `--student-password`);
+- kỳ thi ICPC `it004-thuc-hanh-demo` gồm 5 đề QLBH/QLGV, mỗi sinh viên nộp vài bài đúng và sai lấy từ `solution.sql` và `wrong/` của đề, nên bảng xếp hạng tính từ bài nộp thật;
+- lớp `IT004.DEMO` gồm 6 sinh viên trên, giảng viên `instructor_khanhvi`. Server chưa có API tạo lớp nên bước này ghi thẳng vào Postgres qua `docker compose exec postgres psql`.
+
+Chạy lại không tạo trùng. Mất khoảng 2 phút vì mỗi bài nộp được chấm trên SQL Server thật.
+
+## 6. Tuỳ chỉnh trong `deploy/.env`
+
+- `FRONTEND_API_MODE=live` (mặc định): giao diện gọi server Rust. `mock`: dùng dữ liệu mẫu trong `frontend/src/fixtures`, không cần server. Đổi xong phải build lại frontend. Ở chế độ `live`, trang lớp học mới xem được danh sách lớp và bảng điểm; tạo lớp, vào lớp bằng mã và bài tập chưa có API.
 - `MSSQL_JUDGE_ENABLED=false`: tắt chấm T-SQL.
 - `FRONTEND_PORT`, `SERVER_PORT`, `POSTGRES_PORT`, `MSSQL_PORT`: đổi cổng trên máy nếu bị trùng.
 
-## 6. Bên trong có gì
+## 7. Bên trong có gì
 
 | Service | Việc |
 | --- | --- |
-| `postgres` | Postgres 16, tạo bảng từ `migrations/0001_sqljudge_genesis.sql` ở lần chạy đầu. **Server chưa dùng**: dữ liệu vẫn nằm trong RAM, tắt server là mất (tầng lưu dữ liệu đang làm). |
+| `postgres` | Postgres 16, tạo bảng từ `migrations/0001_sqljudge_genesis.sql` ở lần chạy đầu. Server lưu tài khoản, đề, bài nộp, kỳ thi, lớp học vào đây; tắt server dữ liệu vẫn còn (xem [kiem-thu-luu-du-lieu.md](kiem-thu-luu-du-lieu.md)). Dữ liệu giữ trong volume `pgdata`. |
 | `mssql` | SQL Server 2022 Developer. Dữ liệu giữ trong volume `mssqldata`. |
 | `mssql-init` | Chạy một lần rồi thoát: `deploy/init-mssql.sql` (tắt truy vấn phân tán, CLR, script ngoài; bản Linux vốn không có `xp_cmdshell` và OLE nên script bỏ qua hai mục này) và `deploy/mssql/init-sandbox.sql` (tạo database `SQLJUDGE_SANDBOX`, login `sqljudge_sandbox` chỉ có quyền tạo schema và bảng). Server chấm bài bằng login này, không dùng `sa`. |
 | `mysql` | MySQL 8.4 LTS, chạy bài nộp MySQL trong database `sqljudge_sandbox`. Khởi tạo từ `deploy/mysql/init-sandbox.sql`. Dữ liệu giữ trong volume `mysqldata`. |
@@ -104,7 +120,7 @@ Khi đang sửa giao diện, chạy `npm run dev` trong `frontend/` cho nhanh (t
 
 Mọi cổng chỉ mở trên `127.0.0.1`, máy khác trong mạng không truy cập được. File này chỉ dùng cho máy cá nhân; bản trên mạng (Render, Vercel, Azure SQL) cấu hình riêng, xem [README](../README.md#4-internal-azure-sql-judging-trial).
 
-## 7. Gặp lỗi
+## 8. Gặp lỗi
 
 | Hiện tượng | Cách xử lý |
 | --- | --- |

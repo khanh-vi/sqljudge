@@ -107,6 +107,37 @@ fn verdict_to_str(v: Verdict) -> &'static str {
     }
 }
 
+/// Tên hiển thị của tag (problem.toml và seed chỉ ghi slug). Giữ thuật ngữ SQL bằng tiếng Anh
+/// cho thống nhất với giáo trình và tài liệu tra cứu. Slug lạ thì hiện nguyên slug.
+pub(crate) fn tag_display_name(slug: &str) -> String {
+    match slug {
+        "select-basics" => "SELECT Basics",
+        "select" => "SELECT",
+        "where" => "WHERE",
+        "order-by" => "ORDER BY",
+        "group-by" => "GROUP BY & Aggregation",
+        "having" => "HAVING",
+        "distinct" => "DISTINCT",
+        "join" => "JOIN",
+        "subquery" => "Subquery & CTE",
+        "cte" => "CTE",
+        "exists" => "EXISTS",
+        "not-exists" => "NOT EXISTS",
+        "aggregate" => "Aggregate Functions",
+        "null" => "NULL",
+        "date" => "Date & Time",
+        "string" => "String Functions",
+        "window" => "Window Functions",
+        "union" => "UNION",
+        "division" => "Relational Division",
+        "insert" => "INSERT",
+        "update" => "UPDATE",
+        "delete" => "DELETE",
+        other => other,
+    }
+    .to_string()
+}
+
 fn json_string_map(val: Option<JsonValue>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if let Some(JsonValue::Object(obj)) = val {
@@ -622,15 +653,17 @@ impl Database {
         }
 
         // 4. Seed tags
-        for (slug, name, color) in [
-            ("select-basics", "SELECT Basics", "#2563EB"),
-            ("group-by", "GROUP BY & Aggregation", "#0D9488"),
-            ("join", "Multi-Table JOIN", "#7C3AED"),
-            ("subquery", "Subquery & CTE", "#EA580C"),
+        for (slug, color) in [
+            ("select-basics", "#2563EB"),
+            ("group-by", "#0D9488"),
+            ("join", "#7C3AED"),
+            ("subquery", "#EA580C"),
         ] {
+            let name = tag_display_name(slug);
             client
                 .execute(
-                    "INSERT INTO tags (slug, name, color_hex) VALUES ($1, $2, $3) ON CONFLICT (slug) DO NOTHING",
+                    "INSERT INTO tags (slug, name, color_hex) VALUES ($1, $2, $3)
+                     ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, color_hex = EXCLUDED.color_hex",
                     &[&slug, &name, &color],
                 )
                 .await
@@ -644,11 +677,12 @@ impl Database {
         client
             .execute(
                 "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md, hint_md, strict_order, solution_queries, total_points, accepted_count, submission_count, is_visible, created_by)
-                 VALUES ('QLGV00', 'engineering-staff-roster', 'Engineering Staff Roster', $1, 'easy', 'query_only',
-                         'List `id`, `name`, and `Department` for all employees working in the `Engineering` department, ordered by `id` ascending.',
-                         'Use `WHERE Department = ''Engineering''`.',
+                 VALUES ('QLGV00', 'engineering-staff-roster', 'Danh sách nhân viên phòng Engineering', $1, 'easy', 'query_only',
+                         'Liệt kê `id`, `name`, `Department` của tất cả nhân viên thuộc phòng `Engineering`, sắp xếp theo `id` tăng dần.',
+                         'Lọc dòng bằng `WHERE Department = ''Engineering''`.',
                          TRUE, $2, 100, 15, 22, TRUE, $3)
-                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries",
+                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
+                     title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&hr_env_id, &Json(&hr_solution), &admin_id],
             )
             .await
@@ -660,11 +694,12 @@ impl Database {
         client
             .execute(
                 "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md, hint_md, strict_order, solution_queries, total_points, accepted_count, submission_count, is_visible, created_by)
-                 VALUES ('QLGV01', 'student-highest-gpa-by-class', 'Top GPA Student Per Class', $1, 'medium', 'query_only',
-                         'For each class (`MALOP`), find the student (`MALOP`, `MAHV`, `HOTEN`, `GPA`) with the highest `GPA`, ordered by `MALOP` ascending.',
-                         'Compare each row against `SELECT MAX(GPA)` correlated by `MALOP`.',
+                 VALUES ('QLGV01', 'student-highest-gpa-by-class', 'Học viên có GPA cao nhất mỗi lớp', $1, 'medium', 'query_only',
+                         'Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.',
+                         'So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (correlated subquery).',
                          TRUE, $2, 100, 28, 45, TRUE, $3)
-                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries",
+                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
+                     title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv01_solution), &admin_id],
             )
             .await
@@ -676,11 +711,12 @@ impl Database {
         client
             .execute(
                 "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md, hint_md, strict_order, solution_queries, total_points, accepted_count, submission_count, is_visible, created_by)
-                 VALUES ('QLGV02', 'high-gpa-students', 'Honors Roll Students (GPA >= 8.0)', $1, 'easy', 'query_only',
-                         'List `MAHV`, `HOTEN`, `TENLOP`, and `GPA` of all students with `GPA >= 8.0`, ordered by `GPA` descending then `MAHV` ascending.',
-                         'Join `HOCVIEN` with `LOP` on `MALOP`.',
+                 VALUES ('QLGV02', 'high-gpa-students', 'Học viên giỏi (GPA >= 8.0)', $1, 'easy', 'query_only',
+                         'Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.',
+                         '`JOIN` bảng `HOCVIEN` với `LOP` theo `MALOP`.',
                          TRUE, $2, 100, 41, 58, TRUE, $3)
-                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries",
+                 ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
+                     title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv02_solution), &admin_id],
             )
             .await
@@ -947,9 +983,12 @@ impl Database {
             .await
             .map_err(|e| fail("clear tags", e))?;
             for tag in &problem.tags {
+                let name = tag_display_name(tag);
+                // Tên tag lấy từ tag_display_name, cập nhật lại mỗi lần nạp để đổi tên chỉ cần sửa một chỗ.
                 tx.execute(
-                    "INSERT INTO tags (slug, name) VALUES ($1, $1) ON CONFLICT (slug) DO NOTHING",
-                    &[tag],
+                    "INSERT INTO tags (slug, name) VALUES ($1, $2)
+                     ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name",
+                    &[tag, &name],
                 )
                 .await
                 .map_err(|e| fail(tag, e))?;
@@ -1278,18 +1317,11 @@ impl Database {
         let verif_json: Option<JsonValue> = r.get(18);
         let sol_map = json_string_map(Some(sol_json));
         let verif_map = verif_json.map(|v| json_string_map(Some(v)));
-        let starter_queries = HashMap::from([
-            (
-                "sqlite".to_string(),
-                format!(
-                    "-- Write your SQL solution for problem {}\nSELECT 1;",
-                    r.get::<_, &str>(1)
-                ),
-            ),
-            ("postgres".to_string(), "SELECT 1;".to_string()),
-            ("mysql".to_string(), "SELECT 1;".to_string()),
-            ("mssql".to_string(), "SELECT 1;".to_string()),
-        ]);
+        let starter = format!("-- Viết câu SQL của bạn cho đề {}\n", r.get::<_, &str>(1));
+        let starter_queries = ["sqlite", "postgres", "mysql", "mssql"]
+            .into_iter()
+            .map(|d| (d.to_string(), starter.clone()))
+            .collect::<HashMap<_, _>>();
 
         ProblemRecord {
             id,

@@ -5,8 +5,7 @@ import { useParams } from 'next/navigation';
 import { Download, Users } from 'lucide-react';
 import type { Classroom, StudentGrade } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { mockUsers } from '@/fixtures/users.fixture';
-import { CURRENT_USERNAME, formatDateTime, formatShort, isOrganizer, useAsync, useNow, useRole } from '@/lib/ui';
+import { formatDateTime, formatShort, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
 function downloadCsv(cls: Classroom, grades: StudentGrade[]) {
@@ -31,6 +30,7 @@ export default function ClassDetailPage() {
   const code = decodeURIComponent(raw);
   const provider = getDataProvider();
   const role = useRole();
+  const currentUser = useCurrentUser();
   const now = useNow(60000);
   const { data, loading } = useAsync(async () => {
     const [classes, grades] = await Promise.all([provider.getClassrooms(), provider.getStudentGrades(code)]);
@@ -48,8 +48,8 @@ export default function ClassDetailPage() {
   }
   const teacher = isOrganizer(role);
   const grades = [...data.grades].sort((a, b) => a.student_code.localeCompare(b.student_code));
-  const myCode = mockUsers.find((u) => u.username === CURRENT_USERNAME)?.student_code;
-  const me = grades.find((g) => g.student_code === myCode);
+  const myCode = currentUser?.studentCode ?? currentUser?.username;
+  const me = myCode ? grades.find((g) => g.student_code === myCode) : undefined;
 
   return (
     <div className={`container${teacher ? ' wide' : ''}`}>

@@ -1,0 +1,7 @@
+code = "QLBH-05"
+title = "Nước sản xuất có ít nhất 3 mức giá"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["group-by", "having", "distinct"]
+source = "QlyBanHang III.45"

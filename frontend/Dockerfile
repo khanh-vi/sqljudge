@@ -13,7 +13,8 @@ ENV NEXT_PUBLIC_API_MODE=$NEXT_PUBLIC_API_MODE \
     NEXT_TELEMETRY_DISABLED=1
 
 COPY . .
-RUN npm run build && npm prune --omit=dev
+# public/ có thể không có trong repo (git không lưu thư mục rỗng) nhưng stage sau cần copy nó.
+RUN mkdir -p public && npm run build && npm prune --omit=dev
 
 FROM node:20-alpine AS runtime
 WORKDIR /app
