@@ -9,7 +9,8 @@ Script [`scripts/test_persistence.py`](../scripts/test_persistence.py) kiểm tr
 **1. Ghi dữ liệu** vào server đang chạy:
 - Đăng ký một tài khoản sinh viên mới (tên `sv_luu_<số>`, mỗi lần chạy một tên khác).
 - Ghi lại id của mọi đề trong `problem-bank/`.
-- Nộp một bài SQLite cho đề mẫu `engineering-staff-roster`.
+- Nộp một bài SQLite cho đề mẫu `engineering-staff-roster` và chờ chấm xong.
+- **Kỳ thi** (cần mật khẩu admin): admin tạo một kỳ thi ICPC có giờ đóng băng, sinh viên tham gia và nộp một bài trong kỳ thi, rồi ghi lại thông tin kỳ thi, danh sách đề và dòng bảng xếp hạng.
 
 **2. Khởi động lại server**, rồi chờ `/health` trả 200.
 
@@ -22,8 +23,12 @@ Script [`scripts/test_persistence.py`](../scripts/test_persistence.py) kiểm tr
 | Id các đề không đổi sau khi server nạp lại `problem-bank/` | Nạp lại đề làm đổi id, bài nộp cũ sẽ trỏ sai đề |
 | Mỗi đề chỉ có một bản | Nạp lại đề tạo đề trùng |
 | Tài khoản mới có trong danh sách người dùng | Seed chạy lại xóa người dùng |
+| Kỳ thi còn, cùng id, thông tin không đổi (tên, luật, dialect, giờ, phạt) | Kỳ thi chỉ nằm trong RAM |
+| Sinh viên vẫn là thí sinh; danh sách đề của kỳ thi không đổi | Thí sinh hoặc đề của kỳ thi không được lưu |
+| Bài nộp trong kỳ thi vẫn gắn với kỳ thi | `contest_id` của bài nộp bị mất |
+| Dòng bảng xếp hạng của sinh viên không đổi | Bảng xếp hạng chỉ tính trong RAM |
 
-Script không chờ kết quả chấm, chỉ kiểm tra việc lưu.
+**Mật khẩu admin cho phần kỳ thi** lấy theo thứ tự: `--admin-password`, biến môi trường `SQLJUDGE_ADMIN_PASSWORD`, hoặc `INITIAL_ADMIN_PASSWORD` trong `deploy/.env` (chỉ khi chạy trên máy). Script không in mật khẩu ra. Không có mật khẩu thì phần kỳ thi được bỏ qua.
 
 **Mã thoát:** `0` = tất cả đạt, `1` = có kiểm tra không đạt, `2` = không chạy tiếp được (server chưa chạy, đăng ký thất bại…).
 
@@ -129,6 +134,9 @@ Khi script yêu cầu, vào Render dashboard, bấm **Manual Deploy → Restart 
 | `--compose-file` | `deploy/docker-compose.yml` | File docker compose |
 | `--service` | `server` | Tên service server trong file compose |
 | `--timeout` | `120` | Số giây tối đa chờ server lên lại |
+| `--admin-user` | `admin` | Tài khoản admin để tạo kỳ thi |
+| `--admin-password` | (đọc tự động, xem trên) | Mật khẩu admin |
+| `--skip-contest` | tắt | Bỏ qua phần kỳ thi |
 
 Xem nhanh: `python scripts/test_persistence.py --help`.
 
@@ -149,6 +157,26 @@ Xem nhanh: `python scripts/test_persistence.py --help`.
 ---
 
 ## Kết quả kiểm thử
+
+### Lần chạy 23/11/2026 (sau khi pull `8a3ace4`, thêm phần kỳ thi): **ĐẠT (20/20)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Môi trường | Máy cá nhân (Windows), docker compose; server build lại từ nhánh `contests/db-only` (gồm 9 commit mới của Huy ngày 23/11) |
+| Lệnh | `python scripts/test_persistence.py` |
+| Mã thoát | `0` |
+
+- 13 kiểm tra cũ: đều ĐẠT trên code mới.
+- 7 kiểm tra kỳ thi mới: đều ĐẠT. Kỳ thi `kt-luu-1795423386053` (id 7, ICPC, có đóng băng), sinh viên `sv_luu_1795423386053` (id 27), bài nộp trong kỳ thi #5 (WrongAnswer). Sau khi khởi động lại: kỳ thi, thí sinh, đề của kỳ thi, `contest_id` của bài nộp và dòng bảng xếp hạng đều giữ nguyên.
+
+**Kết luận:** dữ liệu kỳ thi đã được lưu trong Postgres. Việc "chuyển dữ liệu kỳ thi sang database" ở phía server đã xong (Huy viết, test này xác nhận).
+
+**Lỗi tìm thấy khi đọc code (chưa sửa, thuộc các việc sau của Trí):**
+- Bảng xếp hạng luôn tính kiểu ICPC, kể cả kỳ thi IOI (`upsert_contest_standing_on_submission` trong `db.rs`).
+- Nộp bài trong kỳ thi không kiểm tra đề có thuộc kỳ thi và dialect có được phép không.
+- Tạo kỳ thi với id đề không tồn tại trả 409 thay vì 400; chưa kiểm tra giờ đóng băng nằm giữa giờ bắt đầu và kết thúc.
+- Trang tạo kỳ thi còn dùng `mockProblems`, `mockClassrooms`; gửi `class_code` nhưng server bỏ qua.
 
 ### Lần chạy 23/11/2026: **ĐẠT (13/13)**
 

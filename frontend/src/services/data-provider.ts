@@ -475,6 +475,7 @@ export class AxumApiDataProvider implements DataProvider {
       accepted_count: raw.accepted_count ?? 0,
       submission_count: raw.submission_count ?? 0,
       is_solved: raw.is_solved,
+      supported_dialects: raw.supported_dialects,
     };
   }
 

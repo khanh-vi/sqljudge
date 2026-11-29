@@ -205,8 +205,10 @@ Nghĩa là ngay cả kịch bản cao, 100 USD vẫn đủ làm dự phòng cho 
 
 ## 8. Những điểm cần kiểm chứng (⚠)
 
-- [ ] Mức vCore tối thiểu của database miễn phí có đúng là 0,5 không.
+- [x] Mức vCore tối thiểu của database miễn phí có đúng là 0,5 không.
+  - 23/11: đúng, **Min vCores = 0,5** (bộ nhớ 2,05–6 GB), Max vCores = 2, dữ liệu tối đa 32 GB, không bật zone redundant. Xem ở database `sqljudge-sandbox` → Settings → Compute + storage. Gói miễn phí: Applied, hết hạn mức thì tự tạm dừng đến tháng sau.
 - [ ] Thời gian chờ tạm dừng tối thiểu có đúng là 15 phút không, và có chỉnh được không.
+  - 23/11: trang Compute + storage của database miễn phí **không có ô Auto-pause delay**, nên không chỉnh được trên Portal. Có thể đang dùng mặc định 60 phút. Cần đo thực tế: ngừng dùng rồi xem bao lâu sau Status chuyển sang Paused.
 - [x] vCore tối đa của database miễn phí là bao nhiêu (ảnh hưởng tới số bài chấm song song).
   - 23/11: mặc định **2 vCore** (General Purpose – Serverless, Standard-series Gen5, 32 GB), xem trên trang tạo database.
 - [x] Subscription sinh viên có bị giới hạn vùng không; vùng nào gần Việt Nam tạo được.
