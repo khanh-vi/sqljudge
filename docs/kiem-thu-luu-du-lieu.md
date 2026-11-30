@@ -158,6 +158,46 @@ Xem nhanh: `python scripts/test_persistence.py --help`.
 
 ## Kết quả kiểm thử
 
+### Lần chạy 29/11/2026 trên bản trên mạng (Render + Neon + Azure SQL): **ĐẠT (20/20)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Server | `https://sqljudge-r2wh.onrender.com` (Render Free, Singapore, build từ commit `f431030`), database chính trên Neon, chấm T-SQL trên Azure SQL `sqljudge-sandbox` |
+| Lệnh | `python scripts/test_persistence.py --base-url https://sqljudge-r2wh.onrender.com --restart manual --timeout 300`, mật khẩu admin qua `SQLJUDGE_ADMIN_PASSWORD` |
+| Khởi động lại | Render → Manual Deploy → Restart service, chờ Live rồi nhấn Enter |
+
+| Lần | Kết quả |
+| --- | --- |
+| 1 | **17/18**. Không đạt: "Đăng nhập lại được bằng mật khẩu cũ". Hai kiểm tra phụ thuộc ("Tài khoản giữ nguyên id", "/auth/me") bị bỏ qua nên tổng là 18. Mọi kiểm tra còn lại (dùng token cũ) đều đạt: bài nộp, đề, tài khoản, kỳ thi, bảng xếp hạng vẫn còn. Không ghi lại mã HTTP của lần lỗi |
+| 2 | **20/20**, không sửa gì |
+
+Lỗi ở lần 1 là tạm thời: dữ liệu vẫn còn và lần 2 đạt đủ. Nguyên nhân có thể là lần đăng nhập rơi vào lúc server vừa khởi động lại chưa sẵn sàng (Neon đang thức dậy), hoặc giới hạn đăng nhập theo IP: sau proxy của Render mọi request có thể bị tính chung một IP (xem `TRUSTED_PROXY_CIDRS` trong [trien-khai.md](trien-khai.md)). Khả năng thứ hai cần kiểm tra khi load test nhiều người đăng nhập cùng lúc.
+
+Kiểm tra trên giao diện (`https://sqljudge-alpha.vercel.app`): đăng nhập admin được, mở đề `engineering-staff-roster`, chạy câu T-SQL trên Azure SQL (thông báo lỗi cú pháp có "on server sqljudge" cho thấy câu đã chạy trên Azure).
+
+### Lần chạy 29/11/2026 (`main` tại `7290c2f`, có tắt toàn bộ hệ thống): **ĐẠT (20/20, cả hai cách khởi động lại)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Môi trường | Máy cá nhân (Windows), `docker compose -f deploy/docker-compose.yml`, SQL Server trong Docker (không dùng Azure) |
+| Code | Nhánh `contests/db-only`, đã chứa `main` tại `7290c2f` (Merge PR #43, 26/11). Phần backend giống hệt `main`; nhánh chỉ khác ở frontend, tài liệu và script test |
+| Image server | Build lại ngày 29/11 bằng `docker compose -f deploy/docker-compose.yml up -d --build server` (image cũ build từ 23/11, chưa có code mới) |
+| Mã thoát | `0` cả hai lần |
+
+| Lần | Cách khởi động lại | Dữ liệu tạo ra | Kết quả |
+| --- | --- | --- | --- |
+| 1 | `python scripts/test_persistence.py`: script tự chạy `docker compose restart server` (chỉ server khởi động lại, Postgres vẫn chạy) | Sinh viên `sv_luu_1795945991530` (id 53), bài nộp #6 (Accepted), kỳ thi `kt-luu-1795945991530` (id 15), bài nộp trong kỳ thi #7 (WrongAnswer) | **20/20** |
+| 2 | `python scripts/test_persistence.py --restart manual`: khi script dừng chờ, chạy `docker compose -f deploy/docker-compose.yml down` (**không** `-v`, mất 8 giây) rồi `up -d` (12 giây), sau đó nhấn Enter. Mọi container bị xóa và tạo lại, **kể cả Postgres** | Sinh viên `sv_luu_1795946004493` (id 58), bài nộp #8 (Accepted), kỳ thi `kt-luu-1795946004493` (id 17), bài nộp trong kỳ thi #9 (WrongAnswer) | **20/20** |
+
+Ở lần 2, ngay sau `up -d` cả 5 service đều chạy lại (`postgres`, `mssql`, `mysql` healthy; `server` đang khởi động). Server lên lại trong thời gian chờ của script.
+
+**Kết luận:**
+- Tài khoản, đề, bài nộp, kỳ thi, thí sinh, đề của kỳ thi và bảng xếp hạng được giữ nguyên trên code `main` mới nhất.
+- Dữ liệu còn nguyên **cả khi tắt toàn bộ hệ thống**, vì Postgres lưu trong volume `pgdata`. Volume này chỉ mất khi chạy `docker compose down -v`.
+- Hai mục "Chưa kiểm tra" của lần chạy 23/11 (tắt toàn bộ hệ thống; chạy trên code `main` mới) đã xong. Còn lại: chạy trên server thật (Render), chờ deploy.
+
 ### Lần chạy 23/11/2026 (sau khi pull `8a3ace4`, thêm phần kỳ thi): **ĐẠT (20/20)**
 
 | Mục | Giá trị |
