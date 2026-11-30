@@ -146,7 +146,7 @@ Trước khi tạo mới, hỏi nhóm xem đã có service Render nào chưa (RE
    Phải ra `verdict: Accepted`.
 4. Mở `/ready`: `"status":"ready"`, `"azure":{"state":"warm"}`.
 
-## Bước 5. Kiểm tra "Xong khi"
+## Bước 5. Kiểm tra 
 
 **Trên giao diện** (tên miền Vercel):
 - [ ] Đăng nhập được (tài khoản `admin`, hoặc đăng ký một sinh viên mới).
