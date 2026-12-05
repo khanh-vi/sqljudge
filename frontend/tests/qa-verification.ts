@@ -46,6 +46,53 @@ async function runQaSuite() {
   const problemBySlug = await provider.getProblemBySlug('student-highest-gpa-by-class');
   assert(problemBySlug !== null && problemBySlug.code === 'QLGV01', 'getProblemBySlug retrieves correct problem QLGV01');
 
+  const envs = await provider.getEnvironments();
+  assert(envs.length >= 1, `Loaded ${envs.length} environments`);
+  const savedEnv = await provider.saveEnvironment({
+    slug: 'qlkh-qa',
+    name: 'QA Environment',
+    schema_sql: 'CREATE TABLE T (ID INT PRIMARY KEY);',
+    data_sql: 'INSERT INTO T VALUES (1);',
+    hidden_patches: [{ name: 'p1', sql: 'INSERT INTO T VALUES (2);' }],
+  });
+  assert(savedEnv.slug === 'qlkh-qa' && savedEnv.dataset_count === 2, 'saveEnvironment stores custom environment & datasets');
+
+  const draftVerify = await provider.verifyProblemDraft({
+    code: 'QA-ED-01',
+    slug: 'qa-ed-01-test',
+    title: 'QA Editor Draft',
+    environment_slug: 'qlkh-qa',
+    difficulty: 'easy',
+    mode: 'query_only',
+    statement_md: 'Select ID from T.',
+    strict_order: false,
+    float_epsilon: 1e-6,
+    time_limit_ms: 2000,
+    forbidden_ast_keywords: [],
+    tags: ['select'],
+    solution_sql: 'SELECT ID FROM T;',
+    wrong_solutions: [{ name: 'bad', sql_code: 'SELECT 999;' }],
+  });
+  assert(draftVerify.valid && draftVerify.wrong_results.length === 1, 'verifyProblemDraft validates draft and wrong solutions');
+
+  const savedProb = await provider.createProblem({
+    code: 'QA-ED-01',
+    slug: 'qa-ed-01-test',
+    title: 'QA Editor Draft',
+    environment_slug: 'qlkh-qa',
+    difficulty: 'easy',
+    mode: 'query_only',
+    statement_md: 'Select ID from T.',
+    strict_order: false,
+    float_epsilon: 1e-6,
+    time_limit_ms: 2000,
+    forbidden_ast_keywords: [],
+    tags: ['select'],
+    solution_sql: 'SELECT ID FROM T;',
+    wrong_solutions: [{ name: 'bad', sql_code: 'SELECT 999;' }],
+  });
+  assert(savedProb.slug === 'qa-ed-01-test' && savedProb.wrong_solutions.length === 1, 'createProblem persists editable problem & wrong solutions');
+
   // Test 2: Database Schema Metadata & ERD Integrity
   console.log('\n--- Test Suite 2: Schema Metadata & ERD Integrity ---');
   assert(quanLyGiaoVuSchema.tables.length === 8, 'QuanLyGiaoVu contains exactly 8 tables');

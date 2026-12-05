@@ -238,7 +238,20 @@ fn dir_name(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "Folder name is not valid UTF-8".to_string())
 }
 
-fn is_valid_slug(slug: &str) -> bool {
+/// Input payload for compiling a custom or disk-loaded SQL environment into datasets and schema metadata.
+#[derive(Debug, Clone)]
+pub struct EnvironmentCompileInput {
+    pub slug: String,
+    pub name: String,
+    pub description_md: String,
+    pub schema_sql: String,
+    pub data_sql: String,
+    pub constraints_sql: Option<String>,
+    pub hidden_patches: Vec<(String, String)>,
+}
+
+/// Validates and returns whether a problem or environment slug matches `a-z`, `0-9`, or `-`.
+pub fn is_valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.len() <= 120
         && slug
@@ -246,51 +259,22 @@ fn is_valid_slug(slug: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
-fn load_environment(path: &Path) -> Result<BankEnvironment, String> {
-    let meta: EnvironmentToml = toml::from_str(&read_file(&path.join("environment.toml"))?)
-        .map_err(|e| format!("environment.toml: {e}"))?;
-    let folder = dir_name(path)?;
-    if meta.slug != folder {
-        return Err(format!(
-            "slug '{}' must match the folder name '{folder}'",
-            meta.slug
-        ));
-    }
-    if !is_valid_slug(&meta.slug) || meta.slug.len() > 40 {
+/// Compiles raw environment DDL/DML scripts and optional hidden patches into a `BankEnvironment`.
+pub fn compile_environment(
+    input: EnvironmentCompileInput,
+    namespace_prefix: &str,
+) -> Result<BankEnvironment, String> {
+    if !is_valid_slug(&input.slug) || input.slug.len() > 40 {
         return Err(format!(
             "slug '{}' must be a-z, 0-9 or '-' (at most 40 characters)",
-            meta.slug
+            input.slug
         ));
     }
-
-    let schema = read_file(&path.join("schema.sql"))?;
-    let data = read_file(&path.join("data.sql"))?;
-    let constraints = read_optional(&path.join("constraints.sql"))?;
-
-    let mut patches = Vec::new();
-    let hidden_dir = path.join("hidden");
-    if hidden_dir.is_dir() {
-        let mut files: Vec<PathBuf> = std::fs::read_dir(&hidden_dir)
-            .map_err(|e| format!("Cannot read {}: {e}", hidden_dir.display()))?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
-            })
-            .collect();
-        files.sort();
-        for file in files {
-            let stem = file
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("{}: file name is not valid UTF-8", file.display()))?
-                .to_string();
-            patches.push((stem, read_file(&file)?));
-        }
+    if input.name.trim().is_empty() {
+        return Err("environment name is empty".to_string());
     }
 
-    let tables = parse_create_tables(&schema).map_err(|e| format!("schema.sql: {e}"))?;
+    let tables = parse_create_tables(&input.schema_sql).map_err(|e| format!("schema.sql: {e}"))?;
     if tables.is_empty() {
         return Err("schema.sql has no CREATE TABLE".to_string());
     }
@@ -310,30 +294,35 @@ fn load_environment(path: &Path) -> Result<BankEnvironment, String> {
         }
     }
 
-    let mut foreign_keys = scan_foreign_keys(&schema);
-    if let Some(ref c) = constraints {
+    let mut foreign_keys = scan_foreign_keys(&input.schema_sql);
+    if let Some(ref c) = input.constraints_sql {
         foreign_keys.extend(scan_foreign_keys(c));
     }
-    let inserts = scan_inserts(&data, &tables);
-    let schema_metadata =
-        build_schema_metadata(&meta.slug, &meta.name, &tables, &foreign_keys, &inserts);
+    let inserts = scan_inserts(&input.data_sql, &tables);
+    let schema_metadata = build_schema_metadata(
+        &input.slug,
+        input.name.trim(),
+        &tables,
+        &foreign_keys,
+        &inserts,
+    );
 
     let qualify = |script: &str| qualify_tables(script, &table_set);
-    let ddl_script = qualify(&schema);
+    let ddl_script = qualify(&input.schema_sql);
     let seed_parts = |patch: Option<&str>| {
-        let mut parts = vec![qualify(&data)];
+        let mut parts = vec![qualify(&input.data_sql)];
         if let Some(p) = patch {
             parts.push(qualify(p));
         }
-        if let Some(ref c) = constraints {
+        if let Some(ref c) = input.constraints_sql {
             parts.push(qualify(c));
         }
         parts.join("\nGO\n")
     };
 
-    let dataset_count = patches.len() + 1;
+    let dataset_count = input.hidden_patches.len() + 1;
     let weights = split_weights(dataset_count);
-    let namespace_base = format!("{BANK_NAMESPACE_PREFIX}{}", meta.slug.replace('-', "_"));
+    let namespace_base = format!("{namespace_prefix}{}", input.slug.replace('-', "_"));
     let mut datasets = vec![BankDataset {
         name: "Bộ công khai".to_string(),
         schema_namespace: format!("{namespace_base}_pub"),
@@ -342,7 +331,7 @@ fn load_environment(path: &Path) -> Result<BankEnvironment, String> {
         ddl_script: ddl_script.clone(),
         seed_script: seed_parts(None),
     }];
-    for (index, (stem, patch)) in patches.iter().enumerate() {
+    for (index, (stem, patch)) in input.hidden_patches.iter().enumerate() {
         let suffix: String = stem
             .chars()
             .map(|c| {
@@ -368,13 +357,65 @@ fn load_environment(path: &Path) -> Result<BankEnvironment, String> {
     }
 
     Ok(BankEnvironment {
-        slug: meta.slug,
-        name: meta.name,
-        description_md: meta.description.trim().to_string(),
+        slug: input.slug,
+        name: input.name.trim().to_string(),
+        description_md: input.description_md.trim().to_string(),
         tables: table_names,
         schema_metadata,
         datasets,
     })
+}
+
+fn load_environment(path: &Path) -> Result<BankEnvironment, String> {
+    let meta: EnvironmentToml = toml::from_str(&read_file(&path.join("environment.toml"))?)
+        .map_err(|e| format!("environment.toml: {e}"))?;
+    let folder = dir_name(path)?;
+    if meta.slug != folder {
+        return Err(format!(
+            "slug '{}' must match the folder name '{folder}'",
+            meta.slug
+        ));
+    }
+
+    let schema_sql = read_file(&path.join("schema.sql"))?;
+    let data_sql = read_file(&path.join("data.sql"))?;
+    let constraints_sql = read_optional(&path.join("constraints.sql"))?;
+
+    let mut hidden_patches = Vec::new();
+    let hidden_dir = path.join("hidden");
+    if hidden_dir.is_dir() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&hidden_dir)
+            .map_err(|e| format!("Cannot read {}: {e}", hidden_dir.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+            })
+            .collect();
+        files.sort();
+        for file in files {
+            let stem = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| format!("{}: file name is not valid UTF-8", file.display()))?
+                .to_string();
+            hidden_patches.push((stem, read_file(&file)?));
+        }
+    }
+
+    compile_environment(
+        EnvironmentCompileInput {
+            slug: meta.slug,
+            name: meta.name,
+            description_md: meta.description,
+            schema_sql,
+            data_sql,
+            constraints_sql,
+            hidden_patches,
+        },
+        BANK_NAMESPACE_PREFIX,
+    )
 }
 
 /// Splits 100 points evenly; the public dataset takes the remainder.
@@ -516,7 +557,7 @@ fn load_problem(path: &Path, environments: &[BankEnvironment]) -> Result<BankPro
 
 /// Runs the solution and check query through the same parser, firewall and table rewriting the
 /// judge uses, so a broken statement fails the load instead of every submission.
-fn check_sql_parses(problem: &BankProblem, allowed_tables: Vec<String>) -> Result<(), String> {
+pub fn check_sql_parses(problem: &BankProblem, allowed_tables: Vec<String>) -> Result<(), String> {
     let spec = ProblemSpec {
         slug: problem.slug.clone(),
         mode: problem.mode,

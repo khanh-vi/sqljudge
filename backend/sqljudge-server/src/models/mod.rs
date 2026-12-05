@@ -202,6 +202,58 @@ pub struct ClassroomAssignmentDto {
     pub problem_count: i32,
 }
 
+/// Dataset summary exposed by environment listing endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatasetSummaryDto {
+    pub id: i64,
+    pub dataset_name: String,
+    pub is_public: bool,
+    pub weight_score: i32,
+}
+
+/// Environment summary exposed to the problem editor and catalog.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentSummaryDto {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description_md: Option<String>,
+    pub allowed_tables: Vec<String>,
+    pub dataset_count: usize,
+    pub datasets: Vec<DatasetSummaryDto>,
+}
+
+/// Sample wrong solution query (`wrong/*.sql`) attached to a problem.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrongSolutionDto {
+    pub name: String,
+    pub sql_code: String,
+}
+
+/// Full editable problem record returned to subadmins/teachers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProblemEditorDto {
+    pub id: i64,
+    pub code: String,
+    pub slug: String,
+    pub title: String,
+    pub environment_slug: String,
+    pub difficulty: String,
+    pub mode: ProblemMode,
+    pub statement_md: String,
+    pub hint_md: Option<String>,
+    pub editorial_md: Option<String>,
+    pub strict_order: bool,
+    pub case_sensitive_cols: bool,
+    pub float_epsilon: f64,
+    pub time_limit_ms: u64,
+    pub forbidden_ast_keywords: Vec<String>,
+    pub tags: Vec<String>,
+    pub solution_sql: String,
+    pub check_query: Option<String>,
+    pub wrong_solutions: Vec<WrongSolutionDto>,
+}
+
 /// University classroom/course section DTO matching frontend contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassroomDto {

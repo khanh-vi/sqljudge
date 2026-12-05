@@ -3,5 +3,6 @@
 pub mod admin;
 pub mod auth;
 pub mod contests;
+pub mod problem_editor;
 pub mod problems;
 pub mod submissions;

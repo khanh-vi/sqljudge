@@ -20,6 +20,11 @@ import {
   UserRole,
   RoleAuditEntry,
   CreateContestInput,
+  EnvironmentSummary,
+  SaveEnvironmentInput,
+  ProblemDraftInput,
+  ProblemEditorDetail,
+  ProblemVerifyResult,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
 import { mockProblems } from '../fixtures/problems.fixture';
@@ -98,6 +103,18 @@ export interface DataProvider {
   getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+
+  getEnvironments(): Promise<EnvironmentSummary[]>;
+
+  saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary>;
+
+  getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null>;
+
+  verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult>;
+
+  createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail>;
+
+  updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -404,6 +421,139 @@ export class MockDataProvider implements DataProvider {
 
     mockContests.unshift(newContest);
     return { contestId: id, slug: input.slug };
+  }
+
+  private mockEnvs: EnvironmentSummary[] = Object.entries(environmentsMap).map(([slug, meta], i) => ({
+    id: i + 1,
+    slug,
+    name: meta.environment_name,
+    description_md: '',
+    allowed_tables: meta.tables.map((t) => t.name),
+    dataset_count: 2,
+    datasets: [
+      { id: i * 10 + 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 50 },
+      { id: i * 10 + 2, dataset_name: 'Bộ ẩn 1', is_public: false, weight_score: 50 },
+    ],
+  }));
+
+  private mockEditorMeta: Record<
+    string,
+    {
+      float_epsilon: number;
+      solution_sql: string;
+      check_query?: string;
+      wrong_solutions: ProblemEditorDetail['wrong_solutions'];
+    }
+  > = {};
+
+  async getEnvironments(): Promise<EnvironmentSummary[]> {
+    await sleep(40);
+    return this.mockEnvs;
+  }
+
+  async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    await sleep(60);
+    const slug = input.slug.trim();
+    const existingIdx = this.mockEnvs.findIndex((e) => e.slug === slug);
+    const next: EnvironmentSummary = {
+      id: existingIdx >= 0 ? this.mockEnvs[existingIdx].id : this.mockEnvs.length + 1,
+      slug,
+      name: input.name.trim(),
+      description_md: input.description_md ?? '',
+      allowed_tables: ['CUSTOM_TABLE'],
+      dataset_count: 1 + input.hidden_patches.filter((h) => h.sql.trim()).length,
+      datasets: [
+        { id: 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 100 },
+      ],
+    };
+    if (existingIdx >= 0) this.mockEnvs[existingIdx] = next;
+    else this.mockEnvs.push(next);
+    return next;
+  }
+
+  async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
+    await sleep(40);
+    const p = mockProblems.find((x) => x.slug === slug);
+    if (!p) return null;
+    const meta = this.mockEditorMeta[slug];
+    return {
+      id: p.id,
+      code: p.code,
+      slug: p.slug,
+      title: p.title,
+      environment_slug: p.environment_slug,
+      difficulty: p.difficulty,
+      mode: p.mode,
+      statement_md: p.statement_md,
+      hint_md: p.hint_md,
+      editorial_md: p.editorial_md,
+      strict_order: p.strict_order,
+      case_sensitive_cols: p.case_sensitive_cols,
+      float_epsilon: meta?.float_epsilon ?? 1e-6,
+      time_limit_ms: p.time_limit_ms,
+      forbidden_ast_keywords: p.forbidden_ast_keywords,
+      tags: p.tags.map((t) => t.slug),
+      solution_sql: meta?.solution_sql ?? p.starter_queries?.mssql ?? 'SELECT 1;',
+      check_query: meta?.check_query,
+      wrong_solutions: meta?.wrong_solutions ?? [],
+    };
+  }
+
+  async verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult> {
+    await sleep(80);
+    return {
+      valid: input.wrong_solutions.every((w) => w.sql_code.trim().length > 0),
+      sandbox_executed: false,
+      warnings: ['Mock mode: chưa kết nối SQL Server thật để sinh đáp án.'],
+      datasets: [],
+      wrong_results: input.wrong_solutions.map((w) => ({
+        name: w.name,
+        caught: true,
+        verdict: 'WrongAnswer',
+        caught_on: 'Mock',
+      })),
+    };
+  }
+
+  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    await sleep(60);
+    const id = mockProblems.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    this.mockEditorMeta[input.slug] = {
+      float_epsilon: input.float_epsilon,
+      solution_sql: input.solution_sql,
+      check_query: input.check_query,
+      wrong_solutions: input.wrong_solutions,
+    };
+    const p: Problem = {
+      id,
+      code: input.code,
+      slug: input.slug,
+      title: input.title,
+      environment_slug: input.environment_slug,
+      difficulty: input.difficulty,
+      mode: input.mode,
+      statement_md: input.statement_md,
+      hint_md: input.hint_md,
+      editorial_md: input.editorial_md,
+      strict_order: input.strict_order,
+      case_sensitive_cols: false,
+      time_limit_ms: input.time_limit_ms,
+      allowed_tables: [],
+      forbidden_ast_keywords: input.forbidden_ast_keywords,
+      starter_queries: { sqlite: '', postgres: '', mssql: '', mysql: '' },
+      accepted_count: 0,
+      submission_count: 0,
+      tags: input.tags.map((slug, idx) => ({ id: idx + 1, slug, name: slug, color_hex: '#3B82F6' })),
+      supported_dialects: ['mssql'],
+    };
+    const existing = mockProblems.findIndex((x) => x.slug === input.slug);
+    if (existing >= 0) mockProblems[existing] = { ...mockProblems[existing], ...p, id: mockProblems[existing].id };
+    else mockProblems.push(p);
+    return (await this.getProblemForEditor(input.slug)) as ProblemEditorDetail;
+  }
+
+  async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    return this.createProblem({ ...input, slug });
   }
 }
 
@@ -789,6 +939,63 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    return res.json();
+  }
+
+  async getEnvironments(): Promise<EnvironmentSummary[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/environments`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch environments');
+    return res.json();
+  }
+
+  async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/environments`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to save environment');
+    return res.json();
+  }
+
+  async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Failed to load problem for editing');
+    return res.json();
+  }
+
+  async verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/verify`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to verify problem draft');
+    return res.json();
+  }
+
+  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to create problem');
+    return res.json();
+  }
+
+  async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to update problem');
     return res.json();
   }
 }

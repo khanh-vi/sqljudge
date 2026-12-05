@@ -16,7 +16,7 @@ use crate::db::Database;
 use crate::models::{
     ClassroomAssignmentDto, ClassroomDto, ContestRecord, ContestStandingRecord, EnvironmentRecord,
     ProblemDatasetRecord, ProblemRecord, ProblemScoreboardCell, RoleAuditLog, SubmissionRecord,
-    TagDto, UserRecord,
+    TagDto, UserRecord, WrongSolutionDto,
 };
 use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
@@ -85,6 +85,7 @@ pub struct AppState {
     pub contest_participants: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub contest_standings: Arc<RwLock<HashMap<String, Vec<ContestStandingRecord>>>>,
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
+    pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
 }
@@ -129,6 +130,7 @@ impl AppState {
             contest_participants: Arc::new(RwLock::new(HashSet::new())),
             contest_standings: Arc::new(RwLock::new(HashMap::new())),
             problems: Arc::new(RwLock::new(HashMap::new())),
+            problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
         };
@@ -137,6 +139,11 @@ impl AppState {
             state.seed_initial_data();
         }
         state
+    }
+
+    pub fn invalidate_problem_reference_cache(&self, problem_id: i64) {
+        let mut cache = write_lock(&self.reference_cache);
+        cache.retain(|k, _| k.problem_id != problem_id);
     }
 
     pub async fn load_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {
