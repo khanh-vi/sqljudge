@@ -1,0 +1,6 @@
+-- Quên lọc GIOITINH = 'Nu' nên đếm luôn cả giáo viên nam.
+SELECT k.MAKHOA, k.TENKHOA, COUNT(gv.MAGV) AS SO_GV_NU
+FROM KHOA k
+JOIN GIAOVIEN gv ON gv.MAKHOA = k.MAKHOA
+GROUP BY k.MAKHOA, k.TENKHOA
+HAVING COUNT(gv.MAGV) >= 2;

@@ -1,0 +1,10 @@
+code = "QLGV-09"
+title = "Xóa kết quả thi không đạt từ lần thi thứ 2 trở lên"
+environment = "qlgv"
+difficulty = "easy"
+mode = "dml"
+tags = ["delete", "where"]
+source = "QlyGiaoVu II.3"
+
+[judge]
+check_query = "SELECT MAHV, MAMH, LANTHI, DIEM, KQUA FROM KETQUATHI"

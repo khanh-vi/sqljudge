@@ -1,0 +1,3 @@
+-- Nhập sai ngày thi (21/07/2006 thay vì 20/07/2006).
+INSERT INTO KETQUATHI (MAHV, MAMH, LANTHI, NGTHI, DIEM, KQUA)
+VALUES ('K1106', 'CSDL', 1, '21/07/2006', 8.5, 'Dat');
