@@ -438,9 +438,9 @@ fn upsert_environment_in_memory(
     datasets.retain(|d| {
         !(d.environment_id == env_id && d.schema_namespace.starts_with(CUSTOM_NAMESPACE_PREFIX))
     });
-    let mut next_ds_id = datasets.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+    let base_ds_id = datasets.iter().map(|d| d.id).max().unwrap_or(0) + 1;
     let mut ds_summaries = Vec::with_capacity(compiled.datasets.len());
-    for ds in &compiled.datasets {
+    for (next_ds_id, ds) in (base_ds_id..).zip(&compiled.datasets) {
         datasets.push(ProblemDatasetRecord {
             id: next_ds_id,
             environment_id: env_id,
@@ -458,7 +458,6 @@ fn upsert_environment_in_memory(
             is_public: ds.is_public,
             weight_score: ds.weight_score,
         });
-        next_ds_id += 1;
     }
 
     let dataset_count = ds_summaries.len();
