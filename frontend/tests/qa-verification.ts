@@ -131,6 +131,32 @@ async function runQaSuite() {
   assert(grades.length > 0, `Loaded ${grades.length} student grade entries`);
   assert(grades[0].student_code.length === 8, `Student code formatted correctly (e.g. ${grades[0].student_code})`);
 
+  const createdClass = await provider.createClassroom({
+    code: 'IT004.QA.9',
+    name: 'QA Classroom Verification',
+    semester: 'HK1-2026',
+  });
+  assert(createdClass.code === 'IT004.QA.9', 'createClassroom returns newly created classroom');
+
+  const fetchedClass = await provider.getClassroomByCode('IT004.QA.9');
+  assert(fetchedClass !== null && fetchedClass.code === 'IT004.QA.9', 'getClassroomByCode retrieves created class');
+
+  const joined = await provider.joinClassroom('IT004.QA.9');
+  assert(joined.success === true, 'joinClassroom succeeds for valid code');
+
+  const createdAssignment = await provider.createAssignment('IT004.QA.9', {
+    title: 'Lab QA Late Policy',
+    deadline: new Date(Date.now() + 86400000).toISOString(),
+    allow_late: true,
+    late_penalty_pct: 25,
+    problem_ids: [1, 2],
+  });
+  assert(createdAssignment.problem_count === 2 && createdAssignment.late_penalty_pct === 25, 'createAssignment stores problem count and late penalty');
+
+  const exportedCsv = await provider.exportClassroomGradebookCsv('IT004.O21.1');
+  const csvText = await exportedCsv.blob.text();
+  assert(csvText.includes('21520001') && exportedCsv.filename.endsWith('.csv'), 'exportClassroomGradebookCsv produces CSV with MSSV and filename');
+
   // Test 7: A/B Testing Framework & All Experiments
   console.log('\n--- Test Suite 7: A/B Testing Experiment Matrix ---');
   const experimentKeys = Object.keys(REGISTERED_EXPERIMENTS);
