@@ -1,0 +1,817 @@
+//! Academic classroom management, assignments, late-penalty grading, and CSV gradebook export.
+
+use axum::{
+    extract::{Path, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use fulgor_core::{UserRole, Verdict};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+use crate::auth::{AuthUser, SubadminUser};
+use crate::db::{score_assignment_problem, ClassAccessResult, ClassActionError};
+use crate::errors::{api_error, ApiError};
+use crate::models::{AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, StudentGradeDto};
+use crate::state::{read_lock, write_lock, AppState};
+
+#[derive(Debug, Deserialize)]
+pub struct CreateClassRequest {
+    pub code: String,
+    pub name: String,
+    pub semester: String,
+    #[serde(default)]
+    pub instructor_username: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JoinClassRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JoinClassResponse {
+    pub success: bool,
+    pub message: String,
+    pub classroom: ClassroomDto,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateAssignmentRequest {
+    pub title: String,
+    pub description_md: Option<String>,
+    pub deadline: String,
+    #[serde(default)]
+    pub allow_late: bool,
+    #[serde(default)]
+    pub late_penalty_pct: i32,
+    pub problem_ids: Vec<i64>,
+}
+
+fn db_err(message: String) -> ApiError {
+    api_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", message)
+}
+
+fn map_class_action_error(err: ClassActionError) -> ApiError {
+    match err {
+        ClassActionError::NotFound(msg) => api_error(StatusCode::NOT_FOUND, "CLASS_NOT_FOUND", msg),
+        ClassActionError::Forbidden(msg) => api_error(StatusCode::FORBIDDEN, "FORBIDDEN", msg),
+        ClassActionError::Conflict(msg) => {
+            api_error(StatusCode::CONFLICT, "CLASS_CODE_EXISTS", msg)
+        }
+        ClassActionError::BadRequest(msg) => {
+            api_error(StatusCode::BAD_REQUEST, "INVALID_CLASS_INPUT", msg)
+        }
+    }
+}
+
+fn csv_escape(val: &str) -> String {
+    if val.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", val.replace('"', "\"\""))
+    } else {
+        val.to_string()
+    }
+}
+
+fn enrich_in_memory_classroom(
+    state: &AppState,
+    mut cls: ClassroomDto,
+    viewer_id: i64,
+) -> ClassroomDto {
+    let subs = read_lock(&state.submissions);
+    let members = read_lock(&state.class_members);
+    let student_count = members.iter().filter(|(cid, _)| *cid == cls.id).count();
+    cls.student_count = i32::try_from(student_count).unwrap_or(0);
+
+    let mut distinct_pids = HashSet::new();
+    for assignment in &mut cls.assignments {
+        let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        for prob in &mut assignment.problems {
+            distinct_pids.insert(prob.problem_id);
+            let first_ac = subs
+                .iter()
+                .filter(|s| {
+                    s.user_id == viewer_id
+                        && s.problem_id == prob.problem_id
+                        && s.verdict == Verdict::Accepted
+                })
+                .map(|s| s.created_at)
+                .min();
+            let (_, solved, late_solved) = score_assignment_problem(
+                first_ac,
+                deadline,
+                assignment.allow_late,
+                assignment.late_penalty_pct,
+                prob.points,
+            );
+            prob.is_solved = solved;
+            prob.is_late_solved = late_solved;
+        }
+        assignment.problem_count = i32::try_from(assignment.problems.len()).unwrap_or(0);
+    }
+    cls.problem_count = i32::try_from(distinct_pids.len()).unwrap_or(0);
+    cls
+}
+
+fn compute_in_memory_grades(
+    state: &AppState,
+    class_code_or_id: &str,
+    viewer_filter_user_id: Option<i64>,
+) -> Option<Vec<StudentGradeDto>> {
+    let classes = read_lock(&state.classes);
+    let cls = classes.iter().find(|c| {
+        c.code.eq_ignore_ascii_case(class_code_or_id) || c.id.to_string() == class_code_or_id
+    })?;
+
+    let members = read_lock(&state.class_members);
+    let users = read_lock(&state.users);
+    let subs = read_lock(&state.submissions);
+
+    let mut assigned_pids = HashSet::new();
+    for a in &cls.assignments {
+        for p in &a.problems {
+            assigned_pids.insert(p.problem_id);
+        }
+    }
+    let total_problems = i32::try_from(assigned_pids.len()).unwrap_or(0);
+
+    let mut member_users: Vec<_> = members
+        .iter()
+        .filter(|(cid, uid)| {
+            *cid == cls.id && viewer_filter_user_id.is_none_or(|target| *uid == target)
+        })
+        .filter_map(|(_, uid)| users.get(uid).cloned())
+        .collect();
+    member_users.sort_by(|a, b| {
+        let ka = a.student_code.as_deref().unwrap_or(&a.username);
+        let kb = b.student_code.as_deref().unwrap_or(&b.username);
+        ka.cmp(kb)
+    });
+
+    let mut out = Vec::with_capacity(member_users.len());
+    for user in member_users {
+        let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+        for assignment in &cls.assignments {
+            let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
+                .map(|d| d.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            for prob in &assignment.problems {
+                let first_ac = subs
+                    .iter()
+                    .filter(|s| {
+                        s.user_id == user.id
+                            && s.problem_id == prob.problem_id
+                            && s.verdict == Verdict::Accepted
+                    })
+                    .map(|s| s.created_at)
+                    .min();
+                let (earned, solved, _) = score_assignment_problem(
+                    first_ac,
+                    deadline,
+                    assignment.allow_late,
+                    assignment.late_penalty_pct,
+                    prob.points,
+                );
+                let max_pts = f64::from(prob.points.max(0));
+                let entry = best_by_problem
+                    .entry(prob.problem_id)
+                    .or_insert((0.0, max_pts, false));
+                if earned > entry.0 {
+                    entry.0 = earned;
+                }
+                if max_pts > entry.1 {
+                    entry.1 = max_pts;
+                }
+                if solved {
+                    entry.2 = true;
+                }
+            }
+        }
+
+        let mut earned_sum = 0.0;
+        let mut possible_sum = 0.0;
+        let mut solved_count = 0i32;
+        for (earned, max_pts, solved) in best_by_problem.values() {
+            earned_sum += earned;
+            possible_sum += max_pts;
+            if *solved {
+                solved_count += 1;
+            }
+        }
+
+        let grade_10 = if possible_sum > 0.0 {
+            ((earned_sum / possible_sum) * 10.0 * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+
+        let matching_subs: Vec<_> = subs
+            .iter()
+            .filter(|s| s.user_id == user.id && assigned_pids.contains(&s.problem_id))
+            .collect();
+        let submissions_count = i32::try_from(matching_subs.len()).unwrap_or(0);
+        let last_submission_at = matching_subs
+            .iter()
+            .map(|s| s.created_at)
+            .max()
+            .map(|t| t.to_rfc3339());
+
+        out.push(StudentGradeDto {
+            student_code: user
+                .student_code
+                .clone()
+                .unwrap_or_else(|| user.username.clone()),
+            full_name: user.full_name.clone(),
+            class_code: cls.code.clone(),
+            solved_problems: solved_count,
+            total_problems,
+            grade_10,
+            submissions_count,
+            last_submission_at,
+        });
+    }
+
+    Some(out)
+}
+
+/// GET /api/v1/classes — list classrooms visible to the authenticated user.
+pub async fn list_classes(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<Vec<ClassroomDto>>, ApiError> {
+    if let Some(ref db) = state.db {
+        let classes = db
+            .list_classes_for_user(user.id, user.role)
+            .await
+            .map_err(db_err)?;
+        return Ok(Json(classes));
+    }
+
+    let classes = read_lock(&state.classes);
+    let members = read_lock(&state.class_members);
+    let instructors = read_lock(&state.class_instructors);
+
+    let visible: Vec<ClassroomDto> = classes
+        .iter()
+        .filter(|c| match user.role {
+            UserRole::Admin => true,
+            UserRole::Subadmin => {
+                instructors.get(&c.id) == Some(&user.id) || members.contains(&(c.id, user.id))
+            }
+            UserRole::Member => members.contains(&(c.id, user.id)),
+        })
+        .cloned()
+        .collect();
+    drop(instructors);
+    drop(members);
+    drop(classes);
+
+    let enriched = visible
+        .into_iter()
+        .map(|c| enrich_in_memory_classroom(&state, c, user.id))
+        .collect();
+    Ok(Json(enriched))
+}
+
+/// GET /api/v1/classes/:code — get classroom details & assignments.
+pub async fn get_class_detail(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(code): Path<String>,
+) -> Result<Json<ClassroomDto>, ApiError> {
+    if let Some(ref db) = state.db {
+        return match db
+            .get_class_detail(&code, user.id, user.role)
+            .await
+            .map_err(db_err)?
+        {
+            ClassAccessResult::NotFound => Err(api_error(
+                StatusCode::NOT_FOUND,
+                "CLASS_NOT_FOUND",
+                format!("Class '{code}' not found."),
+            )),
+            ClassAccessResult::Forbidden => Err(api_error(
+                StatusCode::FORBIDDEN,
+                "CLASS_ACCESS_DENIED",
+                "You must join this class to view its details.",
+            )),
+            ClassAccessResult::Allowed(dto) => Ok(Json(dto)),
+        };
+    }
+
+    let classes = read_lock(&state.classes);
+    let Some(cls) = classes
+        .iter()
+        .find(|c| c.code.eq_ignore_ascii_case(&code))
+        .cloned()
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{code}' not found."),
+        ));
+    };
+    drop(classes);
+
+    let members = read_lock(&state.class_members);
+    let instructors = read_lock(&state.class_instructors);
+    let allowed = user.role.is_admin()
+        || instructors.get(&cls.id) == Some(&user.id)
+        || members.contains(&(cls.id, user.id));
+    drop(instructors);
+    drop(members);
+
+    if !allowed {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "CLASS_ACCESS_DENIED",
+            "You must join this class to view its details.",
+        ));
+    }
+
+    Ok(Json(enrich_in_memory_classroom(&state, cls, user.id)))
+}
+
+/// POST /api/v1/classes — create a new classroom (Subadmin/Admin only).
+pub async fn create_class(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Json(payload): Json<CreateClassRequest>,
+) -> Result<(StatusCode, Json<ClassroomDto>), ApiError> {
+    let code = payload.code.trim().to_string();
+    let name = payload.name.trim().to_string();
+    let semester = payload.semester.trim().to_string();
+
+    if code.is_empty()
+        || code.len() > 50
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CLASS_CODE",
+            "Class code must be 1-50 characters using letters, digits, '.', '-', or '_'.",
+        ));
+    }
+    if name.is_empty() || semester.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CLASS_INPUT",
+            "Class name and semester are required.",
+        ));
+    }
+
+    let requested_instructor = payload
+        .instructor_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref db) = state.db {
+        let instructor_id = if let Some(uname) = requested_instructor {
+            if !subadmin.0.role.is_admin() {
+                return Err(api_error(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "Only admins can assign a different instructor.",
+                ));
+            }
+            db.find_instructor_id_by_username(uname)
+                .await
+                .map_err(db_err)?
+                .ok_or_else(|| {
+                    api_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_INSTRUCTOR",
+                        format!("Instructor '{uname}' not found or lacks instructor role."),
+                    )
+                })?
+        } else {
+            subadmin.0.id
+        };
+
+        return match db
+            .create_class(&code, &name, &semester, instructor_id)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(dto) => Ok((StatusCode::CREATED, Json(dto))),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let instructor_id = if let Some(uname) = requested_instructor {
+        if !subadmin.0.role.is_admin() {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Only admins can assign a different instructor.",
+            ));
+        }
+        let users = read_lock(&state.users);
+        users
+            .values()
+            .find(|u| {
+                u.username == uname && (u.role == UserRole::Subadmin || u.role == UserRole::Admin)
+            })
+            .map(|u| u.id)
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_INSTRUCTOR",
+                    format!("Instructor '{uname}' not found or lacks instructor role."),
+                )
+            })?
+    } else {
+        subadmin.0.id
+    };
+
+    let mut classes = write_lock(&state.classes);
+    if classes.iter().any(|c| c.code.eq_ignore_ascii_case(&code)) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "CLASS_CODE_EXISTS",
+            format!("Class code '{code}' already exists."),
+        ));
+    }
+
+    let next_id = classes.iter().map(|c| c.id).max().unwrap_or(100) + 1;
+    let instructor_name = {
+        let users = read_lock(&state.users);
+        users
+            .get(&instructor_id)
+            .map(|u| u.full_name.clone())
+            .unwrap_or_else(|| subadmin.0.username.clone())
+    };
+    let dto = ClassroomDto {
+        id: next_id,
+        code,
+        name,
+        semester,
+        instructor_name,
+        student_count: 0,
+        problem_count: 0,
+        assignments: Vec::new(),
+    };
+    classes.push(dto.clone());
+    drop(classes);
+
+    let mut instructors = write_lock(&state.class_instructors);
+    instructors.insert(next_id, instructor_id);
+
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// POST /api/v1/classes/join — enroll the authenticated user into a class by code.
+pub async fn join_class(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(payload): Json<JoinClassRequest>,
+) -> Result<Json<JoinClassResponse>, ApiError> {
+    let code = payload.code.trim();
+    if code.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CLASS_CODE",
+            "Class code is required.",
+        ));
+    }
+
+    if let Some(ref db) = state.db {
+        let cls = db
+            .join_class_by_code(code, user.id)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::NOT_FOUND,
+                    "CLASS_NOT_FOUND",
+                    format!("Class '{code}' not found."),
+                )
+            })?;
+        return Ok(Json(JoinClassResponse {
+            success: true,
+            message: format!("Joined classroom '{}'.", cls.name),
+            classroom: cls,
+        }));
+    }
+
+    let cls = {
+        let classes = read_lock(&state.classes);
+        classes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(code))
+            .cloned()
+    }
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{code}' not found."),
+        )
+    })?;
+
+    {
+        let mut members = write_lock(&state.class_members);
+        members.insert((cls.id, user.id));
+    }
+
+    let enriched = enrich_in_memory_classroom(&state, cls, user.id);
+    Ok(Json(JoinClassResponse {
+        success: true,
+        message: format!("Joined classroom '{}'.", enriched.name),
+        classroom: enriched,
+    }))
+}
+
+/// POST /api/v1/classes/:code/assignments — create a class assignment with deadline & late policy.
+pub async fn create_assignment(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(class_code): Path<String>,
+    Json(payload): Json<CreateAssignmentRequest>,
+) -> Result<(StatusCode, Json<ClassroomAssignmentDto>), ApiError> {
+    let title = payload.title.trim();
+    if title.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ASSIGNMENT_INPUT",
+            "Assignment title is required.",
+        ));
+    }
+    if payload.problem_ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ASSIGNMENT_INPUT",
+            "Select at least one problem for the assignment.",
+        ));
+    }
+    if !(0..=100).contains(&payload.late_penalty_pct) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_LATE_PENALTY",
+            "late_penalty_pct must be between 0 and 100.",
+        ));
+    }
+
+    let deadline = DateTime::parse_from_rfc3339(payload.deadline.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DEADLINE",
+                "deadline must be a valid RFC3339 timestamp.",
+            )
+        })?;
+
+    let desc = payload
+        .description_md
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(ref db) = state.db {
+        return match db
+            .create_class_assignment(
+                &class_code,
+                subadmin.0.id,
+                subadmin.0.role,
+                title,
+                desc,
+                deadline,
+                payload.allow_late,
+                payload.late_penalty_pct,
+                &payload.problem_ids,
+            )
+            .await
+            .map_err(db_err)?
+        {
+            Ok(dto) => Ok((StatusCode::CREATED, Json(dto))),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let mut classes = write_lock(&state.classes);
+    let Some(cls) = classes
+        .iter_mut()
+        .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{class_code}' not found."),
+        ));
+    };
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&cls.id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Only the class instructor or an administrator can create assignments.",
+        ));
+    }
+    drop(instructors);
+
+    let problems_map = read_lock(&state.problems);
+    let mut attached = Vec::new();
+    let mut seen = HashSet::new();
+    for pid in &payload.problem_ids {
+        if !seen.insert(*pid) {
+            continue;
+        }
+        let Some(p) = problems_map.values().find(|rec| rec.id == *pid) else {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "PROBLEM_NOT_FOUND",
+                format!("Problem ID {pid} does not exist."),
+            ));
+        };
+        attached.push(AssignmentProblemDto {
+            problem_id: p.id,
+            code: p.code.clone(),
+            slug: p.slug.clone(),
+            title: p.title.clone(),
+            difficulty: p.difficulty.clone(),
+            points: 100,
+            is_solved: false,
+            is_late_solved: false,
+        });
+    }
+    drop(problems_map);
+
+    let next_aid = cls
+        .assignments
+        .iter()
+        .map(|a| a.id)
+        .max()
+        .unwrap_or(cls.id * 10)
+        + 1;
+    let dto = ClassroomAssignmentDto {
+        id: next_aid,
+        title: title.to_string(),
+        description_md: desc.map(str::to_string),
+        deadline: deadline.to_rfc3339(),
+        problem_count: i32::try_from(attached.len()).unwrap_or(0),
+        allow_late: payload.allow_late,
+        late_penalty_pct: payload.late_penalty_pct,
+        problems: attached,
+    };
+    cls.assignments.push(dto.clone());
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// GET /api/v1/classes/:code/grades — class gradebook (Subadmin/Admin sees all; enrolled Member sees own row).
+pub async fn get_class_grades(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(class_code): Path<String>,
+) -> Result<Json<Vec<StudentGradeDto>>, ApiError> {
+    let viewer_filter = if user.role.is_subadmin_or_higher() {
+        None
+    } else {
+        Some(user.id)
+    };
+
+    if let Some(ref db) = state.db {
+        if let Some(uid) = viewer_filter {
+            match db
+                .get_class_detail(&class_code, uid, user.role)
+                .await
+                .map_err(db_err)?
+            {
+                ClassAccessResult::NotFound => {
+                    return Err(api_error(
+                        StatusCode::NOT_FOUND,
+                        "CLASS_NOT_FOUND",
+                        format!("Class '{class_code}' not found."),
+                    ));
+                }
+                ClassAccessResult::Forbidden => {
+                    return Err(api_error(
+                        StatusCode::FORBIDDEN,
+                        "CLASS_ACCESS_DENIED",
+                        "You must join this class to view your grades.",
+                    ));
+                }
+                ClassAccessResult::Allowed(_) => {}
+            }
+        }
+
+        let grades = db
+            .get_class_grades(&class_code, viewer_filter)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::NOT_FOUND,
+                    "CLASS_NOT_FOUND",
+                    format!("Class '{class_code}' not found."),
+                )
+            })?;
+        return Ok(Json(grades));
+    }
+
+    if let Some(uid) = viewer_filter {
+        let classes = read_lock(&state.classes);
+        let Some(cls) = classes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(&class_code) || c.id.to_string() == class_code)
+        else {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                "CLASS_NOT_FOUND",
+                format!("Class '{class_code}' not found."),
+            ));
+        };
+        let members = read_lock(&state.class_members);
+        if !members.contains(&(cls.id, uid)) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "CLASS_ACCESS_DENIED",
+                "You must join this class to view your grades.",
+            ));
+        }
+    }
+
+    let grades = compute_in_memory_grades(&state, &class_code, viewer_filter).ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{class_code}' not found."),
+        )
+    })?;
+    Ok(Json(grades))
+}
+
+/// GET /api/v1/subadmin/classes/:id/gradebook/export — UTF-8 BOM CSV export from real grades.
+pub async fn export_class_gradebook(
+    State(state): State<AppState>,
+    _subadmin: SubadminUser,
+    Path(class_id_or_code): Path<String>,
+) -> Result<Response, ApiError> {
+    let grades = if let Some(ref db) = state.db {
+        db.get_class_grades(&class_id_or_code, None)
+            .await
+            .map_err(db_err)?
+    } else {
+        compute_in_memory_grades(&state, &class_id_or_code, None)
+    }
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{class_id_or_code}' not found."),
+        )
+    })?;
+
+    let mut csv_data = String::new();
+    csv_data.push('\u{FEFF}');
+    csv_data.push_str(
+        "STT,MSSV,Ho_Va_Ten,Lop_Hoc_Phan,So_Bai_Giai,Tong_So_Bai,Diem_He_10,So_Lan_Nop\r\n",
+    );
+
+    for (idx, g) in grades.iter().enumerate() {
+        csv_data.push_str(&format!(
+            "{},{},{},{},{},{},{:.2},{}\r\n",
+            idx + 1,
+            csv_escape(&g.student_code),
+            csv_escape(&g.full_name),
+            csv_escape(&g.class_code),
+            g.solved_problems,
+            g.total_problems,
+            g.grade_10,
+            g.submissions_count
+        ));
+    }
+
+    let safe_label: String = grades
+        .first()
+        .map(|g| g.class_code.as_str())
+        .unwrap_or(&class_id_or_code)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let filename = format!("attachment; filename=\"BangDiem_Lop_{safe_label}_MSSV.csv\"");
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, &filename),
+        ],
+        csv_data,
+    )
+        .into_response())
+}

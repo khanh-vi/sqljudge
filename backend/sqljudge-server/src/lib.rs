@@ -147,10 +147,22 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::contests::stream_contest_standings),
         )
         // Classrooms & Gradebooks
-        .route("/api/v1/classes", get(routes::contests::list_classes))
+        .route(
+            "/api/v1/classes",
+            get(routes::classes::list_classes).post(routes::classes::create_class),
+        )
+        .route("/api/v1/classes/join", post(routes::classes::join_class))
+        .route(
+            "/api/v1/classes/:code",
+            get(routes::classes::get_class_detail),
+        )
+        .route(
+            "/api/v1/classes/:code/assignments",
+            post(routes::classes::create_assignment),
+        )
         .route(
             "/api/v1/classes/:code/grades",
-            get(routes::contests::get_class_grades),
+            get(routes::classes::get_class_grades),
         )
         // Subadmin Portal
         .route(
@@ -159,7 +171,7 @@ pub fn create_app(state: AppState) -> Router {
         )
         .route(
             "/api/v1/subadmin/classes/:id/gradebook/export",
-            get(routes::contests::export_class_gradebook),
+            get(routes::classes::export_class_gradebook),
         )
         // Problem Bank, Schemas & Workspace
         .route(
