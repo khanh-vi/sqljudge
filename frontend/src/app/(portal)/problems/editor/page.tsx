@@ -95,6 +95,7 @@ function ProblemEditorInner() {
 
   // Problem editor state
   const [editingSlug, setEditingSlug] = React.useState<string | null>(null);
+  const [editingIsBank, setEditingIsBank] = React.useState(false);
   const [code, setCode] = React.useState('');
   const [slug, setSlug] = React.useState('');
   const [slugTouched, setSlugTouched] = React.useState(false);
@@ -142,6 +143,7 @@ function ProblemEditorInner() {
     async (targetSlug: string) => {
       if (!targetSlug) {
         setEditingSlug(null);
+        setEditingIsBank(false);
         setCode('');
         setSlug('');
         setSlugTouched(false);
@@ -172,6 +174,7 @@ function ProblemEditorInner() {
           return;
         }
         setEditingSlug(detail.slug);
+        setEditingIsBank(Boolean(detail.is_bank));
         setCode(detail.code);
         setSlug(detail.slug);
         setSlugTouched(true);
@@ -212,8 +215,11 @@ function ProblemEditorInner() {
         if (!alive) return;
         setEnvironments(envs);
         setProblems(probs);
-        if (envs.length > 0) {
-          setEnvironmentSlug((prev) => prev || envs[0].slug);
+        const customEnvs = envs.filter((e) => Boolean(e.is_custom));
+        if (customEnvs.length > 0) {
+          setEnvironmentSlug((prev) =>
+            customEnvs.some((e) => e.slug === prev) ? prev : customEnvs[0].slug
+          );
         }
         if (initialSlug) {
           await loadProblemIntoForm(initialSlug);
@@ -232,6 +238,16 @@ function ProblemEditorInner() {
       alive = false;
     };
   }, [provider, sessionUserId, initialSlug, loadProblemIntoForm]);
+
+  React.useEffect(() => {
+    if (editingSlug) return;
+    const customEnvs = environments.filter((e) => Boolean(e.is_custom));
+    if (environmentSlug && customEnvs.some((e) => e.slug === environmentSlug)) return;
+    const next = customEnvs[0]?.slug ?? '';
+    if (next !== environmentSlug) {
+      setEnvironmentSlug(next);
+    }
+  }, [editingSlug, environments, environmentSlug]);
 
   if (role === null) {
     return <Loading />;
@@ -274,6 +290,10 @@ function ProblemEditorInner() {
   });
 
   const handleVerify = async () => {
+    if (!environmentSlug) {
+      setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
+      return;
+    }
     setVerifying(true);
     setStatusMsg(null);
     setVerifyResult(null);
@@ -301,6 +321,17 @@ function ProblemEditorInner() {
 
   const handleSaveProblem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingIsBank) {
+      setStatusMsg({
+        ok: false,
+        text: 'Đề thuộc ngân hàng đề (problem-bank/) không thể chỉnh sửa hoặc ghi đè từ giao diện web.',
+      });
+      return;
+    }
+    if (!environmentSlug) {
+      setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
+      return;
+    }
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -364,6 +395,8 @@ function ProblemEditorInner() {
     setTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
   };
 
+  const customEnvironments = environments.filter((e) => Boolean(e.is_custom));
+  const editableProblems = problems.filter((p) => !p.is_bank);
   const selectedEnv = environments.find((e) => e.slug === environmentSlug);
 
   return (
@@ -417,7 +450,7 @@ function ProblemEditorInner() {
                 style={{ minWidth: 260, flex: 1 }}
               >
                 <option value="">-- Tạo đề mới --</option>
-                {problems.map((p) => (
+                {editableProblems.map((p) => (
                   <option key={p.id} value={p.slug}>
                     {p.code} – {p.title}
                   </option>
@@ -434,6 +467,12 @@ function ProblemEditorInner() {
               )}
             </div>
           </div>
+
+          {editingIsBank && (
+            <div className="msg msg-error">
+              Đề <strong>{editingSlug}</strong> thuộc ngân hàng đề <code>problem-bank/</code> (chỉ xem). Để chỉnh sửa nội dung, hãy cập nhật file hoặc tạo đề mới trong môi trường tùy chỉnh.
+            </div>
+          )}
 
           {statusMsg && (
             <div className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
@@ -510,9 +549,21 @@ function ProblemEditorInner() {
                         id="p_env"
                         value={environmentSlug}
                         onChange={(e) => setEnvironmentSlug(e.target.value)}
+                        disabled={editingIsBank}
                         style={{ flex: 1 }}
+                        required
                       >
-                        {environments.map((env) => (
+                        <option value="">
+                          {customEnvironments.length === 0
+                            ? '-- Chưa có môi trường tùy chỉnh --'
+                            : '-- Chọn môi trường CSDL --'}
+                        </option>
+                        {editingIsBank && selectedEnv && !selectedEnv.is_custom && (
+                          <option value={selectedEnv.slug}>
+                            {selectedEnv.slug} – {selectedEnv.name} (ngân hàng đề)
+                          </option>
+                        )}
+                        {customEnvironments.map((env) => (
                           <option key={env.id} value={env.slug}>
                             {env.slug} – {env.name} ({env.dataset_count} bộ)
                           </option>
@@ -522,6 +573,16 @@ function ProblemEditorInner() {
                         + Môi trường
                       </button>
                     </div>
+                    {!editingIsBank && customEnvironments.length === 0 && (
+                      <span className="helptext" style={{ color: 'var(--bad)' }}>
+                        Chưa có môi trường CSDL tùy chỉnh (<code>custom_</code>). Môi trường{' '}
+                        <code>qlbh</code>, <code>qlgv</code> chỉ đọc nên cần{' '}
+                        <button type="button" className="link" onClick={() => setTab('env')}>
+                          tạo môi trường tùy chỉnh trước
+                        </button>
+                        .
+                      </span>
+                    )}
                     {selectedEnv && (
                       <span className="helptext">
                         Bảng hợp lệ: <span className="mono">{selectedEnv.allowed_tables.join(', ')}</span>
@@ -751,7 +812,11 @@ function ProblemEditorInner() {
               <button type="button" className="btn" onClick={handleVerify} disabled={verifying}>
                 <Play /> {verifying ? 'Đang chạy trên SQL Server…' : 'Chạy lời giải mẫu & kiểm tra bài sai'}
               </button>
-              <button type="submit" className="btn btn-primary" disabled={saving}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={saving || editingIsBank || !environmentSlug}
+              >
                 <Save /> {saving ? 'Đang lưu…' : editingSlug ? 'Cập nhật đề' : 'Lưu đề lên hệ thống'}
               </button>
               <button type="button" className="btn btn-ghost" onClick={() => setShowToml((v) => !v)}>
@@ -899,6 +964,7 @@ function ProblemEditorInner() {
                   <tr>
                     <th>Slug</th>
                     <th>Tên môi trường</th>
+                    <th>Loại</th>
                     <th>Các bảng</th>
                     <th className="num">Số bộ dữ liệu</th>
                   </tr>
@@ -908,6 +974,13 @@ function ProblemEditorInner() {
                     <tr key={env.id}>
                       <td className="mono">{env.slug}</td>
                       <td>{env.name}</td>
+                      <td className="small muted">
+                        {env.is_custom
+                          ? 'Tùy chỉnh (custom_)'
+                          : env.is_bank
+                            ? 'Ngân hàng đề (chỉ đọc)'
+                            : 'Mẫu hệ thống'}
+                      </td>
                       <td className="mono small">{env.allowed_tables.join(', ')}</td>
                       <td className="num">{env.dataset_count}</td>
                     </tr>

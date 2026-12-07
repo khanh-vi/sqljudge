@@ -22,7 +22,7 @@ use crate::models::{
 };
 use crate::problem_bank::{
     check_sql_parses, compile_environment, is_valid_slug, BankEnvironment, BankProblem,
-    EnvironmentCompileInput, BANK_DIALECT,
+    EnvironmentCompileInput, BANK_DIALECT, BANK_NAMESPACE_PREFIX,
 };
 use crate::sandbox_gate::SandboxKind;
 use crate::state::{read_lock, write_lock, AppState};
@@ -380,6 +380,13 @@ pub async fn list_environments(
                     })
                     .collect();
             }
+            let is_bank = datasets.iter().any(|d| {
+                d.environment_id == env.id && d.schema_namespace.starts_with(BANK_NAMESPACE_PREFIX)
+            });
+            let is_custom = datasets.iter().any(|d| {
+                d.environment_id == env.id
+                    && d.schema_namespace.starts_with(CUSTOM_NAMESPACE_PREFIX)
+            });
             let dataset_count = env_ds.len();
             EnvironmentSummaryDto {
                 id: env.id,
@@ -387,6 +394,8 @@ pub async fn list_environments(
                 name: env.name.clone(),
                 description_md: env.description_md.clone(),
                 allowed_tables: env.allowed_tables.clone(),
+                is_bank,
+                is_custom,
                 dataset_count,
                 datasets: env_ds,
             }
@@ -467,6 +476,8 @@ fn upsert_environment_in_memory(
         name: compiled.name.clone(),
         description_md: Some(compiled.description_md.clone()),
         allowed_tables: compiled.tables.clone(),
+        is_bank: false,
+        is_custom: true,
         dataset_count,
         datasets: ds_summaries,
     })
@@ -536,7 +547,7 @@ pub async fn get_problem_for_editor(
     Path(slug): Path<String>,
 ) -> Result<Json<ProblemEditorDto>, ApiError> {
     if let Some(ref db) = state.db {
-        let dto = db
+        let mut dto = db
             .get_problem_for_editor(&slug)
             .await
             .map_err(db_err)?
@@ -547,9 +558,11 @@ pub async fn get_problem_for_editor(
                     format!("Problem '{slug}' not found."),
                 )
             })?;
+        dto.is_bank = dto.is_bank || state.is_bank_problem_slug(&dto.slug);
         return Ok(Json(dto));
     }
 
+    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
     let problems = read_lock(&state.problems);
     let p = problems.get(&slug).ok_or_else(|| {
         api_error(
@@ -558,6 +571,7 @@ pub async fn get_problem_for_editor(
             format!("Problem '{slug}' not found."),
         )
     })?;
+    let is_bank = state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
     let wrong_map = read_lock(&state.problem_wrong_solutions);
     let wrong_solutions = wrong_map.get(&p.id).cloned().unwrap_or_default();
 
@@ -581,6 +595,7 @@ pub async fn get_problem_for_editor(
         slug: p.slug.clone(),
         title: p.title.clone(),
         environment_slug: p.environment_slug.clone(),
+        is_bank,
         difficulty: p.difficulty.clone(),
         mode: p.mode,
         statement_md: p.statement_md.clone(),
@@ -853,6 +868,7 @@ async fn save_problem_inner(
     payload: ProblemDraftRequest,
     forced_slug: Option<&str>,
 ) -> Result<ProblemEditorDto, ApiError> {
+    let allow_overwrite = forced_slug.is_some();
     let mut payload = payload;
     if let Some(s) = forced_slug {
         payload.slug = s.to_string();
@@ -867,6 +883,7 @@ async fn save_problem_inner(
     })?;
 
     let draft = validate_draft(payload, env.allowed_tables.clone(), true)?;
+    let is_bank_slug = state.is_bank_problem_slug(&draft.slug);
 
     if let Some(ref db) = state.db {
         return match db
@@ -889,6 +906,8 @@ async fn save_problem_inner(
                 draft.check_query.as_deref(),
                 &draft.wrong_solutions,
                 subadmin_id,
+                is_bank_slug,
+                allow_overwrite,
             )
             .await
             .map_err(db_err)?
@@ -905,7 +924,31 @@ async fn save_problem_inner(
         };
     }
 
+    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
     let mut problems = write_lock(&state.problems);
+    let existing_in_bank_env = problems
+        .get(&draft.slug)
+        .is_some_and(|p| bank_envs.contains(&p.environment_id));
+    if bank_envs.contains(&env.id) || is_bank_slug || existing_in_bank_env {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "BANK_PROBLEM_PROTECTED",
+            format!(
+                "Problem '{}' or environment '{}' belongs to problem-bank/ and cannot be modified from the web editor.",
+                draft.slug, draft.environment_slug
+            ),
+        ));
+    }
+    if !allow_overwrite && problems.contains_key(&draft.slug) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "PROBLEM_SLUG_EXISTS",
+            format!(
+                "Problem slug '{}' already exists; use PUT /api/v1/subadmin/problems/{} to update it.",
+                draft.slug, draft.slug
+            ),
+        ));
+    }
     let code_conflict = problems
         .values()
         .any(|p| p.code.eq_ignore_ascii_case(&draft.code) && p.slug != draft.slug);
@@ -994,6 +1037,7 @@ async fn save_problem_inner(
         slug: draft.slug,
         title: draft.title,
         environment_slug: draft.environment_slug,
+        is_bank: false,
         difficulty: draft.difficulty,
         mode: draft.mode,
         statement_md: draft.statement_md,
@@ -1011,7 +1055,7 @@ async fn save_problem_inner(
     })
 }
 
-/// POST /api/v1/subadmin/problems — create (or upsert by slug) a teacher-authored problem.
+/// POST /api/v1/subadmin/problems — create a new teacher-authored problem (rejects duplicate slugs with 409).
 pub async fn create_problem(
     State(state): State<AppState>,
     subadmin: SubadminUser,

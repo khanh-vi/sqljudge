@@ -1,0 +1,10 @@
+code = "QLBH-07"
+title = "Doanh thu bán hàng theo từng năm"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["group-by", "aggregate", "order-by", "date"]
+source = "QlyBanHang III.41"
+
+[judge]
+order = "exact"

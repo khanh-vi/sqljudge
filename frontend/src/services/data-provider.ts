@@ -429,6 +429,8 @@ export class MockDataProvider implements DataProvider {
     name: meta.environment_name,
     description_md: '',
     allowed_tables: meta.tables.map((t) => t.name),
+    is_bank: false,
+    is_custom: false,
     dataset_count: 2,
     datasets: [
       { id: i * 10 + 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 50 },
@@ -461,6 +463,8 @@ export class MockDataProvider implements DataProvider {
       name: input.name.trim(),
       description_md: input.description_md ?? '',
       allowed_tables: ['CUSTOM_TABLE'],
+      is_bank: false,
+      is_custom: true,
       dataset_count: 1 + input.hidden_patches.filter((h) => h.sql.trim()).length,
       datasets: [
         { id: 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 100 },
@@ -482,6 +486,7 @@ export class MockDataProvider implements DataProvider {
       slug: p.slug,
       title: p.title,
       environment_slug: p.environment_slug,
+      is_bank: Boolean(p.is_bank),
       difficulty: p.difficulty,
       mode: p.mode,
       statement_md: p.statement_md,
@@ -515,8 +520,7 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
-    await sleep(60);
+  private async upsertMockProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
     const id = mockProblems.reduce((m, p) => Math.max(m, p.id), 0) + 1;
     this.mockEditorMeta[input.slug] = {
       float_epsilon: input.float_epsilon,
@@ -552,8 +556,17 @@ export class MockDataProvider implements DataProvider {
     return (await this.getProblemForEditor(input.slug)) as ProblemEditorDetail;
   }
 
+  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    await sleep(60);
+    if (mockProblems.some((x) => x.slug === input.slug)) {
+      throw new Error(`Problem slug '${input.slug}' already exists.`);
+    }
+    return this.upsertMockProblem(input);
+  }
+
   async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
-    return this.createProblem({ ...input, slug });
+    await sleep(60);
+    return this.upsertMockProblem({ ...input, slug });
   }
 }
 

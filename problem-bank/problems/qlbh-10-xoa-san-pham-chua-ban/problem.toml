@@ -1,0 +1,10 @@
+code = "QLBH-10"
+title = "Xóa sản phẩm chưa từng được bán"
+environment = "qlbh"
+difficulty = "easy"
+mode = "dml"
+tags = ["delete", "not-exists"]
+source = "QlyBanHang II.6"
+
+[judge]
+check_query = "SELECT MASP, TENSP, GIA FROM SANPHAM"

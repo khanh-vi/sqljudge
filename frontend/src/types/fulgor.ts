@@ -164,6 +164,8 @@ export interface Problem {
   accepted_count: number;
   submission_count: number;
   is_solved?: boolean;
+  /** True when the problem comes from `problem-bank/` and is read-only from the web editor. */
+  is_bank?: boolean;
   /** Loại SQL đề có dữ liệu chấm. Không có (dữ liệu mẫu, server cũ) thì coi như làm được mọi loại. */
   supported_dialects?: SqlDialect[];
 }
@@ -338,6 +340,8 @@ export interface EnvironmentSummary {
   name: string;
   description_md?: string;
   allowed_tables: string[];
+  is_bank?: boolean;
+  is_custom?: boolean;
   dataset_count: number;
   datasets: DatasetSummary[];
 }
@@ -388,6 +392,7 @@ export interface ProblemEditorDetail {
   slug: string;
   title: string;
   environment_slug: string;
+  is_bank?: boolean;
   difficulty: ProblemDifficulty;
   mode: ProblemMode;
   statement_md: string;

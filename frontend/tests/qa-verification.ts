@@ -55,7 +55,7 @@ async function runQaSuite() {
     data_sql: 'INSERT INTO T VALUES (1);',
     hidden_patches: [{ name: 'p1', sql: 'INSERT INTO T VALUES (2);' }],
   });
-  assert(savedEnv.slug === 'qlkh-qa' && savedEnv.dataset_count === 2, 'saveEnvironment stores custom environment & datasets');
+  assert(savedEnv.slug === 'qlkh-qa' && savedEnv.dataset_count === 2 && savedEnv.is_custom === true, 'saveEnvironment stores custom environment & datasets');
 
   const draftVerify = await provider.verifyProblemDraft({
     code: 'QA-ED-01',
@@ -92,6 +92,29 @@ async function runQaSuite() {
     wrong_solutions: [{ name: 'bad', sql_code: 'SELECT 999;' }],
   });
   assert(savedProb.slug === 'qa-ed-01-test' && savedProb.wrong_solutions.length === 1, 'createProblem persists editable problem & wrong solutions');
+
+  let dupRejected = false;
+  try {
+    await provider.createProblem({
+      code: 'QA-ED-02',
+      slug: 'qa-ed-01-test',
+      title: 'Duplicate Slug',
+      environment_slug: 'qlkh-qa',
+      difficulty: 'easy',
+      mode: 'query_only',
+      statement_md: 'Select ID from T.',
+      strict_order: false,
+      float_epsilon: 1e-6,
+      time_limit_ms: 2000,
+      forbidden_ast_keywords: [],
+      tags: ['select'],
+      solution_sql: 'SELECT ID FROM T;',
+      wrong_solutions: [],
+    });
+  } catch {
+    dupRejected = true;
+  }
+  assert(dupRejected, 'createProblem rejects duplicate slug instead of silently overwriting');
 
   // Test 2: Database Schema Metadata & ERD Integrity
   console.log('\n--- Test Suite 2: Schema Metadata & ERD Integrity ---');

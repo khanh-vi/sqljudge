@@ -84,6 +84,9 @@ pub struct ProblemScoreboardCell {
     pub is_first_to_solve: Option<bool>,
     pub frozen_attempts: Option<i32>,
     pub submitted_after_freeze: Option<bool>,
+    /// Best score reached before the freeze (used to mask the student view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_freeze_score: Option<i32>,
 }
 
 /// User contest standing record.
@@ -219,6 +222,8 @@ pub struct EnvironmentSummaryDto {
     pub name: String,
     pub description_md: Option<String>,
     pub allowed_tables: Vec<String>,
+    pub is_bank: bool,
+    pub is_custom: bool,
     pub dataset_count: usize,
     pub datasets: Vec<DatasetSummaryDto>,
 }
@@ -238,6 +243,7 @@ pub struct ProblemEditorDto {
     pub slug: String,
     pub title: String,
     pub environment_slug: String,
+    pub is_bank: bool,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,

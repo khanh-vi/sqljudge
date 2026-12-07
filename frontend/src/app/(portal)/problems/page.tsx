@@ -199,7 +199,7 @@ function ProblemList() {
                       <td><DifficultyBadge value={p.difficulty} /></td>
                       <td className="num hide-sm ac-rate">
                         {p.submission_count ? `${Math.round((p.accepted_count / p.submission_count) * 100)}%` : <span className="muted">–</span>}
-                        {teacher && (
+                        {teacher && !p.is_bank && (
                           <Link
                             href={`/problems/editor?slug=${encodeURIComponent(p.slug)}`}
                             className="btn btn-ghost btn-sm"

@@ -1299,3 +1299,386 @@ async fn teacher_problem_and_environment_editor_lifecycle() {
     let update_json = json_body(update_res).await;
     assert_eq!(update_json["title"], "Khach hang VIP (Updated)");
 }
+
+#[tokio::test]
+async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_post_slug() {
+    let app = setup_test_app_with_problem_bank();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // Create a custom environment so the teacher has a valid target alongside bank envs.
+    let (status, env_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-custom",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(env_json["is_bank"], false);
+    assert_eq!(env_json["is_custom"], true);
+
+    let (status, envs_json) = send_json(&app, "GET", "/api/v1/environments", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let qlbh_env = envs_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["slug"] == "qlbh")
+        .unwrap();
+    assert_eq!(qlbh_env["is_bank"], true);
+    assert_eq!(qlbh_env["is_custom"], false);
+
+    // 1. Creating a problem inside a problem-bank environment (`qlbh`) -> 409
+    let bank_draft = serde_json::json!({
+        "code": "QLBH-99",
+        "slug": "qlbh-99-custom",
+        "title": "Thu tao de trong qlbh",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MASP.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(bank_draft),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 2. Updating a `problem-bank/` problem (`qlbh-01-...`) -> 409 (both on qlbh and custom env)
+    let edit_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Sua de ngan hang",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(edit_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    let move_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Chuyen de ngan hang sang custom",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(move_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 3. POST rejects duplicate slug with 409; PUT updates the existing custom problem
+    let custom_draft = serde_json::json!({
+        "code": "QLKH-01",
+        "slug": "qlkh-01-dup-check",
+        "title": "De custom 1",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(custom_draft.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut dup_post = custom_draft.clone();
+    dup_post["code"] = serde_json::json!("QLKH-02");
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(dup_post),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "PROBLEM_SLUG_EXISTS");
+
+    let mut put_update = custom_draft;
+    put_update["title"] = serde_json::json!("De custom 1 (PUT)");
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlkh-01-dup-check",
+        &token,
+        Some(put_update),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["title"], "De custom 1 (PUT)");
+}
+
+// ---------------------------------------------------------------------------
+// Contest validation and submission gate
+// ---------------------------------------------------------------------------
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let body = match body {
+        Some(v) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let res = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+fn running_contest_payload(slug: &str) -> serde_json::Value {
+    let start = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let end = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    serde_json::json!({
+        "title": "Gate Test",
+        "slug": slug,
+        "rule_type": "icpc",
+        "allowed_dialects": ["sqlite"],
+        "start_time": start,
+        "end_time": end,
+        "penalty_minutes": 20,
+        "problem_ids": [1]
+    })
+}
+
+#[tokio::test]
+async fn create_contest_rejects_invalid_input() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let mut bad_freeze = running_contest_payload("bad-freeze");
+    bad_freeze["freeze_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339());
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(bad_freeze)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_FREEZE_TIME");
+
+    let mut no_problems = running_contest_payload("no-problems");
+    no_problems["problem_ids"] = serde_json::json!([]);
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(no_problems)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "NO_PROBLEMS");
+
+    let mut dup = running_contest_payload("dup-problems");
+    dup["problem_ids"] = serde_json::json!([1, 1]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(dup)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "DUPLICATE_PROBLEM");
+
+    let mut unknown = running_contest_payload("unknown-problem");
+    unknown["problem_ids"] = serde_json::json!([987_654]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(unknown)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "UNKNOWN_PROBLEM");
+
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("Bad Slug!")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_SLUG");
+
+    let mut zero_points = running_contest_payload("zero-points");
+    zero_points["rule_type"] = serde_json::json!("ioi");
+    zero_points["problem_customizations"] =
+        serde_json::json!({ "1": { "label": "A", "points": 0 } });
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(zero_points)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_POINTS");
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("dup-slug")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("dup-slug")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "CONTEST_SLUG_EXISTS");
+}
+
+#[tokio::test]
+async fn contest_reports_privacy_mode() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let mut with_pw = running_contest_payload("privacy-password");
+    with_pw["access_password"] = serde_json::json!("Room-Password-2026");
+    let (status, _) = send_json(&app, "POST", "/api/v1/contests", &token, Some(with_pw)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/privacy-password",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(json["privacy_mode"], "password");
+    assert_eq!(json["requires_password"], true);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("privacy-public")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/privacy-public", &token, None).await;
+    assert_eq!(json["privacy_mode"], "public");
+    assert_eq!(json["requires_password"], false);
+
+    let mut bad_class = running_contest_payload("privacy-bad-class");
+    bad_class["class_code"] = serde_json::json!("NO.SUCH.CLASS");
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(bad_class)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "CLASS_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn contest_submission_gate_checks_contest_problem_and_dialect() {
+    let app = setup_test_app();
+    let organizer = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &organizer,
+        Some(running_contest_payload("gate-contest")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let contest_id = json["contestId"].as_i64().unwrap();
+
+    // One student per case: the per-user rate limit allows a burst of 2.
+    let cases = [
+        // (problem_id, dialect, contest_id, expected status, expected error code)
+        (
+            1,
+            "sqlite",
+            999_999,
+            StatusCode::NOT_FOUND,
+            Some("CONTEST_NOT_FOUND"),
+        ),
+        (
+            2,
+            "sqlite",
+            contest_id,
+            StatusCode::BAD_REQUEST,
+            Some("PROBLEM_NOT_IN_CONTEST"),
+        ),
+        (
+            1,
+            "postgres",
+            contest_id,
+            StatusCode::BAD_REQUEST,
+            Some("DIALECT_NOT_ALLOWED_IN_CONTEST"),
+        ),
+        (1, "sqlite", contest_id, StatusCode::OK, None),
+    ];
+    for (idx, (problem_id, dialect, cid, expected_status, expected_code)) in
+        cases.into_iter().enumerate()
+    {
+        let user_id = 770 + i64::try_from(idx).unwrap();
+        let member = create_jwt(user_id, &format!("gate_student_{idx}"), UserRole::Member).unwrap();
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/api/v1/contests/gate-contest/join",
+            &member,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/submissions",
+            &member,
+            Some(serde_json::json!({
+                "problem_id": problem_id, "dialect": dialect, "contest_id": cid,
+                "source_code": "SELECT id, name, department, salary FROM Employees"
+            })),
+        )
+        .await;
+        assert_eq!(status, expected_status, "case {idx}: {json}");
+        if let Some(code) = expected_code {
+            assert_eq!(json["error_code"], code, "case {idx}");
+        }
+    }
+}

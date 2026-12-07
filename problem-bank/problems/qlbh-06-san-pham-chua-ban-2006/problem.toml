@@ -1,0 +1,7 @@
+code = "QLBH-06"
+title = "Sản phẩm chưa từng được bán trong năm 2006"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["not-exists", "subquery", "date"]
+source = "QlyBanHang III.14"

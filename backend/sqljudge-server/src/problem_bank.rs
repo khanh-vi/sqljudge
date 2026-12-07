@@ -1207,8 +1207,14 @@ fn build_schema_metadata(
 // Installing
 // ---------------------------------------------------------------------------
 
+fn record_bank_slugs(state: &AppState, bank: &ProblemBank) {
+    let mut slugs = write_lock(&state.bank_problem_slugs);
+    *slugs = bank.problems.iter().map(|p| p.slug.clone()).collect();
+}
+
 /// Writes the bank to Postgres when the server has one, otherwise into the in-memory stores.
 pub async fn install(state: &AppState, bank: &ProblemBank) -> Result<(), String> {
+    record_bank_slugs(state, bank);
     if let Some(ref db) = state.db {
         db.sync_problem_bank(bank).await
     } else {
@@ -1219,6 +1225,7 @@ pub async fn install(state: &AppState, bank: &ProblemBank) -> Result<(), String>
 
 /// In-memory variant used when `DATABASE_URL` is unset (local runs and server tests).
 pub fn install_in_memory(state: &AppState, bank: &ProblemBank) {
+    record_bank_slugs(state, bank);
     let mut environments = write_lock(&state.environments);
     let mut datasets = write_lock(&state.datasets);
     let mut problems = write_lock(&state.problems);

@@ -97,6 +97,7 @@ pub struct ProblemDetailDto {
     pub slug: String,
     pub title: String,
     pub environment_slug: String,
+    pub is_bank: bool,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,
@@ -117,13 +118,14 @@ pub struct ProblemDetailDto {
 }
 
 impl ProblemDetailDto {
-    fn new(p: &ProblemRecord, supported_dialects: Vec<Dialect>) -> Self {
+    fn new(p: &ProblemRecord, supported_dialects: Vec<Dialect>, is_bank: bool) -> Self {
         Self {
             id: p.id,
             code: p.code.clone(),
             slug: p.slug.clone(),
             title: p.title.clone(),
             environment_slug: p.environment_slug.clone(),
+            is_bank,
             difficulty: p.difficulty.clone(),
             mode: p.mode,
             statement_md: p.statement_md.clone(),
@@ -214,11 +216,14 @@ pub async fn list_problems(
         .dialects_by_environment()
         .await
         .map_err(database_error)?;
+    let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
     let list: Vec<ProblemDetailDto> = records
         .iter()
         .map(|p| {
             let supported = dialects.get(&p.environment_id).cloned().unwrap_or_default();
-            ProblemDetailDto::new(p, supported)
+            let is_bank =
+                bank_envs.contains(&p.environment_id) || state.is_bank_problem_slug(&p.slug);
+            ProblemDetailDto::new(p, supported, is_bank)
         })
         .collect();
     Ok(Json(list))
@@ -252,7 +257,10 @@ pub async fn get_problem(
         .dialects_for_environment(problem.environment_id)
         .await
         .map_err(database_error)?;
-    Ok(Json(ProblemDetailDto::new(&problem, supported)))
+    let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
+    let is_bank =
+        bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
+    Ok(Json(ProblemDetailDto::new(&problem, supported, is_bank)))
 }
 
 /// GET /api/v1/environments/:slug/schema — database schema metadata & sample rows.
