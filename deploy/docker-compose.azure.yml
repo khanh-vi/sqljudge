@@ -1,0 +1,11 @@
+# Ghi đè để server chấm T-SQL trên Azure SQL thay cho SQL Server trong Docker.
+# Chuỗi kết nối (có mật khẩu) đặt trong deploy/.env, không ghi vào file này.
+#
+# Chạy từ thư mục gốc repo:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.azure.yml up -d server
+services:
+  server:
+    environment:
+      MSSQL_CONNECTION_STRING: ${AZURE_MSSQL_CONNECTION_STRING:?Đặt AZURE_MSSQL_CONNECTION_STRING trong deploy/.env}
+      # Không giữ kết nối rảnh để database miễn phí được tự tạm dừng.
+      MSSQL_POOL_MIN_IDLE: "0"

@@ -290,14 +290,9 @@ impl AppState {
         spec
     }
 
-    pub async fn record_contest_standing_in_memory(
-        &self,
-        contest_id: i64,
-        user_id: i64,
-        problem_id: i64,
-        verdict: Verdict,
-        submitted_at: DateTime<Utc>,
-    ) {
+    /// Rebuilds one contestant's standing row from all of their contest
+    /// submissions (in-memory mode). See [`crate::scoring`] for the rules.
+    pub async fn record_contest_standing_in_memory(&self, contest_id: i64, user_id: i64) {
         let contest_opt = {
             let contests = read_lock(&self.contests);
             contests.values().find(|c| c.id == contest_id).cloned()
@@ -305,17 +300,47 @@ impl AppState {
         let Some(contest) = contest_opt else {
             return;
         };
-        let label_pts = {
+        let problems: HashMap<i64, crate::scoring::ScoringProblem> = {
             let cp = read_lock(&self.contest_problems);
-            cp.get(&contest_id).and_then(|list| {
-                list.iter()
-                    .find(|(pid, _, _, _, _)| *pid == problem_id)
-                    .map(|(_, lbl, _, _, pts)| (lbl.clone(), *pts))
-            })
+            cp.get(&contest_id)
+                .map(|list| {
+                    list.iter()
+                        .map(|(pid, lbl, _, _, pts)| {
+                            (
+                                *pid,
+                                crate::scoring::ScoringProblem {
+                                    label: lbl.clone(),
+                                    points: *pts,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
         };
-        let Some((label, points)) = label_pts else {
-            return;
+        let subs: Vec<crate::scoring::ScoredSubmission> = {
+            let all = read_lock(&self.submissions);
+            all.iter()
+                .filter(|s| s.contest_id == Some(contest_id) && s.user_id == user_id)
+                .map(|s| crate::scoring::ScoredSubmission {
+                    id: s.id,
+                    problem_id: s.problem_id,
+                    verdict: s.verdict,
+                    passed_test_count: i64::try_from(s.passed_test_count).unwrap_or(0),
+                    total_test_count: i64::try_from(s.total_test_count).unwrap_or(0),
+                    submitted_at: s.created_at,
+                })
+                .collect()
         };
+        let scoring_contest = crate::scoring::ScoringContest {
+            rule: contest.rule_type,
+            start_time: contest.start_time,
+            freeze_time: contest.freeze_time,
+            penalty_minutes: contest.penalty_minutes,
+        };
+        let breakdown = crate::scoring::build_breakdown(&scoring_contest, &problems, &subs);
+        let (total_score, total_penalty_sec) =
+            crate::scoring::totals(contest.rule_type, &breakdown, false);
 
         let user_opt = {
             let users = read_lock(&self.users);
@@ -326,80 +351,23 @@ impl AppState {
             None => (format!("user_{user_id}"), None, format!("User {user_id}")),
         };
 
-        let after_freeze = contest.freeze_time.is_some_and(|ft| submitted_at >= ft);
-        let elapsed_sec = (submitted_at - contest.start_time).num_seconds().max(0);
-
         let mut standings_map = write_lock(&self.contest_standings);
         let rows = standings_map.entry(contest.slug.clone()).or_default();
-
-        let pos = match rows.iter().position(|r| r.user_id == user_id) {
-            Some(i) => i,
-            None => {
-                rows.push(ContestStandingRecord {
-                    rank: rows.len() + 1,
-                    user_id,
-                    username,
-                    student_code,
-                    full_name,
-                    total_score: 0,
-                    total_penalty_sec: 0,
-                    problem_breakdown: HashMap::new(),
-                });
-                rows.len() - 1
-            }
+        let new_row = ContestStandingRecord {
+            rank: 0,
+            user_id,
+            username,
+            student_code,
+            full_name,
+            total_score,
+            total_penalty_sec,
+            problem_breakdown: breakdown,
         };
-
-        let row = &mut rows[pos];
-        let cell = row
-            .problem_breakdown
-            .entry(label)
-            .or_insert(ProblemScoreboardCell {
-                status: "unattempted".to_string(),
-                attempts: 0,
-                penalty_minutes: 0,
-                score: 0,
-                solved_time_sec: None,
-                is_first_to_solve: None,
-                frozen_attempts: None,
-                submitted_after_freeze: None,
-            });
-
-        if cell.status != "accepted" {
-            cell.attempts += 1;
-            if after_freeze {
-                cell.submitted_after_freeze = Some(true);
-                cell.frozen_attempts = Some(cell.frozen_attempts.unwrap_or(0) + 1);
-            }
-            if verdict == Verdict::Accepted {
-                cell.status = "accepted".to_string();
-                cell.score = points;
-                cell.solved_time_sec = Some(elapsed_sec);
-                cell.penalty_minutes =
-                    ((elapsed_sec / 60) as i32) + (cell.attempts - 1) * contest.penalty_minutes;
-            } else {
-                cell.status = "rejected".to_string();
-            }
+        match rows.iter().position(|r| r.user_id == user_id) {
+            Some(i) => rows[i] = new_row,
+            None => rows.push(new_row),
         }
-
-        let mut solved = 0i32;
-        let mut penalty_sec = 0i64;
-        for c in row.problem_breakdown.values() {
-            if c.status == "accepted" {
-                solved += 1;
-                penalty_sec += i64::from(c.penalty_minutes) * 60;
-            }
-        }
-        row.total_score = solved;
-        row.total_penalty_sec = penalty_sec;
-
-        rows.sort_by(|a, b| {
-            b.total_score
-                .cmp(&a.total_score)
-                .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
-        });
-        for (i, r) in rows.iter_mut().enumerate() {
-            r.rank = i + 1;
-        }
+        crate::scoring::sort_and_rank(rows);
     }
 
     fn seed_initial_data(&self) {
@@ -926,6 +894,7 @@ impl AppState {
                     is_first_to_solve: Some(true),
                     frozen_attempts: None,
                     submitted_after_freeze: Some(false),
+                    pre_freeze_score: None,
                 },
             );
             breakdown_1.insert(
@@ -939,6 +908,7 @@ impl AppState {
                     is_first_to_solve: None,
                     frozen_attempts: Some(1),
                     submitted_after_freeze: Some(true),
+                    pre_freeze_score: Some(0),
                 },
             );
 
