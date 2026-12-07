@@ -49,7 +49,34 @@ pub struct ContestListDto {
     pub is_published: bool,
     pub is_joined: bool,
     pub status: String, // "UPCOMING" | "RUNNING" | "FROZEN" | "ENDED"
+    /// "public" | "password" | "classroom": who may join.
+    pub privacy_mode: String,
+    /// True when joining needs the contest password.
+    pub requires_password: bool,
+    /// Class whose students may join (classroom contests only).
+    pub class_id: Option<i64>,
     pub problems: Vec<ContestProblemDto>,
+}
+
+fn contest_privacy_mode(c: &ContestRecord) -> &'static str {
+    if c.access_password_hash.is_some() {
+        "password"
+    } else if c.class_id.is_some() {
+        "classroom"
+    } else {
+        "public"
+    }
+}
+
+fn contest_error(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(serde_json::json!({ "error_code": code, "message": message })),
+    )
 }
 
 /// Helper to optionally extract auth user from headers if present.
@@ -81,7 +108,10 @@ fn compute_contest_status(c: &ContestRecord, now: DateTime<Utc>) -> String {
     }
 }
 
-async fn load_contest_problem_dtos(state: &AppState, contest_id: i64) -> Vec<ContestProblemDto> {
+pub(crate) async fn load_contest_problem_dtos(
+    state: &AppState,
+    contest_id: i64,
+) -> Vec<ContestProblemDto> {
     let tuples = if let Some(ref db) = state.db {
         db.get_contest_problems(contest_id)
             .await
@@ -155,6 +185,9 @@ pub async fn list_contests(
             is_published: c.is_published,
             is_joined,
             status: compute_contest_status(&c, now),
+            privacy_mode: contest_privacy_mode(&c).to_string(),
+            requires_password: c.access_password_hash.is_some(),
+            class_id: c.class_id,
             problems,
         });
     }
@@ -239,6 +272,9 @@ pub async fn get_contest(
         is_published: contest.is_published,
         is_joined,
         status: compute_contest_status(&contest, now),
+        privacy_mode: contest_privacy_mode(&contest).to_string(),
+        requires_password: contest.access_password_hash.is_some(),
+        class_id: contest.class_id,
         problems,
     }))
 }
@@ -263,6 +299,9 @@ pub struct CreateContestRequest {
     pub problem_ids: Vec<i64>,
     pub access_password: Option<String>,
     pub problem_customizations: Option<HashMap<i64, ProblemCustomizationInput>>,
+    /// Restrict the contest to the students of this class.
+    #[serde(default)]
+    pub class_code: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -330,6 +369,115 @@ pub async fn create_contest(
         ),
         None => None,
     };
+    if let Some(freeze) = freeze_time {
+        if freeze <= start_time || freeze >= end_time {
+            return Err(contest_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_FREEZE_TIME",
+                "freeze_time must be after start_time and before end_time.",
+            ));
+        }
+    }
+
+    let slug = payload.slug.trim().to_string();
+    let slug_ok = (3..=120).contains(&slug.len())
+        && slug
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+    if !slug_ok {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_SLUG",
+            "slug must be 3-120 characters: lowercase letters, digits and '-'.",
+        ));
+    }
+    if payload.title.trim().is_empty() {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_TITLE",
+            "title must not be empty.",
+        ));
+    }
+    if payload.problem_ids.is_empty() {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "NO_PROBLEMS",
+            "A contest needs at least one problem.",
+        ));
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    if !payload.problem_ids.iter().all(|id| seen_ids.insert(*id)) {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "DUPLICATE_PROBLEM",
+            "Each problem can appear only once in a contest.",
+        ));
+    }
+    for pid in &payload.problem_ids {
+        match state.load_problem_by_id(*pid).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(contest_error(
+                    StatusCode::BAD_REQUEST,
+                    "UNKNOWN_PROBLEM",
+                    &format!("Problem {pid} does not exist."),
+                ));
+            }
+            Err(e) => {
+                return Err(contest_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e,
+                ));
+            }
+        }
+    }
+    if let Some(custom) = payload.problem_customizations.as_ref() {
+        if custom.values().any(|c| c.points <= 0) {
+            return Err(contest_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_POINTS",
+                "Problem points must be greater than 0.",
+            ));
+        }
+    }
+
+    let has_password = payload
+        .access_password
+        .as_deref()
+        .is_some_and(|p| !p.trim().is_empty());
+    let class_code = payload
+        .class_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    if has_password && class_code.is_some() {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PRIVACY",
+            "Choose either a password or a class, not both.",
+        ));
+    }
+    let class_id = match class_code {
+        None => None,
+        Some(code) => {
+            let found = if let Some(ref db) = state.db {
+                db.get_class_id_by_code(code).await.map_err(|e| {
+                    contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
+                })?
+            } else {
+                let classes = crate::state::read_lock(&state.classes);
+                classes.iter().find(|c| c.code == code).map(|c| c.id)
+            };
+            Some(found.ok_or_else(|| {
+                contest_error(
+                    StatusCode::BAD_REQUEST,
+                    "CLASS_NOT_FOUND",
+                    &format!("Class '{code}' does not exist."),
+                )
+            })?)
+        }
+    };
 
     let access_password_hash = match payload
         .access_password
@@ -362,11 +510,22 @@ pub async fn create_contest(
         let pts = cust.map(|c| c.points).unwrap_or(100);
         problems_with_labels.push((*pid, label, pts));
     }
+    let mut seen_labels = std::collections::HashSet::new();
+    if !problems_with_labels
+        .iter()
+        .all(|(_, label, _)| seen_labels.insert(label.trim().to_string()))
+    {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "DUPLICATE_LABEL",
+            "Problem labels must be unique.",
+        ));
+    }
 
-    let slug = payload.slug.trim().to_string();
     let penalty_minutes = payload.penalty_minutes.unwrap_or(20).max(0);
     let dialects = if payload.allowed_dialects.is_empty() {
-        vec![Dialect::Sqlite, Dialect::Postgres, Dialect::Mssql]
+        // The UI only offers T-SQL; SQLite/Postgres must be asked for explicitly.
+        vec![Dialect::Mssql]
     } else {
         payload.allowed_dialects
     };
@@ -385,14 +544,24 @@ pub async fn create_contest(
             access_password_hash.as_deref(),
             true,
             subadmin.0.id,
+            class_id,
             &problems_with_labels,
         )
         .await
         .map_err(|e| {
-            (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error_code": "CONTEST_CREATE_FAILED", "message": e })),
-            )
+            if e == crate::db::CONTEST_SLUG_EXISTS {
+                contest_error(
+                    StatusCode::CONFLICT,
+                    "CONTEST_SLUG_EXISTS",
+                    &format!("Contest '{slug}' already exists."),
+                )
+            } else {
+                contest_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "CONTEST_CREATE_FAILED",
+                    &e,
+                )
+            }
         })?
     } else {
         let mut contests = crate::state::write_lock(&state.contests);
@@ -413,7 +582,7 @@ pub async fn create_contest(
                 slug: slug.clone(),
                 title: payload.title.trim().to_string(),
                 description_md: payload.description_md,
-                class_id: None,
+                class_id,
                 rule_type: payload.rule_type,
                 allowed_dialects: dialects,
                 start_time,
@@ -485,6 +654,28 @@ pub async fn join_contest(
                         "message": "Invalid or missing contest access password."
                     })),
                 ));
+            }
+        }
+    }
+
+    if !bypass_pw {
+        if let Some(class_id) = contest.class_id {
+            // In-memory mode keeps no class membership list, so only the
+            // database path can enforce this.
+            if let Some(ref db) = state.db {
+                let allowed = db
+                    .is_class_member_or_instructor(class_id, auth_user.id)
+                    .await
+                    .map_err(|e| {
+                        contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
+                    })?;
+                if !allowed {
+                    return Err(contest_error(
+                        StatusCode::FORBIDDEN,
+                        "NOT_IN_CONTEST_CLASS",
+                        "This contest is only open to students of its class.",
+                    ));
+                }
             }
         }
     }
@@ -610,45 +801,16 @@ async fn compute_standings_for_viewer(
     };
 
     let final_standings = if is_in_freeze && !is_god_view {
-        let mut masked: Vec<ContestStandingRecord> = raw_standings
-            .into_iter()
-            .map(|mut row| {
-                let mut pre_freeze_score = 0i32;
-                let mut pre_freeze_penalty = 0i64;
-
-                for cell in row.problem_breakdown.values_mut() {
-                    if cell.submitted_after_freeze == Some(true) {
-                        cell.status = "frozen".to_string();
-                        cell.frozen_attempts = Some(cell.attempts);
-                        cell.score = 0;
-                        cell.solved_time_sec = None;
-                        cell.is_first_to_solve = None;
-                    } else if cell.status == "accepted" {
-                        pre_freeze_score += 1;
-                        pre_freeze_penalty += i64::from(cell.penalty_minutes) * 60;
-                    }
-                }
-
-                row.total_score = pre_freeze_score;
-                row.total_penalty_sec = pre_freeze_penalty;
-                row
-            })
-            .collect();
-
-        masked.sort_by(|a, b| {
-            b.total_score
-                .cmp(&a.total_score)
-                .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
-                .then_with(|| a.user_id.cmp(&b.user_id))
-        });
-
-        for (idx, r) in masked.iter_mut().enumerate() {
-            r.rank = idx + 1;
+        let mut masked = raw_standings;
+        for row in &mut masked {
+            crate::scoring::mask_frozen_row(contest.rule_type, row);
         }
-
+        crate::scoring::sort_and_rank(&mut masked);
         masked
     } else {
-        raw_standings
+        let mut rows = raw_standings;
+        crate::scoring::sort_and_rank(&mut rows);
+        rows
     };
 
     Ok(final_standings)

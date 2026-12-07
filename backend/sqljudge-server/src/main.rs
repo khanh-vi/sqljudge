@@ -375,16 +375,7 @@ async fn run_worker_loop(
             }
 
             if let Some(cid) = job.contest_id {
-                if let Err(err) = db
-                    .upsert_contest_standing_on_submission(
-                        cid,
-                        job.user_id,
-                        job.problem.id,
-                        final_verdict,
-                        job.submitted_at,
-                    )
-                    .await
-                {
+                if let Err(err) = db.recompute_contest_standing(cid, job.user_id).await {
                     warn!("Failed to update DB contest standings: {err}");
                 }
             }
@@ -403,13 +394,7 @@ async fn run_worker_loop(
             }
             if let Some(cid) = job.contest_id {
                 state
-                    .record_contest_standing_in_memory(
-                        cid,
-                        job.user_id,
-                        job.problem.id,
-                        final_verdict,
-                        job.submitted_at,
-                    )
+                    .record_contest_standing_in_memory(cid, job.user_id)
                     .await;
             }
         }

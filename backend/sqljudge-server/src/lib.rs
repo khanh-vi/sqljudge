@@ -11,6 +11,7 @@ pub mod models;
 pub mod problem_bank;
 pub mod routes;
 pub mod sandbox_gate;
+pub mod scoring;
 pub mod security;
 pub mod state;
 pub mod warmup;
