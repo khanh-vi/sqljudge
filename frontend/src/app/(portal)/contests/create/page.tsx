@@ -32,7 +32,6 @@ export default function CreateContestPage() {
   const [end, setEnd] = React.useState('');
   const [freeze, setFreeze] = React.useState(true);
   const [freezeMinutes, setFreezeMinutes] = React.useState(30);
-  const [autoUnfreeze, setAutoUnfreeze] = React.useState(true);
   const [privacy, setPrivacy] = React.useState<'public' | 'password' | 'classroom'>('public');
   const [password, setPassword] = React.useState('');
   const [classCode, setClassCode] = React.useState('');
@@ -99,10 +98,14 @@ export default function CreateContestPage() {
     const endMs = Date.parse(end);
     if (!title.trim()) errs.push('Nhập tên kỳ thi.');
     if (!slug.trim()) errs.push('Nhập mã kỳ thi.');
+    else if (slug.trim().length < 3 || slug.trim().length > 120) errs.push('Mã kỳ thi dài từ 3 đến 120 ký tự.');
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) errs.push('Chọn thời gian bắt đầu và kết thúc.');
     else if (endMs <= startMs) errs.push('Thời gian kết thúc phải sau thời gian bắt đầu.');
     if (freeze && Number.isFinite(endMs) && freezeMinutes * 60000 >= endMs - startMs) errs.push('Thời gian đóng băng phải ngắn hơn thời lượng kỳ thi.');
     if (!order.length) errs.push('Chọn ít nhất một đề.');
+    const labels = order.map((id) => picked[id]?.label.trim() ?? '');
+    if (new Set(labels).size !== labels.length) errs.push('Nhãn đề (A, B, …) không được trùng nhau.');
+    if (ruleType === 'ioi' && order.some((id) => !((picked[id]?.points ?? 0) > 0))) errs.push('Điểm của mỗi đề phải lớn hơn 0.');
     if (!dialects.length) errs.push('Chọn ít nhất một loại SQL.');
     else {
       // Đề không có dữ liệu chấm cho loại SQL nào của kỳ thi thì thí sinh không nộp được.
@@ -131,7 +134,6 @@ export default function CreateContestPage() {
       problem_ids: order,
       is_freeze_enabled: freeze,
       freeze_minutes_before_end: freeze ? freezeMinutes : undefined,
-      auto_unfreeze: autoUnfreeze,
       privacy_mode: privacy,
       access_password: privacy === 'password' ? password : undefined,
       class_code: privacy === 'classroom' ? classCode : undefined,
@@ -210,8 +212,8 @@ export default function CreateContestPage() {
                 <label htmlFor="freeze">Đóng băng trước khi kết thúc (phút)</label>
                 <input id="freeze" type="number" min={1} value={freezeMinutes} onChange={(e) => setFreezeMinutes(Number(e.target.value))} />
               </div>
-              <div className="field field-check" style={{ alignSelf: 'end' }}>
-                <label><input type="checkbox" checked={autoUnfreeze} onChange={(e) => setAutoUnfreeze(e.target.checked)} />Tự mở băng khi kết thúc</label>
+              <div className="field" style={{ alignSelf: 'end' }}>
+                <span className="helptext">Bảng xếp hạng tự mở băng khi kỳ thi kết thúc.</span>
               </div>
             </div>
           )}
