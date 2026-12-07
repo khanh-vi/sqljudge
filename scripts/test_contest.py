@@ -36,6 +36,8 @@ STUDENT_PASSWORD = "MatKhauThiSinh-123"
 PENALTY_MINUTES = 20
 START_OFFSET_MIN = 60  # giờ bắt đầu lùi về trước lúc tạo kỳ thi
 PENDING_VERDICTS = {"Pending", "Judging"}
+# Lỗi cú pháp và lỗi của bộ chấm không tính là một lần nộp (không phạt).
+NOT_COUNTED_VERDICTS = {"SyntaxError", "SystemError"}
 
 # Server giới hạn 60 bài nộp/phút cho mỗi dải IP, mỗi người 1 bài/5 giây và 1 bài đang chấm,
 # 20 lần đăng ký hoặc đăng nhập/phút. Script tự giãn nhịp dưới các mức này.
@@ -224,6 +226,8 @@ class Sub:
     submission_id: int | None = None
     created_at: datetime | None = None
     verdict: str | None = None
+    passed: int = 0
+    total: int = 0
     skipped: str | None = None
 
 
@@ -269,21 +273,39 @@ class Cell:
     penalty_min: int = 0
     penalty_alt: set[int] = field(default_factory=set)  # giá trị chấp nhận được khi sát mốc phút
     frozen: bool = False          # nộp sau giờ đóng băng
+    score: int = 0                # IOI: điểm cao nhất
+    pre_freeze_score: int = 0     # IOI: điểm cao nhất trước giờ đóng băng
+
+
+def ioi_score(s: Sub, points: int) -> int:
+    """IOI: Accepted = đủ điểm, còn lại = điểm × số bộ test đúng / tổng số bộ test (làm tròn xuống)."""
+    if s.verdict == "Accepted":
+        return points
+    if s.total <= 0 or s.passed <= 0:
+        return 0
+    return points * min(s.passed, s.total) // s.total
 
 
 def expected_cells(contest: Contest) -> dict[str, dict[str, Cell]]:
     """{username: {label: Cell}} theo luật chuẩn, từ giờ nộp thật."""
     cells: dict[str, dict[str, Cell]] = defaultdict(dict)
-    judged = [s for s in contest.subs if s.submission_id is not None and s.verdict and s.created_at]
+    judged = [s for s in contest.subs if s.submission_id is not None and s.verdict and s.created_at
+              and s.verdict not in NOT_COUNTED_VERDICTS]
     judged.sort(key=lambda s: (s.created_at, s.submission_id))
     for s in judged:
         cell = cells[s.username].setdefault(s.label, Cell())
         if cell.status == "accepted":
-            continue  # nộp sau khi đã đúng: không tính
+            continue  # nộp sau khi đã đúng (hoặc đã đủ điểm IOI): không tính
         cell.attempts += 1
         if s.created_at >= contest.freeze:
+            if not cell.frozen:
+                cell.pre_freeze_score = cell.score
             cell.frozen = True
-        if s.verdict == "Accepted":
+        if contest.rule == "ioi":
+            points = IOI_POINTS[s.label]
+            cell.score = max(cell.score, ioi_score(s, points))
+            cell.status = "accepted" if cell.score >= points else "rejected"
+        elif s.verdict == "Accepted":
             cell.status = "accepted"
             elapsed = (s.created_at - contest.start).total_seconds()
             wrong = (cell.attempts - 1) * PENALTY_MINUTES
@@ -296,16 +318,19 @@ def expected_cells(contest: Contest) -> dict[str, dict[str, Cell]]:
 
 
 def expected_totals(rule: str, row: dict[str, Cell], frozen_view: bool) -> tuple[int, int]:
+    """ICPC: (số đề đúng, tổng phạt giây). IOI: (tổng điểm, 0).
+
+    Lúc đóng băng, sinh viên chỉ thấy phần trước đóng băng: ICPC bỏ ô bị ẩn,
+    IOI giữ điểm cao nhất đã đạt trước giờ đóng băng.
+    """
     score, penalty = 0, 0
-    for label, cell in row.items():
-        if frozen_view and cell.frozen:
-            continue
-        if cell.status == "accepted":
-            if rule == "ioi":
-                score += IOI_POINTS[label]
-            else:
-                score += 1
-                penalty += cell.penalty_min * 60
+    for cell in row.values():
+        hidden = frozen_view and cell.frozen
+        if rule == "ioi":
+            score += cell.pre_freeze_score if hidden else cell.score
+        elif not hidden and cell.status == "accepted":
+            score += 1
+            penalty += cell.penalty_min * 60
     return score, penalty
 
 
@@ -346,6 +371,8 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
             if g.get("status") != e.status or g.get("attempts") != e.attempts:
                 cell_errors.append(f"{user} {label}: mong đợi {e.status}/{e.attempts} lần, "
                                    f"server {g.get('status')}/{g.get('attempts')} lần")
+            elif contest.rule == "ioi" and g.get("score") != e.score:
+                cell_errors.append(f"{user} {label}: điểm mong đợi {e.score}, server {g.get('score')}")
             elif contest.rule == "icpc" and e.status == "accepted" and g.get("penalty_minutes") not in e.penalty_alt:
                 cell_errors.append(f"{user} {label}: phạt mong đợi {e.penalty_min} phút, "
                                    f"server {g.get('penalty_minutes')}")
@@ -401,8 +428,13 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
         return (-s, p if contest.rule == "icpc" else 0)
     server_order = [r["username"] for r in rows if r["username"] in exp_users]
     expected_keys = sorted(key(u) for u in exp_users)
-    report.check([key(u) for u in server_order] == expected_keys,
-                 f"{tag}: thứ hạng khớp kết quả tự tính (người bằng điểm xếp thứ tự nào cũng được)")
+    got_keys = [key(u) for u in server_order]
+    mismatch = [f"hạng {i + 1}: {server_order[i]} có (điểm, phạt) = {(-g[0], g[1])}, "
+                f"mong đợi {(-w[0], w[1])}"
+                for i, (g, w) in enumerate(zip(got_keys, expected_keys)) if g != w]
+    report.check(got_keys == expected_keys,
+                 f"{tag}: thứ hạng khớp kết quả tự tính (người bằng điểm xếp thứ tự nào cũng được)",
+                 "\n".join(mismatch[:12]))
 
 
 def print_top(contest: Contest, resp: object, n: int = 8) -> None:
@@ -450,6 +482,8 @@ def submit_one(api: Api, pacer: Pacer, contest: Contest, student: Student, sub: 
                 sub.created_at = parse_time(data["created_at"])
             if data.get("verdict") not in PENDING_VERDICTS:
                 sub.verdict = data.get("verdict")
+                sub.passed = int(data.get("passed_test_count") or 0)
+                sub.total = int(data.get("total_test_count") or 0)
                 return
         time.sleep(0.5)
     sub.skipped = "chấm quá 120 giây"
@@ -485,6 +519,65 @@ def sleep_until(t: datetime, label: str) -> None:
     if secs > 0:
         print(f"  Chờ {secs:.0f} giây tới {label} ({t.astimezone().strftime('%H:%M:%S')})...", flush=True)
         time.sleep(secs)
+
+
+def check_gate_and_password(api: Api, report: Report, admin_token: str, contest: Contest,
+                            students: list[Student], problem_ids: dict[str, int], prefix: str,
+                            end: datetime) -> None:
+    """Các trường hợp server phải từ chối, và kỳ thi có mật khẩu."""
+    st = students[-1]
+
+    # Một đề có thật nhưng không thuộc kỳ thi.
+    status, listing = api.call("GET", "/api/v1/problems", admin_token)
+    items = listing if isinstance(listing, list) else (listing or {}).get("items", []) if isinstance(listing, dict) else []
+    outside = next((int(p["id"]) for p in items if isinstance(p, dict) and int(p.get("id", 0)) not in problem_ids.values()), None)
+    if outside is None:
+        print("  Bỏ qua kiểm tra đề ngoài kỳ thi: không tìm được đề nào khác.")
+    else:
+        status, res = api.call_429("POST", "/api/v1/submissions", st.token, {
+            "problem_id": outside, "contest_id": contest.id, "dialect": "sqlite", "source_code": "SELECT 1;",
+        })
+        report.check(status == 400 and isinstance(res, dict) and res.get("error_code") == "PROBLEM_NOT_IN_CONTEST",
+                     "Nộp đề không thuộc kỳ thi bị từ chối (PROBLEM_NOT_IN_CONTEST)", f"HTTP {status}: {res}")
+
+    status, res = api.call_429("POST", "/api/v1/submissions", st.token, {
+        "problem_id": problem_ids["A"], "contest_id": contest.id, "dialect": "mssql",
+        "source_code": PROBLEMS["A"][1],
+    })
+    report.check(status == 400 and isinstance(res, dict) and res.get("error_code") == "DIALECT_NOT_ALLOWED_IN_CONTEST",
+                 "Nộp bằng loại SQL kỳ thi không cho phép bị từ chối (DIALECT_NOT_ALLOWED_IN_CONTEST)",
+                 f"HTTP {status}: {res}")
+
+    status, res = api.call_429("POST", "/api/v1/submissions", st.token, {
+        "problem_id": problem_ids["A"], "contest_id": 2_000_000_000, "dialect": "sqlite",
+        "source_code": PROBLEMS["A"][1],
+    })
+    report.check(status == 404 and isinstance(res, dict) and res.get("error_code") == "CONTEST_NOT_FOUND",
+                 "Nộp vào kỳ thi không tồn tại bị từ chối (CONTEST_NOT_FOUND)", f"HTTP {status}: {res}")
+
+    # Kỳ thi có mật khẩu.
+    pw_slug, pw = f"{prefix}-matkhau", "MatKhauPhongThi-2026"
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    status, created = api.call_429("POST", "/api/v1/contests", admin_token, {
+        "title": f"Kiểm thử mật khẩu {prefix}", "slug": pw_slug, "rule_type": "icpc",
+        "allowed_dialects": ["sqlite"], "start_time": (now - timedelta(minutes=5)).isoformat(),
+        "end_time": end.isoformat(), "penalty_minutes": PENALTY_MINUTES,
+        "problem_ids": [problem_ids["A"]], "access_password": pw,
+    })
+    if not report.check(status in (200, 201), "Tạo kỳ thi có mật khẩu", f"HTTP {status}: {created}"):
+        return
+    status, detail = api.call("GET", f"/api/v1/contests/{pw_slug}", st.token)
+    report.check(status == 200 and isinstance(detail, dict) and detail.get("requires_password") is True
+                 and detail.get("privacy_mode") == "password",
+                 "Kỳ thi có mật khẩu báo requires_password = true, privacy_mode = password",
+                 f"HTTP {status}: {detail}")
+    status, res = api.call_429("POST", f"/api/v1/contests/{pw_slug}/join", st.token, {})
+    report.check(status == 403 and isinstance(res, dict) and res.get("error_code") == "INVALID_CONTEST_PASSWORD",
+                 "Tham gia không có mật khẩu bị từ chối", f"HTTP {status}: {res}")
+    status, res = api.call_429("POST", f"/api/v1/contests/{pw_slug}/join", st.token, {"access_password": "sai"})
+    report.check(status == 403, "Tham gia sai mật khẩu bị từ chối", f"HTTP {status}: {res}")
+    status, res = api.call_429("POST", f"/api/v1/contests/{pw_slug}/join", st.token, {"access_password": pw})
+    report.check(status == 200, "Tham gia đúng mật khẩu thành công", f"HTTP {status}: {res}")
 
 
 def run(args: argparse.Namespace) -> Report:
@@ -593,6 +686,10 @@ def run(args: argparse.Namespace) -> Report:
     require(not join_errors, "Tham gia kỳ thi thất bại:\n" + "\n".join(join_errors[:5]))
     print(f"  {len(students)} thí sinh đã tham gia cả hai kỳ thi.")
 
+    section("3b. Cổng nộp bài và kỳ thi có mật khẩu")
+    check_gate_and_password(api, report, admin_token, contests["icpc"], list(students.values()),
+                            problem_ids, prefix, end)
+
     pacer = Pacer(SUBMIT_RATE_PER_SEC)
 
     # Trước đóng băng
@@ -643,6 +740,13 @@ def run(args: argparse.Namespace) -> Report:
     # Sau khi kết thúc
     section("7. Kiểm tra sau giờ kết thúc")
     sleep_until(max(c.end for c in contests.values()) + timedelta(seconds=3), "giờ kết thúc")
+    late_student = list(students.values())[-1]
+    status, res = api.call_429("POST", "/api/v1/submissions", late_student.token, {
+        "problem_id": problem_ids["A"], "contest_id": contests["icpc"].id,
+        "dialect": "sqlite", "source_code": PROBLEMS["A"][1],
+    })
+    report.check(status == 403 and isinstance(res, dict) and res.get("error_code") == "CONTEST_ENDED",
+                 "Nộp bài sau giờ kết thúc bị từ chối (CONTEST_ENDED)", f"HTTP {status}: {res}")
     for c in contests.values():
         status, final = api.call("GET", f"/api/v1/contests/{c.slug}/standings", viewer.token)
         print(f"\n  {c.slug}:")

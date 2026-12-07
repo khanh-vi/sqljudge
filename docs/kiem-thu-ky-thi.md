@@ -39,9 +39,14 @@ Báo cáo cũng ghi kết quả chạy [`scripts/seed_demo.py`](../scripts/seed_
 
 **Luật dùng để tự tính** (dựa trên giờ nộp thật `created_at` server trả về):
 
+- **Không tính là một lần nộp:** bài đang chờ chấm, `SyntaxError` (lỗi cú pháp) và `SystemError` (lỗi của bộ chấm). Các bài này không cộng phạt.
 - **ICPC:** xếp theo số đề đúng (nhiều hơn đứng trước), rồi theo tổng phạt (ít hơn đứng trước). Phạt của một đề đúng = số phút từ lúc bắt đầu tới lần nộp đúng đầu tiên + số lần sai trước đó × 20 phút. Bài nộp sau khi đã đúng không tính.
-- **IOI:** tổng điểm = tổng `points` của các đề đã đúng, **không có phạt**. Xếp theo tổng điểm.
-- **Đóng băng:** sinh viên không thấy kết quả của các đề có bài nộp sau giờ đóng băng (ô `frozen`), và tổng chỉ tính phần trước đóng băng. Admin thấy đủ. Hết giờ thì mở hết.
+- **IOI:** mỗi bài nộp được `points × số bộ test đúng / tổng số bộ test` (làm tròn xuống, Accepted = đủ điểm). Mỗi đề lấy điểm cao nhất; đủ điểm rồi thì bài nộp sau không tính. Tổng điểm = tổng điểm các đề, **không có phạt**. Xếp theo tổng điểm.
+- **Đóng băng:** sinh viên không thấy kết quả của các đề có bài nộp sau giờ đóng băng (ô `frozen`). Tổng chỉ tính phần trước đóng băng: ICPC bỏ đề bị ẩn, IOI giữ điểm cao nhất đã có trước giờ đóng băng. Admin thấy đủ. Hết giờ thì mở hết.
+
+Server tính lại cả dòng của thí sinh từ toàn bộ bài nộp, sắp theo giờ nộp, mỗi khi chấm xong một bài (`backend/sqljudge-server/src/scoring.rs`). Vì vậy kết quả không phụ thuộc bài nào được chấm xong trước.
+
+Script cũng kiểm tra các trường hợp server phải từ chối (mục 3b và 7): nộp đề không thuộc kỳ thi, nộp bằng loại SQL kỳ thi không cho phép, nộp vào kỳ thi không tồn tại, nộp sau giờ kết thúc, và kỳ thi có mật khẩu (báo `requires_password`, sai hoặc thiếu mật khẩu thì không vào được).
 
 ## Các kiểm tra
 
@@ -87,6 +92,10 @@ Kiểm tra "kết quả từng đề của từng thí sinh đúng" của IOI **
 ---
 
 ## Lỗi tìm được
+
+> **Đã sửa trên nhánh `contests/scoring-and-gate`:** cả ba lỗi dưới đây được sửa bằng cách dùng chung một hàm tính điểm theo `rule_type` cho lúc lưu và lúc che đóng băng. Có unit test trong `scoring.rs`.
+>
+> Chạy lại ngày 04/12/2026 trên máy (docker compose, Postgres) với `--students 20`: **60/60 kiểm tra đạt**, gồm toàn bộ phần IOI và các kiểm tra mới ở mục 3b và 7. 105 bài nộp được chấm, không bỏ bài nào; bảng xếp hạng trả về trong khoảng 5 ms. Nên chạy thêm một lần đủ 100 thí sinh trước demo.
 
 ### Lỗi 1: Tổng điểm IOI được tính theo luật ICPC khi lưu bảng xếp hạng
 
