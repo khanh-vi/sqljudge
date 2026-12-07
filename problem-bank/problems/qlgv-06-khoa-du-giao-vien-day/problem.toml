@@ -1,0 +1,7 @@
+code = "QLGV-06"
+title = "Khoa có tất cả giáo viên đều được phân công giảng dạy"
+environment = "qlgv"
+difficulty = "hard"
+mode = "query"
+tags = ["division", "not-exists", "subquery"]
+source = "QlyGiaoVu III.26"

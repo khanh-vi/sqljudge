@@ -1,0 +1,10 @@
+code = "QLGV-10"
+title = "Thêm kết quả thi môn CSDL cho học viên K1106"
+environment = "qlgv"
+difficulty = "easy"
+mode = "dml"
+tags = ["insert"]
+source = "QlyGiaoVu II.4"
+
+[judge]
+check_query = "SELECT MAHV, MAMH, LANTHI, NGTHI, DIEM, KQUA FROM KETQUATHI"
