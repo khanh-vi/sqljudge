@@ -84,6 +84,9 @@ pub struct ProblemScoreboardCell {
     pub is_first_to_solve: Option<bool>,
     pub frozen_attempts: Option<i32>,
     pub submitted_after_freeze: Option<bool>,
+    /// Best score reached before the freeze (used to mask the student view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_freeze_score: Option<i32>,
 }
 
 /// User contest standing record.

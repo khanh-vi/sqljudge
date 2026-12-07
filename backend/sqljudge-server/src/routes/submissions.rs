@@ -112,6 +112,7 @@ pub async fn submit_solution(
     }
 
     // 2. Contest Access Gate Enforcement (if submitted inside a contest)
+    let mut contest_dialects: Option<Vec<Dialect>> = None;
     if let Some(cid) = payload.contest_id {
         let contest_opt = if let Some(ref db) = state.db {
             db.get_contest_by_id(cid).await.unwrap_or(None)
@@ -120,7 +121,18 @@ pub async fn submit_solution(
             contests.values().find(|c| c.id == cid).cloned()
         };
 
-        if let Some(contest) = contest_opt {
+        let Some(contest) = contest_opt else {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "CONTEST_NOT_FOUND",
+                    "message": "Contest not found."
+                })),
+            ));
+        };
+
+        {
             let now = Utc::now();
             let is_admin_or_owner = auth_user.role.is_admin()
                 || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
@@ -171,6 +183,24 @@ pub async fn submit_solution(
                     ));
                 }
             }
+
+            let contest_problems =
+                crate::routes::contests::load_contest_problem_dtos(&state, contest.id).await;
+            if !contest_problems
+                .iter()
+                .any(|p| p.problem_id == payload.problem_id)
+            {
+                state.rate_limiter.release_judging(auth_user.id);
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error_code": "PROBLEM_NOT_IN_CONTEST",
+                        "message": "This problem is not part of the contest.",
+                        "contest_slug": contest.slug
+                    })),
+                ));
+            }
+            contest_dialects = Some(contest.allowed_dialects.clone());
         }
     }
 
@@ -182,6 +212,20 @@ pub async fn submit_solution(
             Json(serde_json::json!({ "error_code": "INVALID_DIALECT", "message": e.to_string() })),
         )
     })?;
+
+    if let Some(allowed) = contest_dialects.as_ref() {
+        if !allowed.is_empty() && !allowed.contains(&dialect) {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error_code": "DIALECT_NOT_ALLOWED_IN_CONTEST",
+                    "message": "This SQL dialect is not allowed in the contest.",
+                    "allowed_dialects": allowed
+                })),
+            ));
+        }
+    }
 
     if dialect == Dialect::Mysql {
         state.rate_limiter.release_judging(auth_user.id);

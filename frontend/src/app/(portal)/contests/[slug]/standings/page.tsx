@@ -81,7 +81,7 @@ export default function StandingsPage() {
       <div className="page-head">
         <div>
           <h1>Bảng xếp hạng</h1>
-          <p className="subtitle">{contest.title} · {contest.rule_type.toUpperCase()}{status !== 'ended' && ' · tự cập nhật mỗi 10 giây'}</p>
+          <p className="subtitle">{contest.title} · {contest.rule_type.toUpperCase()}{status !== 'ended' && ' · tự cập nhật trực tiếp'}</p>
         </div>
         {status === 'running' && (
           <div className="page-actions">

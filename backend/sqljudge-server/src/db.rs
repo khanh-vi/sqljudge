@@ -112,6 +112,9 @@ fn parse_problem_mode(s: &str) -> ProblemMode {
     }
 }
 
+/// Error message returned by [`Database::create_contest`] when the slug is taken.
+pub const CONTEST_SLUG_EXISTS: &str = "CONTEST_SLUG_EXISTS";
+
 fn parse_scoring_rule(s: &str) -> ScoringRule {
     match s.trim().to_ascii_lowercase().as_str() {
         "ioi" => ScoringRule::Ioi,
@@ -1855,6 +1858,7 @@ impl Database {
         access_password_hash: Option<&str>,
         is_published: bool,
         created_by: i64,
+        class_id: Option<i64>,
         problems_with_labels: &[(i64, String, i32)],
     ) -> Result<i64, String> {
         let mut client = self.client().await?;
@@ -1877,11 +1881,11 @@ impl Database {
                 "INSERT INTO contests (
                     slug, title, description_md, rule_type, allowed_dialects,
                     start_time, end_time, freeze_time, penalty_minutes,
-                    access_password_hash, is_published, created_by
+                    access_password_hash, is_published, created_by, class_id
                  ) VALUES (
                     $1, $2, $3, $4::text::scoring_rule,
-                    COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{sqlite,postgres,mssql}'::sql_dialect[]),
-                    $6, $7, $8, $9, $10, $11, $12
+                    COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
+                    $6, $7, $8, $9, $10, $11, $12, $13
                  ) RETURNING id",
                 &[
                     &slug,
@@ -1896,10 +1900,17 @@ impl Database {
                     &access_password_hash,
                     &is_published,
                     &created_by,
+                    &class_id,
                 ],
             )
             .await
-            .map_err(|e| format!("Failed to insert contest: {e}"))?;
+            .map_err(|e| {
+                if e.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+                    CONTEST_SLUG_EXISTS.to_string()
+                } else {
+                    format!("Failed to insert contest: {e}")
+                }
+            })?;
 
         let contest_id: i64 = row.get(0);
 
@@ -2019,13 +2030,15 @@ impl Database {
             .collect())
     }
 
-    pub async fn upsert_contest_standing_on_submission(
+    /// Rebuilds one contestant's row in `contest_standings` from all of their
+    /// contest submissions. See [`crate::scoring`] for the rules.
+    ///
+    /// Called after every judged contest submission. Rebuilding from the full
+    /// history makes the result independent of the order verdicts arrive in.
+    pub async fn recompute_contest_standing(
         &self,
         contest_id: i64,
         user_id: i64,
-        problem_id: i64,
-        verdict: Verdict,
-        submitted_at: DateTime<Utc>,
     ) -> Result<(), String> {
         let mut client = self.client().await?;
         let tx = client
@@ -2033,78 +2046,80 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to start contest standing tx: {e}"))?;
 
-        let meta_row = tx
+        // Serialise recomputes of the same row (two verdicts of one student
+        // can finish at the same time).
+        tx.execute(
+            "SELECT pg_advisory_xact_lock(($1::bigint << 32) # $2::bigint)",
+            &[&contest_id, &user_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to lock contest standing: {e}"))?;
+
+        let Some(meta) = tx
             .query_opt(
-                "SELECT c.start_time, c.freeze_time, c.penalty_minutes, cp.display_label, cp.points
-                 FROM contests c
-                 JOIN contest_problems cp ON cp.contest_id = c.id AND cp.problem_id = $2
-                 WHERE c.id = $1",
-                &[&contest_id, &problem_id],
+                "SELECT rule_type::text, start_time, freeze_time, penalty_minutes
+                 FROM contests WHERE id = $1",
+                &[&contest_id],
             )
             .await
-            .map_err(|e| format!("Failed to load contest problem metadata: {e}"))?;
-
-        let Some(meta) = meta_row else {
+            .map_err(|e| format!("Failed to load contest metadata: {e}"))?
+        else {
             return Ok(());
         };
-        let start_time: DateTime<Utc> = meta.get(0);
-        let freeze_time: Option<DateTime<Utc>> = meta.get(1);
-        let penalty_minutes: i32 = meta.get(2);
-        let label: String = meta.get(3);
-        let points: i32 = meta.get(4);
+        let rule_str: String = meta.get(0);
+        let rule = parse_scoring_rule(&rule_str);
+        let contest = crate::scoring::ScoringContest {
+            rule,
+            start_time: meta.get(1),
+            freeze_time: meta.get(2),
+            penalty_minutes: meta.get(3),
+        };
 
-        let after_freeze = freeze_time.is_some_and(|ft| submitted_at >= ft);
-        let elapsed_sec = (submitted_at - start_time).num_seconds().max(0);
+        let problems: HashMap<i64, crate::scoring::ScoringProblem> = tx
+            .query(
+                "SELECT problem_id, display_label, points FROM contest_problems WHERE contest_id = $1",
+                &[&contest_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to load contest problems: {e}"))?
+            .iter()
+            .map(|r| {
+                (
+                    r.get::<_, i64>(0),
+                    crate::scoring::ScoringProblem {
+                        label: r.get(1),
+                        points: r.get(2),
+                    },
+                )
+            })
+            .collect();
 
-        let existing = tx
-            .query_opt(
-                "SELECT problem_breakdown FROM contest_standings WHERE contest_id = $1 AND user_id = $2 FOR UPDATE",
+        let submissions: Vec<crate::scoring::ScoredSubmission> = tx
+            .query(
+                "SELECT id, problem_id, verdict::text, passed_test_count, total_test_count, created_at
+                 FROM submissions
+                 WHERE contest_id = $1 AND user_id = $2
+                 ORDER BY created_at ASC, id ASC",
                 &[&contest_id, &user_id],
             )
             .await
-            .map_err(|e| format!("Failed to lock contest_standings row: {e}"))?;
+            .map_err(|e| format!("Failed to load contest submissions: {e}"))?
+            .iter()
+            .map(|r| {
+                let verdict: String = r.get(2);
+                crate::scoring::ScoredSubmission {
+                    id: r.get(0),
+                    problem_id: r.get(1),
+                    verdict: parse_verdict(&verdict),
+                    passed_test_count: i64::from(r.get::<_, i32>(3)),
+                    total_test_count: i64::from(r.get::<_, i32>(4)),
+                    submitted_at: r.get(5),
+                }
+            })
+            .collect();
 
-        let mut breakdown: HashMap<String, ProblemScoreboardCell> = existing
-            .map(|r| r.get::<_, JsonValue>(0))
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-
-        let entry = breakdown.entry(label).or_insert(ProblemScoreboardCell {
-            status: "unattempted".to_string(),
-            attempts: 0,
-            penalty_minutes: 0,
-            score: 0,
-            solved_time_sec: None,
-            is_first_to_solve: None,
-            frozen_attempts: None,
-            submitted_after_freeze: None,
-        });
-
-        if entry.status != "accepted" {
-            entry.attempts += 1;
-            if after_freeze {
-                entry.submitted_after_freeze = Some(true);
-                entry.frozen_attempts = Some(entry.frozen_attempts.unwrap_or(0) + 1);
-            }
-            if verdict == Verdict::Accepted {
-                entry.status = "accepted".to_string();
-                entry.score = points;
-                entry.solved_time_sec = Some(elapsed_sec);
-                entry.penalty_minutes =
-                    ((elapsed_sec / 60) as i32) + (entry.attempts - 1) * penalty_minutes;
-            } else {
-                entry.status = "rejected".to_string();
-            }
-        }
-
-        let mut total_score = 0i32;
-        let mut total_penalty_sec = 0i64;
-        for cell in breakdown.values() {
-            if cell.status == "accepted" {
-                total_score += 1;
-                total_penalty_sec += i64::from(cell.penalty_minutes) * 60;
-            }
-        }
+        let breakdown = crate::scoring::build_breakdown(&contest, &problems, &submissions);
+        let (total_score, total_penalty_sec) = crate::scoring::totals(rule, &breakdown, false);
 
         tx.execute(
             "INSERT INTO contest_standings (contest_id, user_id, total_score, total_penalty_sec, problem_breakdown, updated_at)
@@ -2188,6 +2203,34 @@ impl Database {
                 }
             })
             .collect())
+    }
+
+    /// Id of the class with this code, if it exists.
+    pub async fn get_class_id_by_code(&self, code: &str) -> Result<Option<i64>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt("SELECT id FROM classes WHERE code = $1", &[&code])
+            .await
+            .map_err(|e| format!("Query get_class_id_by_code failed: {e}"))?;
+        Ok(row.map(|r| r.get(0)))
+    }
+
+    /// Whether the user is a student or the instructor of the class.
+    pub async fn is_class_member_or_instructor(
+        &self,
+        class_id: i64,
+        user_id: i64,
+    ) -> Result<bool, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM class_members WHERE class_id = $1 AND user_id = $2)
+                     OR EXISTS (SELECT 1 FROM classes WHERE id = $1 AND instructor_id = $2)",
+                &[&class_id, &user_id],
+            )
+            .await
+            .map_err(|e| format!("Query is_class_member_or_instructor failed: {e}"))?;
+        Ok(row.get(0))
     }
 
     async fn load_assignments_for_classes(
@@ -2662,6 +2705,37 @@ impl Database {
             late_penalty_pct: penalty,
             problems,
         }))
+    }
+
+    /// Ensures the class exists and the actor is either its instructor or an administrator.
+    pub async fn check_class_instructor_access(
+        &self,
+        class_code_or_id: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT instructor_id FROM classes WHERE (UPPER(code) = UPPER($1) OR id::text = $1) AND is_archived = FALSE",
+                &[&class_code_or_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check class instructor access: {e}"))?;
+
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Class '{class_code_or_id}' not found."
+            ))));
+        };
+        let instructor_id: i64 = r.get(0);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Only the class instructor or an administrator can access this class gradebook."
+                    .to_string(),
+            )));
+        }
+        Ok(Ok(()))
     }
 
     pub async fn get_class_grades(

@@ -67,12 +67,59 @@ fn map_class_action_error(err: ClassActionError) -> ApiError {
     }
 }
 
+/// Escapes a CSV cell and neutralizes spreadsheet formulas (`=`, `+`, `-`, `@`, `\t`, `\r`).
 fn csv_escape(val: &str) -> String {
-    if val.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", val.replace('"', "\"\""))
+    let trimmed = val.trim_start();
+    let neutralized: std::borrow::Cow<'_, str> =
+        if trimmed.starts_with(['=', '+', '-', '@']) || val.starts_with(['\t', '\r']) {
+            std::borrow::Cow::Owned(format!("'{val}"))
+        } else {
+            std::borrow::Cow::Borrowed(val)
+        };
+
+    if neutralized.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
     } else {
-        val.to_string()
+        neutralized.into_owned()
     }
+}
+
+async fn require_gradebook_instructor(
+    state: &AppState,
+    target: &str,
+    user: &AuthUser,
+) -> Result<(), ApiError> {
+    if let Some(ref db) = state.db {
+        return db
+            .check_class_instructor_access(target, user.id, user.role)
+            .await
+            .map_err(db_err)?
+            .map_err(map_class_action_error);
+    }
+
+    let classes = read_lock(&state.classes);
+    let Some(cls) = classes
+        .iter()
+        .find(|c| c.code.eq_ignore_ascii_case(target) || c.id.to_string() == target)
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Class '{target}' not found."),
+        ));
+    };
+    let class_id = cls.id;
+    drop(classes);
+
+    let instructors = read_lock(&state.class_instructors);
+    if !user.role.is_admin() && instructors.get(&class_id) != Some(&user.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Only the class instructor or an administrator can access this class gradebook.",
+        ));
+    }
+    Ok(())
 }
 
 fn enrich_in_memory_classroom(
@@ -667,13 +714,14 @@ pub async fn create_assignment(
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
-/// GET /api/v1/classes/:code/grades — class gradebook (Subadmin/Admin sees all; enrolled Member sees own row).
+/// GET /api/v1/classes/:code/grades — class gradebook (class instructor/Admin sees all; enrolled Member sees own row).
 pub async fn get_class_grades(
     State(state): State<AppState>,
     user: AuthUser,
     Path(class_code): Path<String>,
 ) -> Result<Json<Vec<StudentGradeDto>>, ApiError> {
     let viewer_filter = if user.role.is_subadmin_or_higher() {
+        require_gradebook_instructor(&state, &class_code, &user).await?;
         None
     } else {
         Some(user.id)
@@ -753,9 +801,11 @@ pub async fn get_class_grades(
 /// GET /api/v1/subadmin/classes/:id/gradebook/export — UTF-8 BOM CSV export from real grades.
 pub async fn export_class_gradebook(
     State(state): State<AppState>,
-    _subadmin: SubadminUser,
+    subadmin: SubadminUser,
     Path(class_id_or_code): Path<String>,
 ) -> Result<Response, ApiError> {
+    require_gradebook_instructor(&state, &class_id_or_code, &subadmin.0).await?;
+
     let grades = if let Some(ref db) = state.db {
         db.get_class_grades(&class_id_or_code, None)
             .await
@@ -814,4 +864,20 @@ pub async fn export_class_gradebook(
         csv_data,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_escape;
+
+    #[test]
+    fn csv_escape_neutralizes_formula_prefixes() {
+        assert_eq!(csv_escape("Nguyen Van A"), "Nguyen Van A");
+        assert_eq!(csv_escape("=SUM(A1:A2)"), "'=SUM(A1:A2)");
+        assert_eq!(csv_escape("+84123456"), "'+84123456");
+        assert_eq!(csv_escape("-1+1"), "'-1+1");
+        assert_eq!(csv_escape("@cmd"), "'@cmd");
+        assert_eq!(csv_escape(" =1+1"), "' =1+1");
+        assert_eq!(csv_escape("=SUM(1,2)"), "\"'=SUM(1,2)\"");
+    }
 }

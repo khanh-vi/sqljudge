@@ -9,7 +9,8 @@ Script [`scripts/test_persistence.py`](../scripts/test_persistence.py) kiểm tr
 **1. Ghi dữ liệu** vào server đang chạy:
 - Đăng ký một tài khoản sinh viên mới (tên `sv_luu_<số>`, mỗi lần chạy một tên khác).
 - Ghi lại id của mọi đề trong `problem-bank/`.
-- Nộp một bài SQLite cho đề mẫu `engineering-staff-roster`.
+- Nộp một bài SQLite cho đề mẫu `engineering-staff-roster` và chờ chấm xong.
+- **Kỳ thi** (cần mật khẩu admin): admin tạo một kỳ thi ICPC có giờ đóng băng, sinh viên tham gia và nộp một bài trong kỳ thi, rồi ghi lại thông tin kỳ thi, danh sách đề và dòng bảng xếp hạng.
 
 **2. Khởi động lại server**, rồi chờ `/health` trả 200.
 
@@ -22,8 +23,12 @@ Script [`scripts/test_persistence.py`](../scripts/test_persistence.py) kiểm tr
 | Id các đề không đổi sau khi server nạp lại `problem-bank/` | Nạp lại đề làm đổi id, bài nộp cũ sẽ trỏ sai đề |
 | Mỗi đề chỉ có một bản | Nạp lại đề tạo đề trùng |
 | Tài khoản mới có trong danh sách người dùng | Seed chạy lại xóa người dùng |
+| Kỳ thi còn, cùng id, thông tin không đổi (tên, luật, dialect, giờ, phạt) | Kỳ thi chỉ nằm trong RAM |
+| Sinh viên vẫn là thí sinh; danh sách đề của kỳ thi không đổi | Thí sinh hoặc đề của kỳ thi không được lưu |
+| Bài nộp trong kỳ thi vẫn gắn với kỳ thi | `contest_id` của bài nộp bị mất |
+| Dòng bảng xếp hạng của sinh viên không đổi | Bảng xếp hạng chỉ tính trong RAM |
 
-Script không chờ kết quả chấm, chỉ kiểm tra việc lưu.
+**Mật khẩu admin cho phần kỳ thi** lấy theo thứ tự: `--admin-password`, biến môi trường `SQLJUDGE_ADMIN_PASSWORD`, hoặc `INITIAL_ADMIN_PASSWORD` trong `deploy/.env` (chỉ khi chạy trên máy). Script không in mật khẩu ra. Không có mật khẩu thì phần kỳ thi được bỏ qua.
 
 **Mã thoát:** `0` = tất cả đạt, `1` = có kiểm tra không đạt, `2` = không chạy tiếp được (server chưa chạy, đăng ký thất bại…).
 
@@ -129,6 +134,9 @@ Khi script yêu cầu, vào Render dashboard, bấm **Manual Deploy → Restart 
 | `--compose-file` | `deploy/docker-compose.yml` | File docker compose |
 | `--service` | `server` | Tên service server trong file compose |
 | `--timeout` | `120` | Số giây tối đa chờ server lên lại |
+| `--admin-user` | `admin` | Tài khoản admin để tạo kỳ thi |
+| `--admin-password` | (đọc tự động, xem trên) | Mật khẩu admin |
+| `--skip-contest` | tắt | Bỏ qua phần kỳ thi |
 
 Xem nhanh: `python scripts/test_persistence.py --help`.
 
@@ -149,6 +157,66 @@ Xem nhanh: `python scripts/test_persistence.py --help`.
 ---
 
 ## Kết quả kiểm thử
+
+### Lần chạy 29/11/2026 trên bản trên mạng (Render + Neon + Azure SQL): **ĐẠT (20/20)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Server | `https://sqljudge-r2wh.onrender.com` (Render Free, Singapore, build từ commit `f431030`), database chính trên Neon, chấm T-SQL trên Azure SQL `sqljudge-sandbox` |
+| Lệnh | `python scripts/test_persistence.py --base-url https://sqljudge-r2wh.onrender.com --restart manual --timeout 300`, mật khẩu admin qua `SQLJUDGE_ADMIN_PASSWORD` |
+| Khởi động lại | Render → Manual Deploy → Restart service, chờ Live rồi nhấn Enter |
+
+| Lần | Kết quả |
+| --- | --- |
+| 1 | **17/18**. Không đạt: "Đăng nhập lại được bằng mật khẩu cũ". Hai kiểm tra phụ thuộc ("Tài khoản giữ nguyên id", "/auth/me") bị bỏ qua nên tổng là 18. Mọi kiểm tra còn lại (dùng token cũ) đều đạt: bài nộp, đề, tài khoản, kỳ thi, bảng xếp hạng vẫn còn. Không ghi lại mã HTTP của lần lỗi |
+| 2 | **20/20**, không sửa gì |
+
+Lỗi ở lần 1 là tạm thời: dữ liệu vẫn còn và lần 2 đạt đủ. Nguyên nhân có thể là lần đăng nhập rơi vào lúc server vừa khởi động lại chưa sẵn sàng (Neon đang thức dậy), hoặc giới hạn đăng nhập theo IP: sau proxy của Render mọi request có thể bị tính chung một IP (xem `TRUSTED_PROXY_CIDRS` trong [trien-khai.md](trien-khai.md)). Khả năng thứ hai cần kiểm tra khi load test nhiều người đăng nhập cùng lúc.
+
+Kiểm tra trên giao diện (`https://sqljudge-alpha.vercel.app`): đăng nhập admin được, mở đề `engineering-staff-roster`, chạy câu T-SQL trên Azure SQL (thông báo lỗi cú pháp có "on server sqljudge" cho thấy câu đã chạy trên Azure).
+
+### Lần chạy 29/11/2026 (`main` tại `7290c2f`, có tắt toàn bộ hệ thống): **ĐẠT (20/20, cả hai cách khởi động lại)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Môi trường | Máy cá nhân (Windows), `docker compose -f deploy/docker-compose.yml`, SQL Server trong Docker (không dùng Azure) |
+| Code | Nhánh `contests/db-only`, đã chứa `main` tại `7290c2f` (Merge PR #43, 26/11). Phần backend giống hệt `main`; nhánh chỉ khác ở frontend, tài liệu và script test |
+| Image server | Build lại ngày 29/11 bằng `docker compose -f deploy/docker-compose.yml up -d --build server` (image cũ build từ 23/11, chưa có code mới) |
+| Mã thoát | `0` cả hai lần |
+
+| Lần | Cách khởi động lại | Dữ liệu tạo ra | Kết quả |
+| --- | --- | --- | --- |
+| 1 | `python scripts/test_persistence.py`: script tự chạy `docker compose restart server` (chỉ server khởi động lại, Postgres vẫn chạy) | Sinh viên `sv_luu_1795945991530` (id 53), bài nộp #6 (Accepted), kỳ thi `kt-luu-1795945991530` (id 15), bài nộp trong kỳ thi #7 (WrongAnswer) | **20/20** |
+| 2 | `python scripts/test_persistence.py --restart manual`: khi script dừng chờ, chạy `docker compose -f deploy/docker-compose.yml down` (**không** `-v`, mất 8 giây) rồi `up -d` (12 giây), sau đó nhấn Enter. Mọi container bị xóa và tạo lại, **kể cả Postgres** | Sinh viên `sv_luu_1795946004493` (id 58), bài nộp #8 (Accepted), kỳ thi `kt-luu-1795946004493` (id 17), bài nộp trong kỳ thi #9 (WrongAnswer) | **20/20** |
+
+Ở lần 2, ngay sau `up -d` cả 5 service đều chạy lại (`postgres`, `mssql`, `mysql` healthy; `server` đang khởi động). Server lên lại trong thời gian chờ của script.
+
+**Kết luận:**
+- Tài khoản, đề, bài nộp, kỳ thi, thí sinh, đề của kỳ thi và bảng xếp hạng được giữ nguyên trên code `main` mới nhất.
+- Dữ liệu còn nguyên **cả khi tắt toàn bộ hệ thống**, vì Postgres lưu trong volume `pgdata`. Volume này chỉ mất khi chạy `docker compose down -v`.
+- Hai mục "Chưa kiểm tra" của lần chạy 23/11 (tắt toàn bộ hệ thống; chạy trên code `main` mới) đã xong. Còn lại: chạy trên server thật (Render), chờ deploy.
+
+### Lần chạy 23/11/2026 (sau khi pull `8a3ace4`, thêm phần kỳ thi): **ĐẠT (20/20)**
+
+| Mục | Giá trị |
+| --- | --- |
+| Người chạy | Trí |
+| Môi trường | Máy cá nhân (Windows), docker compose; server build lại từ nhánh `contests/db-only` (gồm 9 commit mới của Huy ngày 23/11) |
+| Lệnh | `python scripts/test_persistence.py` |
+| Mã thoát | `0` |
+
+- 13 kiểm tra cũ: đều ĐẠT trên code mới.
+- 7 kiểm tra kỳ thi mới: đều ĐẠT. Kỳ thi `kt-luu-1795423386053` (id 7, ICPC, có đóng băng), sinh viên `sv_luu_1795423386053` (id 27), bài nộp trong kỳ thi #5 (WrongAnswer). Sau khi khởi động lại: kỳ thi, thí sinh, đề của kỳ thi, `contest_id` của bài nộp và dòng bảng xếp hạng đều giữ nguyên.
+
+**Kết luận:** dữ liệu kỳ thi đã được lưu trong Postgres. Việc "chuyển dữ liệu kỳ thi sang database" ở phía server đã xong (Huy viết, test này xác nhận).
+
+**Lỗi tìm thấy khi đọc code (chưa sửa, thuộc các việc sau của Trí):**
+- Bảng xếp hạng luôn tính kiểu ICPC, kể cả kỳ thi IOI (`upsert_contest_standing_on_submission` trong `db.rs`).
+- Nộp bài trong kỳ thi không kiểm tra đề có thuộc kỳ thi và dialect có được phép không.
+- Tạo kỳ thi với id đề không tồn tại trả 409 thay vì 400; chưa kiểm tra giờ đóng băng nằm giữa giờ bắt đầu và kết thúc.
+- Trang tạo kỳ thi còn dùng `mockProblems`, `mockClassrooms`; gửi `class_code` nhưng server bỏ qua.
 
 ### Lần chạy 23/11/2026: **ĐẠT (13/13)**
 

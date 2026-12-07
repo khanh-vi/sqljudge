@@ -1,0 +1,7 @@
+code = "QLBH-09"
+title = "Khách hàng có từ 2 hóa đơn và tổng trị giá trên 500.000"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["group-by", "having", "join", "null"]
+source = "QlyBanHang III.44"

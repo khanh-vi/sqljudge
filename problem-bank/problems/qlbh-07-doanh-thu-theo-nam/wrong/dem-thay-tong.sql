@@ -1,0 +1,5 @@
+-- Đếm số hóa đơn thay vì tính tổng trị giá.
+SELECT YEAR(NGHD) AS NAM, COUNT(TRIGIA) AS DOANHTHU
+FROM HOADON
+GROUP BY YEAR(NGHD)
+ORDER BY NAM ASC;

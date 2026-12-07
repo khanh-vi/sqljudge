@@ -4,17 +4,7 @@ Cập nhật: 22/11/2026
 
 Tài liệu này gom mọi thông tin nhóm cần về Azure SQL: gói Azure for Students, gói Azure SQL Database miễn phí, cách tính mức dùng, và ước tính mức dùng mỗi tháng khi cho một lớp 20 sinh viên nộp bài T-SQL.
 
-Ký hiệu ⚠ đánh dấu những chỗ là giả định hoặc chưa kiểm chứng. Cần xác nhận lại trên Azure Portal trước khi chốt.
-
 ---
-
-## NOTE: 
-
-Những nội dung ở đây do AI tóm tắt đã được kiểm tra, có thể tin đc.
-
-Database của Azure sẽ được tạo sau vì đang xác thực student nên phải chờ một tí.
-
-Sau khi tạo xong thì ai muốn mật khẩu thì lên tiếng. 
 
 ## 1. Hai gói miễn phí khác nhau
 
@@ -33,13 +23,12 @@ Nhóm dùng **cả hai**: database miễn phí để chấm bài, và 100 USD l�
 
 ## 2. Azure for Students
 
-- **Tín dụng:** 100 USD, dùng trong 12 tháng cho hầu hết dịch vụ Azure. Không dùng được cho Azure Marketplace.
+- **Tín dụng:** 100 USD, dùng trong 12 tháng cho hầu hết dịch vụ Azure. 
 - **Không cần thẻ tín dụng.** Không có gì tự động tính tiền. Khi hết tín dụng, các dịch vụ trả phí sẽ dừng.
-- **Điều kiện:** sinh viên toàn thời gian, từ 18 tuổi, xác minh bằng email trường (`@gm.uit.edu.vn`). Có thể bị yêu cầu thêm thẻ sinh viên hoặc xác minh qua GitHub Education. Người từ 13 đến 17 tuổi chỉ có các dịch vụ miễn phí, không có 100 USD.
+- **Điều kiện:** sinh viên toàn thời gian, từ 18 tuổi, xác minh bằng email trường (`@gm.uit.edu.vn`). Có thể bị yêu cầu thêm thẻ sinh viên hoặc xác minh qua GitHub Education. 
 - **Gia hạn:** mỗi năm một lần, nếu vẫn còn là sinh viên.
-- **Dịch vụ miễn phí kèm theo:** một số miễn phí 12 tháng theo hạn mức hằng tháng (Virtual Machines, SQL Database, Blob Storage…), một số luôn miễn phí. Các nguồn đưa ra số lượng khác nhau và Microsoft ghi rõ danh sách có thể thay đổi, nên cần xem trên trang chính thức.
+- **Dịch vụ miễn phí kèm theo:** một số miễn phí 12 tháng theo hạn mức hằng tháng (Virtual Machines, SQL Database, Blob Storage…), một số luôn miễn phí.
 - **Mỗi người một subscription:** 4 thành viên = 4 × 100 USD và 4 × 10 database miễn phí.
-- ⚠ Một số người dùng báo rằng subscription sinh viên bị giới hạn vùng (region) được phép tạo tài nguyên. Nếu tạo database bị lỗi chính sách, hãy thử vùng khác (ví dụ Southeast Asia, East Asia).
 
 ---
 
@@ -95,7 +84,7 @@ Nếu tải nặng khiến database dùng 1 vCore, số giờ giảm còn khoả
 ### 4.1. Hai khoản "ẩn" làm tốn giờ thức
 
 1. **Khởi động lại:** bài nộp đầu tiên sau khi database tạm dừng phải chờ database thức dậy, khoảng 1 phút.
-2. **Đuôi chờ (idle tail):** sau bài nộp cuối cùng, database vẫn thức (và vẫn tính tiền ở mức tối thiểu) trong suốt thời gian chờ tạm dừng rồi mới ngủ. ⚠ Giả định thời gian chờ tối thiểu là **15 phút**.
+2. **Đuôi chờ (idle tail):** sau bài nộp cuối cùng, database vẫn thức (và vẫn tính tiền ở mức tối thiểu) trong suốt thời gian chờ tạm dừng rồi mới ngủ. Giả định thời gian chờ tối thiểu là **15 phút**.
 
 Ví dụ: một sinh viên nộp bài liên tục trong 2 phút rồi nghỉ. Database thức khoảng **1 + 2 + 15 = 18 phút**, không phải 2 phút.
 
@@ -124,10 +113,10 @@ Kết luận: **số lần database bị đánh thức quan trọng hơn số b�
 | Tự luyện ở nhà | Mỗi sinh viên 3 lượt/tuần × 30 phút, chủ yếu buổi tối (19h–24h) |
 | Trước hạn nộp / trước kỳ thi | Thêm khoảng 2 tối cao điểm mỗi tháng |
 | Nhóm phát triển tự thử nghiệm | 4 người, khoảng 20 giờ thức/tháng |
-| Mức vCore | 0,5 vCore lúc bình thường; ⚠ có thể lên 1 vCore khi cả lớp nộp cùng lúc |
+| Mức vCore | 0,5 vCore lúc bình thường; có thể lên 1 vCore khi cả lớp nộp cùng lúc |
 | Dữ liệu đề | Nhỏ (QLBH, QLGV), dưới 1 GB, không đáng kể so với 32 GB |
 
-### 5.2. Cách A: dùng chung một database, hết thì chuyển sang database kế tiếp (khuyên dùng)
+### 5.2. Cách 1: dùng chung một database, hết thì chuyển sang database kế tiếp (khuyên dùng)
 
 Bộ chấm đã chạy mỗi bài nộp trong một schema tạm riêng, nên một database phục vụ được cả lớp cùng lúc. Lúc này chỉ cần đếm **số giờ có ít nhất một người đang dùng**, không phải đếm theo từng người.
 
@@ -151,30 +140,6 @@ Ba kịch bản:
 
 Trần tối đa của 10 database: 1.000.000 vCore-giây ≈ **555 giờ thức** ở 0,5 vCore, tức khoảng **77% thời gian trong tháng (≈ 18,5 giờ/ngày)**. Lớp 20 người khó dùng hết mức này.
 
-### 5.3. Cách B: mỗi cặp 2 sinh viên một database (10 database chạy song song)
-
-Mỗi database phải tự trả đuôi chờ và lần khởi động riêng, và **cả 10 database đều thức trong mọi buổi học** vì cả lớp nộp cùng lúc.
-
-Cho một cặp:
-
-| Nguồn dùng | Giờ thức/tháng | vCore-giây |
-| --- | --- | --- |
-| Buổi học trên lớp (9 × 2,3 giờ) | ≈ 21 | ≈ 37.000 |
-| Tự luyện (2 người × 3 lượt × 4,3 tuần ≈ 26 lượt × 0,75 giờ) | ≈ 19 | ≈ 35.000 |
-| Tối cao điểm | ≈ 5 | ≈ 9.000 |
-| **Tổng một cặp** | **≈ 45** | **≈ 81.000 (81% hạn mức)** |
-
-Cả lớp: **≈ 810.000 vCore-giây**, gấp khoảng **3 lần** cách A cho cùng một lượng bài nộp. Cặp nào chăm luyện hơn mức giả định sẽ hết hạn mức trước cuối tháng và bị khóa đến tháng sau. Ngoài ra không còn database dư cho nhóm phát triển thử nghiệm.
-
-### 5.4. So sánh
-
-| | Cách A: dùng chung, lần lượt | Cách B: mỗi cặp một database |
-| --- | --- | --- |
-| vCore-giây/tháng (dự kiến) | ≈ 264.000 | ≈ 810.000 |
-| Số database thực sự dùng | ≈ 3 | 10 |
-| Rủi ro bị khóa giữa tháng | Rất thấp | Cao với cặp luyện nhiều |
-| Cần sửa server | Có: khi một database hết hạn mức thì tự chuyển sang database kế tiếp (Huy làm) | Có: gán mỗi sinh viên vào một database |
-| **Khuyên dùng** | **Có** | Không |
 
 ---
 
@@ -195,28 +160,15 @@ Nghĩa là ngay cả kịch bản cao, 100 USD vẫn đủ làm dự phòng cho 
 1. Một thành viên kích hoạt **Azure for Students** bằng email trường.
 2. Trên Azure Portal, tạo SQL Database, bấm **"Apply offer"** (áp dụng gói miễn phí) ở đầu trang tạo. Kiểm tra cấu hình là **General Purpose – Serverless**.
 3. Khi tới mục hành vi lúc hết hạn mức, chọn **"Auto-pause until next month"**.
-4. Ghi lại các thông số thật để thay cho giả định ⚠ trong tài liệu này: mức vCore tối thiểu, vCore tối đa, thời gian chờ tạm dừng.
-5. Đặt **alert** trên metric **"Free amount remaining"** khi còn dưới 10.000 vCore-giây.
-6. Tạo thêm database miễn phí khi cần (tối đa 10). Chuỗi kết nối chỉ đặt trong biến môi trường của Render và `.env` trên máy, **không commit vào repo**.
-7. Cho chạy thật một tuần, xem metric để đối chiếu với ước tính ở mục 5, rồi cập nhật lại tài liệu này.
-8. Buổi demo 14/12: dùng SQL Server trong Docker trên máy (đã có trong `deploy/docker-compose.yml`) làm phương án chính hoặc dự phòng, để không phụ thuộc Azure.
+4. Đặt **alert** trên metric **"Free amount remaining"** khi còn dưới 10.000 vCore-giây.
+5. Tạo thêm database miễn phí khi cần (tối đa 10). Chuỗi kết nối chỉ đặt trong biến môi trường của Render và `.env` trên máy, **không commit vào repo**.
+6. Cho chạy thật một tuần, xem metric để đối chiếu với ước tính ở mục 5, rồi cập nhật lại tài liệu này.
+7. Buổi demo 14/12: dùng SQL Server trong Docker trên máy (đã có trong `deploy/docker-compose.yml`) làm phương án chính hoặc dự phòng, để không phụ thuộc Azure.
+
 
 ---
 
-## 8. Những điểm cần kiểm chứng (⚠)
-
-- [ ] Mức vCore tối thiểu của database miễn phí có đúng là 0,5 không.
-- [ ] Thời gian chờ tạm dừng tối thiểu có đúng là 15 phút không, và có chỉnh được không.
-- [x] vCore tối đa của database miễn phí là bao nhiêu (ảnh hưởng tới số bài chấm song song).
-  - 23/11: mặc định **2 vCore** (General Purpose – Serverless, Standard-series Gen5, 32 GB), xem trên trang tạo database.
-- [x] Subscription sinh viên có bị giới hạn vùng không; vùng nào gần Việt Nam tạo được.
-  - 23/11: không thấy giới hạn vùng. Lần đầu Southeast Asia báo "Unable to retrieve the pricing configuration data for this region" (lỗi tạm thời), thử lại thì được. Korea Central cũng dùng được. Dự định tạo ở **Southeast Asia** (server `sqljudge`, database `sqljudge-sandbox`, resource group `sqljudge-rg`). **Chưa tạo được**: subscription Azure for Students của Trí đang bị vô hiệu hóa (`ReadOnlyDisabledSubscription`), chờ gia hạn.
-- [ ] Giá vCore-giây ở vùng đã chọn.
-- [ ] Mức dùng thật sau một tuần so với ước tính ở mục 5.
-
----
-
-## 9. Thông tin kết nối và xác thực
+## 8. Thông tin kết nối và xác thực
 
 Thông tin công khai trong nhóm (không phải bí mật):
 
@@ -232,7 +184,7 @@ Thông tin công khai trong nhóm (không phải bí mật):
 **Mật khẩu và chuỗi kết nối không bao giờ ghi vào file này hay bất kỳ file nào được commit.**
 
 - **Trên máy:** ghi vào `docs/azure-sql.local.md`. File `*.local.md` bị git bỏ qua. Ai cần thì tự tạo file này trên máy mình theo cùng mẫu.
-- **Khi chạy server:** đặt vào biến môi trường `MSSQL_CONNECTION_STRING`, trong `deploy/.env` trên máy (đã bị git bỏ qua) hoặc trong mục Environment của Render.
+- **Khi chạy server:** trên máy đặt `AZURE_MSSQL_CONNECTION_STRING` trong `deploy/.env` (đã bị git bỏ qua, xem mục 9.2); trên Render đặt `MSSQL_CONNECTION_STRING` trong mục Environment.
 - **Chia sẻ cho thành viên khác:** gửi riêng từng người (tin nhắn riêng, trình quản lý mật khẩu), không gửi vào nhóm chat chung.
 - **Nếu lỡ commit hoặc gửi lộ mật khẩu:** đổi ngay trên Portal (SQL server → **Reset password**), rồi cập nhật lại biến môi trường ở mọi nơi.
 
@@ -241,6 +193,61 @@ Mẫu chuỗi kết nối (điền `<user>` và `<password>`):
 ```text
 server=tcp:sqljudge.database.windows.net,1433;database=sqljudge-sandbox;user id=<user>;password=<password>;encrypt=true;TrustServerCertificate=false
 ```
+
+### 9.1. Tài khoản dùng để chấm bài
+
+Server chấm bài bằng user `sqljudge_sandbox`, **không dùng `sqljudgeadmin`**. Đây là contained user, chỉ tồn tại trong database `sqljudge-sandbox`, tạo bằng admin trong Query editor:
+
+```sql
+CREATE USER [sqljudge_sandbox] WITH PASSWORD = N'<mật khẩu riêng, khác mật khẩu admin>';
+GRANT CREATE SCHEMA TO [sqljudge_sandbox];
+GRANT CREATE TABLE TO [sqljudge_sandbox];
+```
+
+Đổi mật khẩu (đăng nhập bằng admin): `ALTER USER [sqljudge_sandbox] WITH PASSWORD = N'<mật khẩu mới>';`
+
+Kiểm tra quyền (29/11, đăng nhập bằng `sqljudge_sandbox`):
+
+| Lệnh | Mong đợi | Kết quả |
+| --- | --- | --- |
+| `SELECT 1;` | Chạy được | Đạt |
+| `CREATE SCHEMA kiem_tra;` rồi `DROP SCHEMA kiem_tra;` | Chạy được | Đạt |
+| `CREATE USER [thu_nghiem] WITH PASSWORD = N'...';` | Bị từ chối | Đạt: "User does not have permission to perform this action" |
+
+Trong Query editor, `CREATE SCHEMA` phải nằm riêng một batch: chạy từng lệnh, hoặc ngăn các lệnh bằng `GO`.
+
+### 9.2. Chạy server trên máy với Azure SQL
+
+`deploy/docker-compose.yml` ghi cứng chuỗi kết nối tới SQL Server trong Docker. File `deploy/docker-compose.azure.yml` ghi đè chuỗi đó bằng biến `AZURE_MSSQL_CONNECTION_STRING`, và đặt `MSSQL_POOL_MIN_IDLE=0` để server không giữ kết nối rảnh, nhờ vậy database vẫn tự tạm dừng được.
+
+1. Thêm vào `deploy/.env` (đã bị git bỏ qua), bọc cả giá trị trong nháy đơn để `#` hay `$` trong mật khẩu được đọc nguyên văn:
+
+   ```text
+   AZURE_MSSQL_CONNECTION_STRING='server=tcp:sqljudge.database.windows.net,1433;database=sqljudge-sandbox;user id=sqljudge_sandbox;password=<password>;encrypt=true;TrustServerCertificate=false'
+   ```
+
+2. Thêm IP máy mình vào firewall: SQL server `sqljudge` → Security → Networking → Add your client IPv4 address → Save.
+3. Chạy từ thư mục gốc repo:
+
+   ```powershell
+   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.azure.yml up -d server
+   ```
+
+4. Quay lại SQL Server trong Docker: chạy lại lệnh trên nhưng bỏ `-f deploy/docker-compose.azure.yml`.
+
+Mục `"azure"` trong `/ready` là tên của kết nối SQL Server, kể cả khi đang dùng SQL Server trong Docker. Muốn chắc server đang dùng Azure, xem Status trên Portal chuyển sang Online và số vCore-giây còn lại giảm.
+
+### 9.3. Kết quả kiểm tra (29/11)
+
+Server trên máy chạy với chuỗi kết nối Azure, user `sqljudge_sandbox`:
+
+| Kiểm tra | Kết quả |
+| --- | --- |
+| Log khi khởi động | `Azure SQL warm-up succeeded on attempt 1 in 356 ms` |
+| `/ready` | `"status":"ready"`, `"azure":{"state":"warm"}`, pool bắt đầu với 0 kết nối rảnh |
+| Chạy lời giải mẫu đề `engineering-staff-roster` (`/api/v1/admin/sandboxes/.../run`, dialect `mssql`) | **Accepted**, 258 ms (SQL Server trong Docker: 6 ms; phần chênh là đường mạng tới Southeast Asia) |
+
+Còn lại: đặt chuỗi kết nối trên Render và thêm IP outbound của Render vào firewall khi triển khai.
 
 ---
 

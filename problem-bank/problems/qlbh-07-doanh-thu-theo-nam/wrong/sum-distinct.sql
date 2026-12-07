@@ -1,0 +1,5 @@
+-- Dùng SUM(DISTINCT TRIGIA) làm mất hóa đơn có trị giá trùng nhau (năm 2007 có hai hóa đơn 330.000).
+SELECT YEAR(NGHD) AS NAM, SUM(DISTINCT TRIGIA) AS DOANHTHU
+FROM HOADON
+GROUP BY YEAR(NGHD)
+ORDER BY NAM ASC;

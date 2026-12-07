@@ -1,0 +1,7 @@
+code = "QLGV-07"
+title = "Khoa có ít nhất 2 giáo viên nữ"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["group-by", "having", "join"]
+source = "QlyGiaoVu III.21"
