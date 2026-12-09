@@ -14,9 +14,9 @@ use tokio::sync::broadcast;
 use crate::auth::hash_password;
 use crate::db::Database;
 use crate::models::{
-    ClassroomAssignmentDto, ClassroomDto, ContestRecord, ContestStandingRecord, EnvironmentRecord,
-    ProblemDatasetRecord, ProblemRecord, ProblemScoreboardCell, RoleAuditLog, SubmissionRecord,
-    TagDto, UserRecord,
+    AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
+    ContestStandingRecord, EnvironmentRecord, ProblemDatasetRecord, ProblemRecord,
+    ProblemScoreboardCell, RoleAuditLog, SubmissionRecord, TagDto, UserRecord,
 };
 use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
@@ -86,6 +86,8 @@ pub struct AppState {
     pub contest_standings: Arc<RwLock<HashMap<String, Vec<ContestStandingRecord>>>>,
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
+    pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
+    pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
 }
 
@@ -130,6 +132,8 @@ impl AppState {
             contest_standings: Arc::new(RwLock::new(HashMap::new())),
             problems: Arc::new(RwLock::new(HashMap::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
+            class_members: Arc::new(RwLock::new(HashSet::new())),
+            class_instructors: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
         };
 
@@ -939,10 +943,52 @@ impl AppState {
                 assignments: vec![ClassroomAssignmentDto {
                     id: 1011,
                     title: "Lab 01 - SQL Query Foundations".to_string(),
+                    description_md: Some(
+                        "Hoan thanh cac cau truy van co ban va ket noi bang.".to_string(),
+                    ),
                     deadline: (now + chrono::Duration::days(7)).to_rfc3339(),
                     problem_count: 3,
+                    allow_late: true,
+                    late_penalty_pct: 20,
+                    problems: vec![
+                        AssignmentProblemDto {
+                            problem_id: 1,
+                            code: "QLGV00".to_string(),
+                            slug: "engineering-staff-roster".to_string(),
+                            title: "Engineering Staff Roster".to_string(),
+                            difficulty: "easy".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                        AssignmentProblemDto {
+                            problem_id: 2,
+                            code: "QLGV01".to_string(),
+                            slug: "student-highest-gpa-by-class".to_string(),
+                            title: "Top GPA Student Per Class".to_string(),
+                            difficulty: "medium".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                        AssignmentProblemDto {
+                            problem_id: 3,
+                            code: "QLGV02".to_string(),
+                            slug: "high-gpa-students".to_string(),
+                            title: "Honors Roll Students (GPA >= 8.0)".to_string(),
+                            difficulty: "easy".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                    ],
                 }],
             });
+            let mut members = write_lock(&self.class_members);
+            members.insert((101, 3));
+            members.insert((101, 4));
+            let mut instructors = write_lock(&self.class_instructors);
+            instructors.insert(101, 2);
         }
     }
 }

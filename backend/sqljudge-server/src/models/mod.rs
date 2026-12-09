@@ -196,13 +196,36 @@ impl ProblemRecord {
     }
 }
 
+/// Problem item nested under a classroom assignment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignmentProblemDto {
+    pub problem_id: i64,
+    pub code: String,
+    pub slug: String,
+    pub title: String,
+    pub difficulty: String,
+    pub points: i32,
+    #[serde(default)]
+    pub is_solved: bool,
+    #[serde(default)]
+    pub is_late_solved: bool,
+}
+
 /// Assignment summary item nested under `ClassroomDto`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassroomAssignmentDto {
     pub id: i64,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_md: Option<String>,
     pub deadline: String,
     pub problem_count: i32,
+    #[serde(default)]
+    pub allow_late: bool,
+    #[serde(default)]
+    pub late_penalty_pct: i32,
+    #[serde(default)]
+    pub problems: Vec<AssignmentProblemDto>,
 }
 
 /// University classroom/course section DTO matching frontend contract.

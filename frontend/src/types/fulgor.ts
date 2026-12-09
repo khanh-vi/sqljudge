@@ -238,6 +238,28 @@ export interface StudentGrade {
   last_submission_at?: string;
 }
 
+export interface AssignmentProblem {
+  problem_id: number;
+  code: string;
+  slug: string;
+  title: string;
+  difficulty: string;
+  points: number;
+  is_solved?: boolean;
+  is_late_solved?: boolean;
+}
+
+export interface ClassroomAssignment {
+  id: number;
+  title: string;
+  description_md?: string;
+  deadline: string;
+  problem_count: number;
+  allow_late?: boolean;
+  late_penalty_pct?: number;
+  problems?: AssignmentProblem[];
+}
+
 export interface Classroom {
   id: number;
   code: string; // e.g. IT004.O21.1
@@ -246,12 +268,28 @@ export interface Classroom {
   instructor_name: string;
   student_count: number;
   problem_count: number;
-  assignments: {
-    id: number;
-    title: string;
-    deadline: string;
-    problem_count: number;
-  }[];
+  assignments: ClassroomAssignment[];
+}
+
+export interface CreateClassInput {
+  code: string;
+  name: string;
+  semester: string;
+}
+
+export interface JoinClassResult {
+  success: boolean;
+  message: string;
+  classroom?: Classroom;
+}
+
+export interface CreateAssignmentInput {
+  title: string;
+  description_md?: string;
+  deadline: string;
+  allow_late: boolean;
+  late_penalty_pct: number;
+  problem_ids: number[];
 }
 
 // ---------------------------------------------------------------------------

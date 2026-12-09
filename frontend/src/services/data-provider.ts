@@ -12,6 +12,10 @@ import {
   Contest,
   ContestStanding,
   Classroom,
+  ClassroomAssignment,
+  CreateAssignmentInput,
+  CreateClassInput,
+  JoinClassResult,
   StudentGrade,
   Submission,
   SubmissionProgressEvent,
@@ -36,6 +40,18 @@ import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
 import { getApiBaseUrl, getAuthToken } from './auth-session';
+
+export class ApiHttpError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export interface DataProvider {
   getProblems(filters?: {
@@ -79,7 +95,17 @@ export interface DataProvider {
 
   getClassrooms(): Promise<Classroom[]>;
 
+  getClassroomByCode(code: string): Promise<Classroom | null>;
+
+  createClassroom(input: CreateClassInput): Promise<Classroom>;
+
+  joinClassroom(code: string): Promise<JoinClassResult>;
+
+  createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment>;
+
   getStudentGrades(classCode: string): Promise<StudentGrade[]>;
+
+  exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
 
   getSubmissions(limit?: number): Promise<Submission[]>;
 
@@ -331,9 +357,112 @@ export class MockDataProvider implements DataProvider {
     return mockClassrooms;
   }
 
+  async getClassroomByCode(code: string): Promise<Classroom | null> {
+    await sleep(40);
+    const upper = code.trim().toUpperCase();
+    return mockClassrooms.find((c) => c.code.toUpperCase() === upper) ?? null;
+  }
+
+  async createClassroom(input: CreateClassInput): Promise<Classroom> {
+    await sleep(60);
+    const code = input.code.trim();
+    if (mockClassrooms.some((c) => c.code.toUpperCase() === code.toUpperCase())) {
+      throw new ApiHttpError(`Mã lớp '${code}' đã tồn tại.`, 409, 'CLASS_CODE_EXISTS');
+    }
+    const created: Classroom = {
+      id: mockClassrooms.reduce((m, c) => Math.max(m, c.id), 100) + 1,
+      code,
+      name: input.name.trim(),
+      semester: input.semester.trim(),
+      instructor_name: 'Giảng viên (Mock)',
+      student_count: 0,
+      problem_count: 0,
+      assignments: [],
+    };
+    mockClassrooms.unshift(created);
+    return created;
+  }
+
+  async joinClassroom(code: string): Promise<JoinClassResult> {
+    await sleep(50);
+    const upper = code.trim().toUpperCase();
+    const found = mockClassrooms.find((c) => c.code.toUpperCase() === upper);
+    if (!found) {
+      throw new ApiHttpError(`Không tìm thấy lớp với mã '${code.trim()}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    return {
+      success: true,
+      message: `Đã tham gia lớp ${found.code}.`,
+      classroom: found,
+    };
+  }
+
+  async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
+    await sleep(60);
+    const cls = mockClassrooms.find((c) => c.code.toUpperCase() === classCode.trim().toUpperCase());
+    if (!cls) {
+      throw new ApiHttpError(`Không tìm thấy lớp '${classCode}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    const problems = input.problem_ids.map((pid) => {
+      const p = mockProblems.find((item) => item.id === pid);
+      return {
+        problem_id: pid,
+        code: p?.code ?? `SQL-${pid}`,
+        slug: p?.slug ?? `problem-${pid}`,
+        title: p?.title ?? `Bài #${pid}`,
+        difficulty: p?.difficulty ?? 'easy',
+        points: 100,
+        is_solved: false,
+        is_late_solved: false,
+      };
+    });
+    const created: ClassroomAssignment = {
+      id: Date.now(),
+      title: input.title.trim(),
+      description_md: input.description_md?.trim() || undefined,
+      deadline: input.deadline,
+      problem_count: problems.length,
+      allow_late: input.allow_late,
+      late_penalty_pct: input.allow_late ? input.late_penalty_pct : 0,
+      problems,
+    };
+    cls.assignments.push(created);
+    cls.problem_count += problems.length;
+    return created;
+  }
+
   async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
     await sleep(60);
-    return mockStudentGrades.filter((g) => g.class_code === classCode);
+    return mockStudentGrades.filter((g) => g.class_code.toUpperCase() === classCode.trim().toUpperCase());
+  }
+
+  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+    const cls = mockClassrooms.find(
+      (c) => String(c.id) === String(classIdOrCode) || c.code.toUpperCase() === String(classIdOrCode).toUpperCase()
+    );
+    const classCode = cls?.code ?? String(classIdOrCode);
+    const grades = await this.getStudentGrades(classCode);
+    const esc = (v: string | number) => {
+      const s = String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ['STT', 'MSSV', 'Họ và tên', 'Lớp', 'Số bài giải', 'Tổng số bài', 'Điểm hệ 10', 'Số lần nộp', 'Nộp gần nhất'];
+    const rows = grades.map((g, i) => [
+      i + 1,
+      g.student_code,
+      g.full_name,
+      g.class_code,
+      g.solved_problems,
+      g.total_problems,
+      g.grade_10.toFixed(2),
+      g.submissions_count,
+      g.last_submission_at ?? '',
+    ]);
+    const csv = '\uFEFF' + [header, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+    return {
+      filename: `bang-diem-${classCode.replace(/\./g, '_')}.csv`,
+      blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    };
   }
 
   async getSubmissions(limit = 20): Promise<Submission[]> {
@@ -446,11 +575,11 @@ export class AxumApiDataProvider implements DataProvider {
         const secs = Number.isFinite(retrySecs) && retrySecs > 0 ? retrySecs : 3;
         return new Error(`Server busy, retrying in ${secs}s`);
       }
-      if (payload?.message) return new Error(payload.message);
+      if (payload?.message) return new ApiHttpError(payload.message, res.status, payload.error_code);
     } catch {
       /* ignore non-JSON errors */
     }
-    return new Error(`${fallback}: ${res.statusText || res.status}`);
+    return new ApiHttpError(`${fallback}: ${res.statusText || res.status}`, res.status);
   }
 
   private normalizeProblem(raw: Partial<Problem> & { id: number; code: string; slug: string; title: string }): Problem {
@@ -710,16 +839,70 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch classes');
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải danh sách lớp');
+    return res.json();
+  }
+
+  async getClassroomByCode(code: string): Promise<Classroom | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(code)}`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải thông tin lớp học');
+    return res.json();
+  }
+
+  async createClassroom(input: CreateClassInput): Promise<Classroom> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo lớp học');
+    return res.json();
+  }
+
+  async joinClassroom(code: string): Promise<JoinClassResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/join`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tham gia lớp học');
+    return res.json();
+  }
+
+  async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/assignments`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify(input),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể giao bài tập');
     return res.json();
   }
 
   async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${classCode}/grades`, {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/grades`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch grades');
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải bảng điểm');
     return res.json();
+  }
+
+  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/subadmin/classes/${encodeURIComponent(String(classIdOrCode))}/gradebook/export`,
+      { headers: this.authHeaders() }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể xuất bảng điểm CSV');
+    const disp = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="?([^";]+)"?/i.exec(disp);
+    const filename = match?.[1] ?? `bang-diem-${String(classIdOrCode).replace(/\./g, '_')}.csv`;
+    return { filename, blob: await res.blob() };
   }
 
   async getSubmissions(limit = 20): Promise<Submission[]> {

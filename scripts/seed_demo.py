@@ -9,17 +9,13 @@ Cách chạy (cần stack đang chạy: docker compose -f deploy/docker-compose.
     python scripts/seed_demo.py
 
 Chạy lại bao nhiêu lần cũng được: tài khoản đã có thì đăng nhập lại, kỳ thi đã có thì không nộp
-thêm bài (trừ khi thêm --resubmit), lớp và thành viên đã có thì giữ nguyên.
-
-Lớp học: server chưa có API tạo lớp (phần của Thịnh), nên script ghi thẳng vào Postgres bằng
-`docker compose exec postgres psql`. Khi có API lớp học thì đổi bước này sang gọi API.
+thêm bài (trừ khi thêm --resubmit), lớp học, bài tập và thành viên lớp được kiểm tra/tạo qua API.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import time
 import urllib.error
@@ -51,7 +47,8 @@ CONTEST_PROBLEMS = {
 CLASS_CODE = "IT004.DEMO"
 CLASS_NAME = "Cơ sở dữ liệu - Lớp demo"
 CLASS_SEMESTER = "HK1-2026"
-CLASS_INSTRUCTOR = "instructor_khanhvi"  # giảng viên mẫu server tự tạo khi khởi động
+CLASS_INSTRUCTOR = "instructor_khanhvi"
+CLASS_ASSIGNMENT_TITLE = "Bài thực hành số 1 - T-SQL QLBH & QLGV"
 
 # (tên đăng nhập, họ tên, MSSV, các bài nộp theo thứ tự). Mỗi bài nộp là (nhãn đề, file):
 # "ok" là solution.sql, tên khác là wrong/<tên>.sql.
@@ -210,42 +207,62 @@ def create_contest(api: Api, admin_token: str, problem_ids: dict[str, int]) -> d
     return contest
 
 
-def psql(compose_file: Path, sql: str) -> str:
-    cmd = [
-        "docker", "compose", "-f", str(compose_file), "exec", "-T", "postgres",
-        "psql", "-U", "sqljudge", "-d", "sqljudge", "-v", "ON_ERROR_STOP=1", "-q", "-t", "-A",
-    ]
-    res = subprocess.run(cmd, input=sql, capture_output=True, text=True, encoding="utf-8")
-    if res.returncode != 0:
-        die(f"Lệnh psql thất bại: {res.stderr.strip() or res.stdout.strip()}")
-    return res.stdout.strip()
+def ensure_class(
+    api: Api,
+    admin_token: str,
+    tokens: dict[str, str],
+    problem_ids: dict[str, int],
+) -> None:
+    status, cls = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}", admin_token)
+    if status == 404:
+        status, cls = api.call_retry("POST", "/api/v1/classes", admin_token, {
+            "code": CLASS_CODE,
+            "name": CLASS_NAME,
+            "semester": CLASS_SEMESTER,
+            "instructor_username": CLASS_INSTRUCTOR,
+        })
+        if status not in (200, 201, 409):
+            die(f"Tạo lớp {CLASS_CODE} thất bại (HTTP {status}): {cls}")
+        print(f"  Đã tạo lớp {CLASS_CODE}.")
+    elif status != 200 or not isinstance(cls, dict):
+        die(f"Không kiểm tra được lớp {CLASS_CODE} (HTTP {status}): {cls}")
+    else:
+        print(f"  Lớp {CLASS_CODE} đã có.")
 
+    for username, token in tokens.items():
+        status, data = api.call_retry("POST", "/api/v1/classes/join", token, {"code": CLASS_CODE})
+        if status not in (200, 201):
+            die(f"{username} không vào được lớp {CLASS_CODE} (HTTP {status}): {data}")
 
-def sql_literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    status, cls = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}", admin_token)
+    if status != 200 or not isinstance(cls, dict):
+        die(f"Không đọc lại được lớp {CLASS_CODE} (HTTP {status}): {cls}")
 
+    assignments = cls.get("assignments") or []
+    if not assignments:
+        ordered_ids = [problem_ids[label] for label in sorted(CONTEST_PROBLEMS)]
+        deadline = (datetime.now(timezone.utc) + timedelta(days=21)).isoformat()
+        status, assign_data = api.call_retry(
+            "POST",
+            f"/api/v1/classes/{CLASS_CODE}/assignments",
+            admin_token,
+            {
+                "title": CLASS_ASSIGNMENT_TITLE,
+                "description_md": "5 đề T-SQL thực hành trên hai CSDL QLBH và QLGV.",
+                "deadline": deadline,
+                "allow_late": True,
+                "late_penalty_pct": 20,
+                "problem_ids": ordered_ids,
+            },
+        )
+        if status not in (200, 201):
+            die(f"Tạo bài tập cho lớp {CLASS_CODE} thất bại (HTTP {status}): {assign_data}")
+        print(f"  Đã tạo bài tập '{CLASS_ASSIGNMENT_TITLE}' ({len(ordered_ids)} đề).")
 
-def ensure_class(compose_file: Path, usernames: list[str], contest_id: int) -> None:
-    members = ", ".join(sql_literal(u) for u in usernames)
-    sql = f"""
-INSERT INTO classes (code, name, semester, instructor_id)
-SELECT {sql_literal(CLASS_CODE)}, {sql_literal(CLASS_NAME)}, {sql_literal(CLASS_SEMESTER)}, id
-FROM users WHERE username = {sql_literal(CLASS_INSTRUCTOR)}
-ON CONFLICT (code) DO NOTHING;
-
-INSERT INTO class_members (class_id, user_id)
-SELECT c.id, u.id FROM classes c, users u
-WHERE c.code = {sql_literal(CLASS_CODE)} AND u.username IN ({members})
-ON CONFLICT DO NOTHING;
-
-UPDATE contests SET class_id = (SELECT id FROM classes WHERE code = {sql_literal(CLASS_CODE)})
-WHERE id = {int(contest_id)};
-
-SELECT COUNT(*) FROM class_members cm JOIN classes c ON c.id = cm.class_id
-WHERE c.code = {sql_literal(CLASS_CODE)};
-"""
-    count = psql(compose_file, sql).splitlines()[-1]
-    print(f"  Lớp {CLASS_CODE} có {count} sinh viên, đã gắn với kỳ thi {CONTEST_SLUG}.")
+    status, grades = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}/grades", admin_token)
+    if status != 200 or not isinstance(grades, list):
+        die(f"Không đọc được bảng điểm lớp {CLASS_CODE} (HTTP {status}): {grades}")
+    print(f"  Lớp {CLASS_CODE} có {len(grades)} sinh viên trong bảng điểm (qua API).")
 
 
 def main() -> None:
@@ -256,9 +273,10 @@ def main() -> None:
     parser.add_argument("--admin-password", help="Mật khẩu tài khoản admin")
     parser.add_argument("--student-password", default="SinhVienDemo@2026",
                         help="Mật khẩu chung của các tài khoản sinh viên mẫu")
-    parser.add_argument("--compose-file", default=str(ROOT / "deploy" / "docker-compose.yml"))
+    parser.add_argument("--compose-file", default=str(ROOT / "deploy" / "docker-compose.yml"),
+                        help=argparse.SUPPRESS)
     parser.add_argument("--skip-class", action="store_true",
-                        help="Bỏ qua bước tạo lớp (khi không chạy được docker compose, ví dụ server trên mạng)")
+                        help="Bỏ qua bước tạo lớp học và bài tập mẫu")
     parser.add_argument("--resubmit", action="store_true",
                         help="Nộp lại toàn bộ bài dù kỳ thi đã có")
     args = parser.parse_args()
@@ -340,7 +358,7 @@ def main() -> None:
         print("\n=== 5. Lớp học: bỏ qua (--skip-class) ===")
     else:
         print("\n=== 5. Lớp học ===")
-        ensure_class(Path(args.compose_file), [s[0] for s in STUDENTS], contest_id)
+        ensure_class(api, admin_token, tokens, problem_ids)
 
     print("\n=== Xong ===")
     print(f"  Kỳ thi:       /contests/{CONTEST_SLUG}  (bảng xếp hạng: /contests/{CONTEST_SLUG}/standings)")
