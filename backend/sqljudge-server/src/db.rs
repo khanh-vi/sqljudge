@@ -12,14 +12,17 @@ use tokio_postgres::{Config, NoTls, Row};
 use crate::auth::hash_password;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
-    ContestStandingRecord, EnvironmentRecord, PlagiarismCluster, PlagiarismUserInfo,
-    ProblemDatasetRecord, ProblemRecord, ProblemScoreboardCell, RoleAuditLog, StudentGradeDto,
-    SubmissionRecord, TagDto, UserRecord,
+    ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
+    PlagiarismCluster, PlagiarismUserInfo, ProblemDatasetRecord, ProblemEditorDto, ProblemRecord,
+    ProblemScoreboardCell, RoleAuditLog, StudentGradeDto, SubmissionRecord, TagDto, UserRecord,
+    WrongSolutionDto,
 };
-use crate::problem_bank::{ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
+use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
 const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesis.sql");
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
+const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
+    include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -350,11 +353,14 @@ impl Database {
                 .await
                 .map_err(|e| format!("Failed to apply genesis migration: {e}"))?;
         }
-
         client
             .batch_execute(CLASS_ASSIGNMENTS_SQL)
             .await
             .map_err(|e| format!("Failed to apply class assignments migration: {e}"))?;
+        client
+            .batch_execute(PROBLEM_WRONG_SOLUTIONS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply problem_wrong_solutions migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -1364,6 +1370,513 @@ impl Database {
                 dialect.parse::<Dialect>().ok().map(|d| (r.get(0), d))
             })
             .collect())
+    }
+
+    pub async fn list_bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT environment_id
+                 FROM environment_datasets
+                 WHERE schema_namespace LIKE 'bank!_%' ESCAPE '!'",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Query list_bank_environment_ids failed: {e}"))?;
+        Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    }
+
+    pub async fn list_environments(&self) -> Result<Vec<EnvironmentSummaryDto>, String> {
+        let client = self.client().await?;
+        let env_rows = client
+            .query(
+                "SELECT e.id, e.slug, e.name, e.description_md, e.allowed_tables,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS is_bank,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'custom!_%' ESCAPE '!'
+                        ) AS is_custom
+                 FROM db_environments e
+                 ORDER BY e.id ASC",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Query list_environments failed: {e}"))?;
+
+        let ds_rows = client
+            .query(
+                "SELECT id, environment_id, dataset_name, is_public, weight_score
+                 FROM environment_datasets
+                 WHERE dialect = 'mssql'::sql_dialect
+                 ORDER BY is_public DESC, id ASC",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Query list_environments datasets failed: {e}"))?;
+
+        let mut ds_map: HashMap<i64, Vec<DatasetSummaryDto>> = HashMap::new();
+        for r in ds_rows {
+            let env_id: i64 = r.get(1);
+            ds_map.entry(env_id).or_default().push(DatasetSummaryDto {
+                id: r.get(0),
+                dataset_name: r.get(2),
+                is_public: r.get(3),
+                weight_score: r.get(4),
+            });
+        }
+
+        Ok(env_rows
+            .into_iter()
+            .map(|r| {
+                let id: i64 = r.get(0);
+                let datasets = ds_map.remove(&id).unwrap_or_default();
+                let dataset_count = datasets.len();
+                EnvironmentSummaryDto {
+                    id,
+                    slug: r.get(1),
+                    name: r.get(2),
+                    description_md: r.get(3),
+                    allowed_tables: r.get(4),
+                    is_bank: r.get(5),
+                    is_custom: r.get(6),
+                    dataset_count,
+                    datasets,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn upsert_custom_environment(
+        &self,
+        env: &BankEnvironment,
+        created_by: i64,
+    ) -> Result<Result<EnvironmentSummaryDto, String>, String> {
+        let mut client = self.client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin environment transaction: {e}"))?;
+
+        let existing = tx
+            .query_opt(
+                "SELECT e.id,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        )
+                 FROM db_environments e
+                 WHERE e.slug = $1",
+                &[&env.slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to check environment '{}': {e}", env.slug))?;
+
+        if let Some(row) = existing {
+            let is_bank: bool = row.get(1);
+            if is_bank {
+                return Ok(Err(format!(
+                    "Environment '{}' is managed by problem-bank/ files; create a new slug instead.",
+                    env.slug
+                )));
+            }
+        }
+
+        let env_id: i64 = tx
+            .query_one(
+                "INSERT INTO db_environments (slug, name, description_md, allowed_tables, schema_metadata, created_by, is_public)
+                 VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+                 ON CONFLICT (slug) DO UPDATE SET
+                     name = EXCLUDED.name,
+                     description_md = EXCLUDED.description_md,
+                     allowed_tables = EXCLUDED.allowed_tables,
+                     schema_metadata = EXCLUDED.schema_metadata,
+                     updated_at = NOW()
+                 RETURNING id",
+                &[
+                    &env.slug,
+                    &env.name,
+                    &env.description_md,
+                    &env.tables,
+                    &Json(&env.schema_metadata),
+                    &created_by,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?
+            .get(0);
+
+        tx.execute(
+            "DELETE FROM environment_datasets
+             WHERE environment_id = $1 AND schema_namespace LIKE 'custom!_%' ESCAPE '!'",
+            &[&env_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to replace custom datasets: {e}"))?;
+
+        let dialect = BANK_DIALECT.as_str();
+        let mut datasets = Vec::with_capacity(env.datasets.len());
+        for ds in &env.datasets {
+            let ds_id: i64 = tx
+                .query_one(
+                    "INSERT INTO environment_datasets (environment_id, dialect, dataset_name, schema_namespace, is_public, weight_score, ddl_script, seed_script)
+                     VALUES ($1, $2::text::sql_dialect, $3, $4, $5, $6, $7, $8)
+                     RETURNING id",
+                    &[
+                        &env_id,
+                        &dialect,
+                        &ds.name,
+                        &ds.schema_namespace,
+                        &ds.is_public,
+                        &ds.weight_score,
+                        &ds.ddl_script,
+                        &ds.seed_script,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("Failed to insert dataset '{}': {e}", ds.name))?
+                .get(0);
+            datasets.push(DatasetSummaryDto {
+                id: ds_id,
+                dataset_name: ds.name.clone(),
+                is_public: ds.is_public,
+                weight_score: ds.weight_score,
+            });
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit environment transaction: {e}"))?;
+
+        let dataset_count = datasets.len();
+        Ok(Ok(EnvironmentSummaryDto {
+            id: env_id,
+            slug: env.slug.clone(),
+            name: env.name.clone(),
+            description_md: Some(env.description_md.clone()),
+            allowed_tables: env.tables.clone(),
+            is_bank: false,
+            is_custom: true,
+            dataset_count,
+            datasets,
+        }))
+    }
+
+    pub async fn get_problem_for_editor(
+        &self,
+        slug: &str,
+    ) -> Result<Option<ProblemEditorDto>, String> {
+        let Some(p) = self.get_problem_by_slug(slug).await? else {
+            return Ok(None);
+        };
+        let client = self.client().await?;
+        let is_bank: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1 FROM environment_datasets
+                     WHERE environment_id = $1
+                       AND schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                 )",
+                &[&p.environment_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to inspect problem bank status: {e}"))?
+            .get(0);
+        let wrong_rows = client
+            .query(
+                "SELECT name, sql_code FROM problem_wrong_solutions WHERE problem_id = $1 ORDER BY id ASC",
+                &[&p.id],
+            )
+            .await
+            .map_err(|e| format!("Failed to load wrong solutions: {e}"))?;
+        let wrong_solutions = wrong_rows
+            .into_iter()
+            .map(|r| WrongSolutionDto {
+                name: r.get(0),
+                sql_code: r.get(1),
+            })
+            .collect();
+
+        let solution_sql = p
+            .solution_queries
+            .get(BANK_DIALECT.as_str())
+            .or_else(|| p.solution_queries.get("default"))
+            .or_else(|| p.solution_queries.values().next())
+            .cloned()
+            .unwrap_or_default();
+        let check_query = p.verification_queries.as_ref().and_then(|map| {
+            map.get(BANK_DIALECT.as_str())
+                .or_else(|| map.get("default"))
+                .or_else(|| map.values().next())
+                .cloned()
+        });
+
+        Ok(Some(ProblemEditorDto {
+            id: p.id,
+            code: p.code,
+            slug: p.slug,
+            title: p.title,
+            environment_slug: p.environment_slug,
+            is_bank,
+            difficulty: p.difficulty,
+            mode: p.mode,
+            statement_md: p.statement_md,
+            hint_md: p.hint_md,
+            editorial_md: p.editorial_md,
+            strict_order: p.strict_order,
+            case_sensitive_cols: p.case_sensitive_cols,
+            float_epsilon: p.float_epsilon,
+            time_limit_ms: p.time_limit_ms,
+            forbidden_ast_keywords: p.forbidden_ast_keywords,
+            tags: p.tags.into_iter().map(|t| t.slug).collect(),
+            solution_sql,
+            check_query,
+            wrong_solutions,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_teacher_problem(
+        &self,
+        code: &str,
+        slug: &str,
+        title: &str,
+        environment_slug: &str,
+        difficulty: &str,
+        mode: ProblemMode,
+        statement_md: &str,
+        hint_md: Option<&str>,
+        editorial_md: Option<&str>,
+        strict_order: bool,
+        float_epsilon: f64,
+        time_limit_ms: i32,
+        forbidden_ast_keywords: &[String],
+        tags: &[String],
+        solution_sql: &str,
+        check_query: Option<&str>,
+        wrong_solutions: &[WrongSolutionDto],
+        created_by: i64,
+        is_bank_slug: bool,
+        allow_overwrite: bool,
+    ) -> Result<Result<ProblemEditorDto, (u16, &'static str, String)>, String> {
+        let mut client = self.client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin problem transaction: {e}"))?;
+
+        let env_row = tx
+            .query_opt(
+                "SELECT e.id,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS is_bank
+                 FROM db_environments e
+                 WHERE e.slug = $1",
+                &[&environment_slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup environment: {e}"))?;
+        let Some(env_row) = env_row else {
+            return Ok(Err((
+                404,
+                "ENVIRONMENT_NOT_FOUND",
+                format!("Environment '{environment_slug}' not found."),
+            )));
+        };
+        let env_id: i64 = env_row.get(0);
+        let env_is_bank: bool = env_row.get(1);
+        if env_is_bank {
+            return Ok(Err((
+                409,
+                "BANK_PROBLEM_PROTECTED",
+                format!(
+                    "Environment '{environment_slug}' belongs to problem-bank/; create and select a custom environment instead."
+                ),
+            )));
+        }
+
+        let existing_prob = tx
+            .query_opt(
+                "SELECT EXISTS (
+                     SELECT 1 FROM environment_datasets ed
+                     WHERE ed.environment_id = p.environment_id
+                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                 ) AS in_bank_env
+                 FROM problems p
+                 WHERE p.slug = $1",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to check problem slug ownership: {e}"))?;
+        let existing_in_bank: Option<bool> = existing_prob.map(|r| r.get(0));
+        if is_bank_slug || existing_in_bank == Some(true) {
+            return Ok(Err((
+                409,
+                "BANK_PROBLEM_PROTECTED",
+                format!(
+                    "Problem '{slug}' belongs to problem-bank/ and cannot be modified from the web editor."
+                ),
+            )));
+        }
+        if !allow_overwrite && existing_in_bank.is_some() {
+            return Ok(Err((
+                409,
+                "PROBLEM_SLUG_EXISTS",
+                format!(
+                    "Problem slug '{slug}' already exists; use PUT /api/v1/subadmin/problems/{slug} to update it."
+                ),
+            )));
+        }
+
+        let code_conflict = tx
+            .query_opt(
+                "SELECT slug FROM problems WHERE UPPER(code) = UPPER($1) AND slug <> $2",
+                &[&code, &slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to check code uniqueness: {e}"))?;
+        if code_conflict.is_some() {
+            return Ok(Err((
+                409,
+                "PROBLEM_CODE_EXISTS",
+                format!("Problem code '{code}' already exists on another problem."),
+            )));
+        }
+
+        let mode_str = match mode {
+            ProblemMode::QueryOnly => "query_only",
+            ProblemMode::DmlMutation => "dml_mutation",
+        };
+        let solution_map =
+            HashMap::from([(BANK_DIALECT.as_str().to_string(), solution_sql.to_string())]);
+        let verification_map = check_query
+            .map(|q| HashMap::from([(BANK_DIALECT.as_str().to_string(), q.to_string())]));
+        let solution_json = Json(&solution_map);
+        let verification_json = verification_map.as_ref().map(Json);
+
+        let problem_id: i64 = tx
+            .query_one(
+                "INSERT INTO problems (
+                     code, slug, title, environment_id, difficulty, mode, statement_md,
+                     hint_md, editorial_md, strict_order, case_sensitive_cols, float_epsilon,
+                     time_limit_ms, forbidden_ast_keywords, solution_queries, verification_queries,
+                     is_visible, created_by
+                 )
+                 VALUES (
+                     $1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
+                     $8, $9, $10, FALSE, $11,
+                     $12, $13, $14, $15,
+                     TRUE, $16
+                 )
+                 ON CONFLICT (slug) DO UPDATE SET
+                     code = EXCLUDED.code,
+                     title = EXCLUDED.title,
+                     environment_id = EXCLUDED.environment_id,
+                     difficulty = EXCLUDED.difficulty,
+                     mode = EXCLUDED.mode,
+                     statement_md = EXCLUDED.statement_md,
+                     hint_md = EXCLUDED.hint_md,
+                     editorial_md = EXCLUDED.editorial_md,
+                     strict_order = EXCLUDED.strict_order,
+                     float_epsilon = EXCLUDED.float_epsilon,
+                     time_limit_ms = EXCLUDED.time_limit_ms,
+                     forbidden_ast_keywords = EXCLUDED.forbidden_ast_keywords,
+                     solution_queries = EXCLUDED.solution_queries,
+                     verification_queries = EXCLUDED.verification_queries,
+                     is_visible = TRUE,
+                     updated_at = NOW()
+                 RETURNING id",
+                &[
+                    &code,
+                    &slug,
+                    &title,
+                    &env_id,
+                    &difficulty,
+                    &mode_str,
+                    &statement_md,
+                    &hint_md,
+                    &editorial_md,
+                    &strict_order,
+                    &float_epsilon,
+                    &time_limit_ms,
+                    &forbidden_ast_keywords,
+                    &solution_json,
+                    &verification_json,
+                    &created_by,
+                ],
+            )
+            .await
+            .map_err(|e| format!("Failed to upsert problem '{slug}': {e}"))?
+            .get(0);
+
+        tx.execute(
+            "DELETE FROM problem_tags WHERE problem_id = $1",
+            &[&problem_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to clear problem tags: {e}"))?;
+
+        for tag_slug in tags {
+            let clean = tag_slug.trim().to_ascii_lowercase();
+            if clean.is_empty() {
+                continue;
+            }
+            let display = tag_display_name(&clean);
+            tx.execute(
+                "INSERT INTO tags (slug, name) VALUES ($1, $2)
+                 ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name",
+                &[&clean, &display],
+            )
+            .await
+            .map_err(|e| format!("Failed to upsert tag '{clean}': {e}"))?;
+            tx.execute(
+                "INSERT INTO problem_tags (problem_id, tag_id)
+                 SELECT $1, id FROM tags WHERE slug = $2
+                 ON CONFLICT DO NOTHING",
+                &[&problem_id, &clean],
+            )
+            .await
+            .map_err(|e| format!("Failed to link tag '{clean}': {e}"))?;
+        }
+
+        tx.execute(
+            "DELETE FROM problem_wrong_solutions WHERE problem_id = $1",
+            &[&problem_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to clear wrong solutions: {e}"))?;
+
+        for wrong in wrong_solutions {
+            let wname = wrong.name.trim();
+            if wname.is_empty() || wrong.sql_code.trim().is_empty() {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO problem_wrong_solutions (problem_id, name, sql_code)
+                 VALUES ($1, $2, $3)",
+                &[&problem_id, &wname, &wrong.sql_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to save wrong solution '{wname}': {e}"))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit problem transaction: {e}"))?;
+
+        let dto = self
+            .get_problem_for_editor(slug)
+            .await?
+            .ok_or_else(|| "Problem saved but failed to reload.".to_string())?;
+        Ok(Ok(dto))
     }
 
     async fn fetch_tags_for_problems(

@@ -1428,6 +1428,320 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
     assert!(csv_text.contains("'=SUM(A1:A2)"));
 }
 
+#[tokio::test]
+async fn teacher_problem_and_environment_editor_lifecycle() {
+    let app = setup_test_app();
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // 1. Member is forbidden from creating environments or problems
+    let env_payload = serde_json::json!({
+        "slug": "qlkh-custom",
+        "name": "Quan ly khach hang",
+        "description_md": "CSDL khach hang mau",
+        "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40), DOANHSO MONEY);",
+        "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN, DOANHSO) VALUES ('KH01', 'Nguyen Van A', 1500000), ('KH02', 'Tran Thi B', 500000);",
+        "hidden_patches": [
+            { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN, DOANHSO) VALUES ('KH03', 'Le Van C', 1000000);" }
+        ]
+    });
+
+    let member_env = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/environments")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(env_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(member_env.status(), StatusCode::FORBIDDEN);
+
+    // 2. Subadmin creates custom environment -> 201 with 2 datasets (public + 1 hidden)
+    let create_env = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/environments")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(env_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_env.status(), StatusCode::CREATED);
+    let env_json = json_body(create_env).await;
+    assert_eq!(env_json["slug"], "qlkh-custom");
+    assert_eq!(env_json["dataset_count"], 2);
+
+    // 3. Verify DML problem without check_query fails with 400
+    let bad_dml = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems/verify")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "code": "QLKH-01",
+                        "slug": "qlkh-01-khach-vip",
+                        "title": "Tang doanh so",
+                        "environment_slug": "qlkh-custom",
+                        "difficulty": "easy",
+                        "mode": "dml_mutation",
+                        "solution_sql": "UPDATE KHACHHANG SET DOANHSO = DOANHSO + 1000 WHERE MAKH = 'KH01';"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_dml.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Verify valid draft and wrong solutions AST check -> 200
+    let draft = serde_json::json!({
+        "code": "QLKH-01",
+        "slug": "qlkh-01-khach-vip",
+        "title": "Khach hang VIP",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH, HOTEN co DOANHSO > 1000000.",
+        "strict_order": false,
+        "float_epsilon": 1e-6,
+        "time_limit_ms": 2000,
+        "tags": ["select", "where"],
+        "solution_sql": "SELECT MAKH, HOTEN FROM KHACHHANG WHERE DOANHSO > 1000000;",
+        "wrong_solutions": [
+            { "name": "thieu-cot", "sql_code": "SELECT MAKH FROM KHACHHANG;" }
+        ]
+    });
+
+    let verify_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems/verify")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verify_res.status(), StatusCode::OK);
+
+    // 5. Create problem, reload for editor, and update it
+    let create_prob = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_prob.status(), StatusCode::CREATED);
+
+    let edit_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/problems/qlkh-01-khach-vip")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edit_get.status(), StatusCode::OK);
+    let edit_json = json_body(edit_get).await;
+    assert_eq!(edit_json["wrong_solutions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        edit_json["solution_sql"],
+        "SELECT MAKH, HOTEN FROM KHACHHANG WHERE DOANHSO > 1000000;"
+    );
+
+    let mut updated_draft = draft;
+    updated_draft["title"] = serde_json::Value::String("Khach hang VIP (Updated)".to_string());
+    let update_res = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/subadmin/problems/qlkh-01-khach-vip")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(updated_draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_res.status(), StatusCode::OK);
+    let update_json = json_body(update_res).await;
+    assert_eq!(update_json["title"], "Khach hang VIP (Updated)");
+}
+
+#[tokio::test]
+async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_post_slug() {
+    let app = setup_test_app_with_problem_bank();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // Create a custom environment so the teacher has a valid target alongside bank envs.
+    let (status, env_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-custom",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(env_json["is_bank"], false);
+    assert_eq!(env_json["is_custom"], true);
+
+    let (status, envs_json) = send_json(&app, "GET", "/api/v1/environments", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let qlbh_env = envs_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["slug"] == "qlbh")
+        .unwrap();
+    assert_eq!(qlbh_env["is_bank"], true);
+    assert_eq!(qlbh_env["is_custom"], false);
+
+    // 1. Creating a problem inside a problem-bank environment (`qlbh`) -> 409
+    let bank_draft = serde_json::json!({
+        "code": "QLBH-99",
+        "slug": "qlbh-99-custom",
+        "title": "Thu tao de trong qlbh",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MASP.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(bank_draft),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 2. Updating a `problem-bank/` problem (`qlbh-01-...`) -> 409 (both on qlbh and custom env)
+    let edit_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Sua de ngan hang",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(edit_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    let move_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Chuyen de ngan hang sang custom",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(move_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 3. POST rejects duplicate slug with 409; PUT updates the existing custom problem
+    let custom_draft = serde_json::json!({
+        "code": "QLKH-01",
+        "slug": "qlkh-01-dup-check",
+        "title": "De custom 1",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(custom_draft.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut dup_post = custom_draft.clone();
+    dup_post["code"] = serde_json::json!("QLKH-02");
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(dup_post),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "PROBLEM_SLUG_EXISTS");
+
+    let mut put_update = custom_draft;
+    put_update["title"] = serde_json::json!("De custom 1 (PUT)");
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlkh-01-dup-check",
+        &token,
+        Some(put_update),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["title"], "De custom 1 (PUT)");
+}
+
 // ---------------------------------------------------------------------------
 // Contest validation and submission gate
 // ---------------------------------------------------------------------------

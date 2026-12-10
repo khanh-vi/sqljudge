@@ -176,8 +176,29 @@ pub fn create_app(state: AppState) -> Router {
         )
         // Problem Bank, Schemas & Workspace
         .route(
+            "/api/v1/environments",
+            get(routes::problem_editor::list_environments),
+        )
+        .route(
             "/api/v1/environments/:slug/schema",
             get(routes::problems::get_environment_schema),
+        )
+        .route(
+            "/api/v1/subadmin/environments",
+            post(routes::problem_editor::save_environment),
+        )
+        .route(
+            "/api/v1/subadmin/problems/verify",
+            post(routes::problem_editor::verify_problem_draft),
+        )
+        .route(
+            "/api/v1/subadmin/problems",
+            post(routes::problem_editor::create_problem),
+        )
+        .route(
+            "/api/v1/subadmin/problems/:slug",
+            get(routes::problem_editor::get_problem_for_editor)
+                .put(routes::problem_editor::update_problem),
         )
         .route("/api/v1/problems", get(routes::problems::list_problems))
         .route("/api/v1/problems/:slug", get(routes::problems::get_problem))

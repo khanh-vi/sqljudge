@@ -16,7 +16,7 @@ use crate::db::Database;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
     ContestStandingRecord, EnvironmentRecord, ProblemDatasetRecord, ProblemRecord,
-    ProblemScoreboardCell, RoleAuditLog, SubmissionRecord, TagDto, UserRecord,
+    ProblemScoreboardCell, RoleAuditLog, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
 };
 use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
@@ -85,6 +85,8 @@ pub struct AppState {
     pub contest_participants: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub contest_standings: Arc<RwLock<HashMap<String, Vec<ContestStandingRecord>>>>,
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
+    pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
+    pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
@@ -131,6 +133,8 @@ impl AppState {
             contest_participants: Arc::new(RwLock::new(HashSet::new())),
             contest_standings: Arc::new(RwLock::new(HashMap::new())),
             problems: Arc::new(RwLock::new(HashMap::new())),
+            problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
+            bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
             class_members: Arc::new(RwLock::new(HashSet::new())),
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
@@ -141,6 +145,11 @@ impl AppState {
             state.seed_initial_data();
         }
         state
+    }
+
+    pub fn invalidate_problem_reference_cache(&self, problem_id: i64) {
+        let mut cache = write_lock(&self.reference_cache);
+        cache.retain(|k, _| k.problem_id != problem_id);
     }
 
     pub async fn load_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {
@@ -157,6 +166,26 @@ impl AppState {
         }
         let problems = read_lock(&self.problems);
         Ok(problems.values().find(|p| p.id == id).cloned())
+    }
+
+    /// Environment IDs that own at least one dataset loaded from `problem-bank/`.
+    pub async fn bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+        if let Some(ref db) = self.db {
+            return db.list_bank_environment_ids().await;
+        }
+        Ok(read_lock(&self.datasets)
+            .iter()
+            .filter(|d| {
+                d.schema_namespace
+                    .starts_with(crate::problem_bank::BANK_NAMESPACE_PREFIX)
+            })
+            .map(|d| d.environment_id)
+            .collect())
+    }
+
+    /// True if `slug` matches a problem loaded from `problem-bank/`.
+    pub fn is_bank_problem_slug(&self, slug: &str) -> bool {
+        read_lock(&self.bank_problem_slugs).contains(slug)
     }
 
     pub async fn load_datasets_for_problem(

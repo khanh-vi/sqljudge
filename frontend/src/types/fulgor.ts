@@ -164,6 +164,8 @@ export interface Problem {
   accepted_count: number;
   submission_count: number;
   is_solved?: boolean;
+  /** True when the problem comes from `problem-bank/` and is read-only from the web editor. */
+  is_bank?: boolean;
   /** Loại SQL đề có dữ liệu chấm. Không có (dữ liệu mẫu, server cũ) thì coi như làm được mọi loại. */
   supported_dialects?: SqlDialect[];
 }
@@ -361,6 +363,114 @@ export interface RoleAuditEntry {
   new_role: UserRole;
   reason?: string;
   created_at: string;
+}
+
+export interface DatasetSummary {
+  id: number;
+  dataset_name: string;
+  is_public: boolean;
+  weight_score: number;
+}
+
+export interface EnvironmentSummary {
+  id: number;
+  slug: string;
+  name: string;
+  description_md?: string;
+  allowed_tables: string[];
+  is_bank?: boolean;
+  is_custom?: boolean;
+  dataset_count: number;
+  datasets: DatasetSummary[];
+}
+
+export interface HiddenPatchInput {
+  name: string;
+  sql: string;
+}
+
+export interface SaveEnvironmentInput {
+  slug: string;
+  name: string;
+  description_md?: string;
+  schema_sql: string;
+  data_sql: string;
+  constraints_sql?: string;
+  hidden_patches: HiddenPatchInput[];
+}
+
+export interface WrongSolutionItem {
+  name: string;
+  sql_code: string;
+}
+
+export interface ProblemDraftInput {
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+  statement_md: string;
+  hint_md?: string;
+  editorial_md?: string;
+  strict_order: boolean;
+  float_epsilon: number;
+  time_limit_ms: number;
+  forbidden_ast_keywords: string[];
+  tags: string[];
+  solution_sql: string;
+  check_query?: string;
+  wrong_solutions: WrongSolutionItem[];
+}
+
+export interface ProblemEditorDetail {
+  id: number;
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  is_bank?: boolean;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+  statement_md: string;
+  hint_md?: string;
+  editorial_md?: string;
+  strict_order: boolean;
+  case_sensitive_cols: boolean;
+  float_epsilon: number;
+  time_limit_ms: number;
+  forbidden_ast_keywords: string[];
+  tags: string[];
+  solution_sql: string;
+  check_query?: string;
+  wrong_solutions: WrongSolutionItem[];
+}
+
+export interface DatasetVerifyResult {
+  dataset_id: number;
+  dataset_name: string;
+  is_public: boolean;
+  row_count: number;
+  columns: string[];
+  preview: string[][];
+  execution_time_ms: number;
+}
+
+export interface WrongVerifyResult {
+  name: string;
+  caught: boolean;
+  verdict: string;
+  caught_on?: string;
+  error?: string;
+}
+
+export interface ProblemVerifyResult {
+  valid: boolean;
+  sandbox_executed: boolean;
+  warnings: string[];
+  datasets: DatasetVerifyResult[];
+  wrong_results: WrongVerifyResult[];
 }
 
 export interface CreateContestInput {

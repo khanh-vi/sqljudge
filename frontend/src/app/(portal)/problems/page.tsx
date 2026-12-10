@@ -3,10 +3,10 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { Database, Search, Table, Trophy, X } from 'lucide-react';
+import { Database, PenSquare, Plus, Search, Table, Trophy, X } from 'lucide-react';
 import type { ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { DIFFICULTY_LABEL, contestStatus, useAsync, useCurrentUser, useNow } from '@/lib/ui';
+import { DIFFICULTY_LABEL, contestStatus, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
 import { DifficultyBadge, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
@@ -29,6 +29,8 @@ function ProblemList() {
   const pathname = usePathname();
   const params = useSearchParams();
   const now = useNow(60000);
+  const role = useRole();
+  const teacher = isOrganizer(role);
   const activeUsername = useCurrentUser()?.username ?? null;
 
   const q = params.get('q') ?? '';
@@ -106,10 +108,17 @@ function ProblemList() {
 
   return (
     <>
-      <div className="page-hero">
-        <span className="kicker">{'//'} luyện tập</span>
-        <h1>Luyện SQL qua <span className="grad-text">{problems.length} đề</span> có chấm tự động</h1>
-        <p className="subtitle muted" style={{ margin: 0 }}>Chọn một đề, viết câu SQL và nộp để chấm trên các bộ test ẩn.</p>
+      <div className="page-hero" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: '1rem', flexWrap: 'wrap' }}>
+        <div>
+          <span className="kicker">{'//'} luyện tập</span>
+          <h1>Luyện SQL qua <span className="grad-text">{problems.length} đề</span> có chấm tự động</h1>
+          <p className="subtitle muted" style={{ margin: 0 }}>Chọn một đề, viết câu SQL và nộp để chấm trên các bộ test ẩn.</p>
+        </div>
+        {teacher && (
+          <Link href="/problems/editor" className="btn btn-primary">
+            <Plus /> Soạn đề &amp; Testcase
+          </Link>
+        )}
       </div>
 
       <div className="banners">
@@ -190,6 +199,16 @@ function ProblemList() {
                       <td><DifficultyBadge value={p.difficulty} /></td>
                       <td className="num hide-sm ac-rate">
                         {p.submission_count ? `${Math.round((p.accepted_count / p.submission_count) * 100)}%` : <span className="muted">–</span>}
+                        {teacher && !p.is_bank && (
+                          <Link
+                            href={`/problems/editor?slug=${encodeURIComponent(p.slug)}`}
+                            className="btn btn-ghost btn-sm"
+                            style={{ marginLeft: '.5rem' }}
+                            title="Mở trong trang soạn đề"
+                          >
+                            <PenSquare />
+                          </Link>
+                        )}
                       </td>
                     </tr>
                   ))}
