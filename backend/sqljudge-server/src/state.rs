@@ -206,6 +206,32 @@ impl AppState {
             .collect())
     }
 
+    /// `slug -> name` of every environment.
+    pub async fn environment_names(&self) -> Result<HashMap<String, String>, String> {
+        if let Some(ref db) = self.db {
+            return db.environment_names().await;
+        }
+        Ok(read_lock(&self.environments)
+            .values()
+            .map(|e| (e.slug.clone(), e.name.clone()))
+            .collect())
+    }
+
+    /// `problem_id -> solved` for every problem the user has submitted to.
+    pub async fn user_problem_status(&self, user_id: i64) -> Result<HashMap<i64, bool>, String> {
+        if let Some(ref db) = self.db {
+            return db.user_problem_status(user_id).await;
+        }
+        let mut map: HashMap<i64, bool> = HashMap::new();
+        for s in read_lock(&self.submissions)
+            .iter()
+            .filter(|s| s.user_id == user_id)
+        {
+            *map.entry(s.problem_id).or_insert(false) |= s.verdict == Verdict::Accepted;
+        }
+        Ok(map)
+    }
+
     /// Dialects with at least one dataset, per environment, in a stable display order.
     /// MySQL is left out because it is disabled on the platform.
     pub async fn dialects_by_environment(&self) -> Result<HashMap<i64, Vec<Dialect>>, String> {

@@ -230,6 +230,10 @@ input[type=datetime-local], input:not([type]), select, textarea {
   transition: border-color .12s, box-shadow .12s;
 }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+/* Monaco đặt một textarea ẩn ngay tại con trỏ; không cho style ô nhập và vòng focus ở trên vẽ khung quanh chữ đang gõ. */
+.monaco-editor textarea, .monaco-editor textarea:focus, .monaco-editor :focus-visible {
+  border: 0; box-shadow: none; outline: none; min-height: 0; padding: 0; border-radius: 0; transition: none;
+}
 input[type=checkbox], input[type=radio] { width: 16px; height: 16px; accent-color: var(--accent); vertical-align: -3px; margin: 0 .4rem 0 0; }
 textarea { min-height: 90px; resize: vertical; }
 .form { display: grid; gap: 1.1rem; }
@@ -555,6 +559,40 @@ a.tag:hover { color: var(--text); border-color: var(--border-strong); }
 .rings-legend span { white-space: nowrap; }
 .rings-legend div, .rings-legend button { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .rings-legend button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; width: 100%; }
+
+/* Luyện tập: thanh tiến độ và nhóm đề theo bộ dữ liệu */
+.pbar { display: block; height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.pbar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+.pbar-lg { height: 10px; }
+.pbar-lg > span { background: var(--grad); }
+.pbar-ok > span { background: var(--ok); }
+.pbar-warn > span { background: var(--warn); }
+.pbar-bad > span { background: var(--bad); }
+.progress-total { display: flex; align-items: baseline; gap: .4rem; margin: .4rem 0 .7rem; }
+.progress-total strong { font-size: 2.1rem; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+.progress-pct { margin-left: auto; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.progress-note { margin: .6rem 0 0; }
+.progress-diff { display: grid; gap: .1rem; margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); }
+.progress-diff button {
+  display: grid; grid-template-columns: 5.6rem 1fr 2.8rem; align-items: center; gap: .75rem;
+  width: calc(100% + .9rem); margin: 0 -.45rem; padding: .4rem .45rem;
+  background: none; border: 0; border-radius: var(--radius-sm); font: inherit; font-size: .86rem; color: var(--text); text-align: left; cursor: pointer;
+}
+.progress-diff button:hover, .progress-diff button.active { background: var(--surface-2); }
+.progress-diff .num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.table tr.group-row td { padding: 0; background: var(--surface-2); border-top: 1px solid var(--border); }
+.table tr.group-row:first-child td { border-top: 0; }
+.group-head {
+  display: flex; align-items: center; gap: .6rem; width: 100%; padding: .7rem 1rem;
+  background: none; border: 0; font: inherit; color: var(--text); text-align: left; cursor: pointer;
+}
+.group-head .chev { width: 16px; height: 16px; color: var(--muted); transition: transform .15s; flex: none; }
+.group-head .chev.closed { transform: rotate(-90deg); }
+.group-code { font-family: var(--font-mono); font-size: .74rem; font-weight: 700; padding: .14rem .45rem; border-radius: 6px; background: var(--accent-soft); color: var(--accent-soft-text); }
+.group-name { font-weight: 600; }
+.group-count { font-size: .82rem; }
+.group-progress { margin-left: auto; display: flex; align-items: center; gap: .55rem; }
+.group-progress .pbar { width: 96px; }
 .rings-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: .45rem; }
 
 /* ---------- Danh sách đề ---------- */
@@ -563,7 +601,7 @@ a.tag:hover { color: var(--text); border-color: var(--border-strong); }
 .search { position: relative; flex: 1; min-width: 200px; }
 .search svg { position: absolute; left: .75rem; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
 .search input { padding-left: 2.3rem; }
-.toolbar select { width: auto; min-width: 140px; }
+.toolbar select { width: auto; min-width: 140px; max-width: 11.5rem; }
 .side { display: grid; gap: 1rem; position: sticky; top: calc(var(--topbar-h) + 20px); }
 .progress { height: 8px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
 .progress > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--ok))); border-radius: inherit; }

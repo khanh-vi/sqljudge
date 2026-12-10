@@ -3,15 +3,24 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { Database, PenSquare, Plus, Search, Table, Trophy, X } from 'lucide-react';
-import type { ProblemDifficulty, Tag } from '@/types/fulgor';
+import { ChevronDown, Database, PenSquare, Plus, Search, Table, Trophy, X } from 'lucide-react';
+import type { Problem, ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { DIFFICULTY_LABEL, contestStatus, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
-import { DifficultyBadge, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
+import { DifficultyBadge, LoadError, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
-const RING_R: Record<ProblemDifficulty, number> = { easy: 56, medium: 44, hard: 32 };
-const RING_COLOR: Record<ProblemDifficulty, string> = { easy: 'ok', medium: 'warn', hard: 'bad' };
+const DIFF_COLOR: Record<ProblemDifficulty, string> = { easy: 'ok', medium: 'warn', hard: 'bad' };
+
+const pct = (part: number, total: number) => `${total ? Math.round((part * 100) / total) : 0}%`;
+
+/** Một bộ đề = các đề dùng chung một môi trường dữ liệu (QLBH, QLGV…). */
+interface ProblemSet {
+  code: string;
+  name: string;
+  total: number;
+  solved: number;
+}
 
 export default function ProblemsPage() {
   return (
@@ -37,17 +46,26 @@ function ProblemList() {
   const difficulty = params.get('difficulty') ?? '';
   const status = params.get('status') ?? '';
   const tag = params.get('tag') ?? '';
+  const set = params.get('set') ?? '';
   const [search, setSearch] = React.useState(q);
+  const [collapsed, setCollapsed] = React.useState<Set<string>>(() => new Set());
+  const toggleSet = (key: string) => setCollapsed((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
   React.useEffect(() => setSearch(q), [q]);
 
-  const { data, loading } = useAsync(async () => {
-    const [problems, submissions, contests] = await Promise.all([
+  // Server trả is_solved / is_attempted theo người đang đăng nhập, nên tải lại khi đổi tài khoản.
+  const { data, loading, error, reload } = useAsync(async () => {
+    // Chỉ danh sách đề là bắt buộc; kỳ thi lỗi thì vẫn hiện đề.
+    const [problems, contests] = await Promise.all([
       provider.getProblems(),
-      provider.getSubmissions(1000),
-      provider.getContests(),
+      provider.getContests().catch(() => []),
     ]);
-    return { problems, submissions, contests };
-  }, []);
+    return { problems, contests };
+  }, [activeUsername]);
 
   const setParam = (key: string, value: string) => {
     const next = new URLSearchParams(params.toString());
@@ -65,33 +83,54 @@ function ProblemList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
+  if (error) return <LoadError message={error} onRetry={reload} />;
   if (loading || !data) return <Loading />;
 
   const problems = data.problems;
-  const tried = new Set(
-    data.submissions
-      .filter((s) => s.username === activeUsername)
-      .map((s) => s.problem_id),
-  );
-  const state = (p: (typeof problems)[number]) => (p.is_solved ? 'solved' : tried.has(p.id) ? 'tried' : null);
+  const state = (p: Problem) => (p.is_solved ? 'solved' : p.is_attempted ? 'tried' : null);
+  const matchesStatus = (p: Problem) =>
+    status === 'solved' ? Boolean(p.is_solved)
+      : status === 'tried' ? Boolean(p.is_attempted && !p.is_solved)
+        : !p.is_solved;
 
   const needle = q.toLowerCase();
   const filtered = problems.filter((p) =>
     (!needle || p.title.toLowerCase().includes(needle) || p.code.toLowerCase().includes(needle) || p.slug.includes(needle)) &&
     (!difficulty || p.difficulty === difficulty) &&
     (!tag || p.tags.some((t) => t.slug === tag)) &&
-    (!status || (status === 'solved' ? p.is_solved : !p.is_solved)),
+    (!status || matchesStatus(p)) &&
+    (!set || p.environment_slug === set),
   );
-  const isFiltered = Boolean(q || difficulty || status || tag);
+  const isFiltered = Boolean(q || difficulty || status || tag || set);
+
+  const sets = new Map<string, ProblemSet>();
+  for (const p of problems) {
+    const g = sets.get(p.environment_slug);
+    if (g) {
+      g.total += 1;
+      if (p.is_solved) g.solved += 1;
+    } else {
+      sets.set(p.environment_slug, {
+        // "QLBH-01" → "QLBH", "QLGV00" → "QLGV"
+        code: p.code.replace(/[-_]?\d+$/, '').toUpperCase(),
+        name: p.environment_name ?? p.environment_slug,
+        total: 1,
+        solved: p.is_solved ? 1 : 0,
+      });
+    }
+  }
+  const setOrder = Array.from(sets.entries())
+    .sort(([, a], [, b]) => b.total - a.total || a.name.localeCompare(b.name, 'vi'))
+    .map(([key]) => key);
+  const byCode = (a: Problem, b: Problem) => a.code.localeCompare(b.code, 'en', { numeric: true });
 
   const solvedCount = problems.filter((p) => p.is_solved).length;
-  const byDiff = DIFFS.map((d) => {
-    const total = problems.filter((p) => p.difficulty === d).length;
-    const solved = problems.filter((p) => p.difficulty === d && p.is_solved).length;
-    const r = RING_R[d];
-    const circ = 2 * Math.PI * r;
-    return { d, total, solved, r, circ, dash: total ? (circ * solved) / total : 0 };
-  });
+  const attemptedCount = problems.filter((p) => p.is_attempted && !p.is_solved).length;
+  const byDiff = DIFFS.map((d) => ({
+    d,
+    total: problems.filter((p) => p.difficulty === d).length,
+    solved: problems.filter((p) => p.difficulty === d && p.is_solved).length,
+  }));
   const tagMap = new Map<string, Tag & { n: number }>();
   for (const p of problems) {
     for (const t of p.tags) {
@@ -100,7 +139,7 @@ function ProblemList() {
       else tagMap.set(t.slug, { ...t, n: 1 });
     }
   }
-  const tagCounts = Array.from(tagMap.values());
+  const tagCounts = Array.from(tagMap.values()).sort((a, b) => a.id - b.id);
 
   const liveContest = now === null ? undefined : data.contests
     .filter((c) => contestStatus(c, now) !== 'ended')
@@ -155,6 +194,13 @@ function ProblemList() {
               <span className="sr-only">Tìm đề</span>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tìm theo tên hoặc mã đề…" />
             </label>
+            <select value={set} onChange={(e) => setParam('set', e.target.value)} aria-label="Bộ đề">
+              <option value="">Mọi bộ đề</option>
+              {setOrder.map((key) => {
+                const g = sets.get(key);
+                return g && <option key={key} value={key}>{g.name}</option>;
+              })}
+            </select>
             <select value={difficulty} onChange={(e) => setParam('difficulty', e.target.value)} aria-label="Độ khó">
               <option value="">Mọi độ khó</option>
               {DIFFS.map((d) => <option key={d} value={d}>{DIFFICULTY_LABEL[d]}</option>)}
@@ -162,6 +208,7 @@ function ProblemList() {
             <select value={status} onChange={(e) => setParam('status', e.target.value)} aria-label="Trạng thái">
               <option value="">Tất cả</option>
               <option value="todo">Chưa giải</option>
+              <option value="tried">Đã thử, chưa đúng</option>
               <option value="solved">Đã giải</option>
             </select>
             {isFiltered && (
@@ -184,16 +231,39 @@ function ProblemList() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map((p) => (
-                    <tr key={p.id} className={p.is_solved ? 'is-solved' : undefined}>
-                      <td><StatusIcon state={state(p)} /></td>
-                      <td className="title-cell">
-                        <Link href={`/problems/${p.slug}`}>{p.title}</Link>
-                        <div className="small pcode">{p.code}</div>
-                      </td>
-                      <td className="hide-sm">
-                        {p.tags.map((t) => (
-                          <TagChip key={t.slug} tag={t} href={`/problems?tag=${encodeURIComponent(t.slug)}`} />
+                  {setOrder.map((key) => {
+                    const g = sets.get(key);
+                    const rows = filtered.filter((p) => p.environment_slug === key).sort(byCode);
+                    if (!g || rows.length === 0) return null;
+                    const open = !collapsed.has(key);
+                    return (
+                      <React.Fragment key={key}>
+                        <tr className="group-row">
+                          <td colSpan={5}>
+                            <button type="button" className="group-head" aria-expanded={open} onClick={() => toggleSet(key)}>
+                              <ChevronDown className={`chev${open ? '' : ' closed'}`} />
+                              <span className="group-code">{g.code}</span>
+                              <span className="group-name">{g.name}</span>
+                              <span className="group-count muted">{rows.length < g.total ? `${rows.length}/${g.total} đề` : `${g.total} đề`}</span>
+                              {activeUsername && (
+                                <span className="group-progress" title={`Đã giải ${g.solved}/${g.total} đề`}>
+                                  <span className="pbar pbar-ok"><span style={{ width: pct(g.solved, g.total) }} /></span>
+                                  <span className="small muted">{g.solved}/{g.total}</span>
+                                </span>
+                              )}
+                            </button>
+                          </td>
+                        </tr>
+                        {open && rows.map((p) => (
+                          <tr key={p.id} className={p.is_solved ? 'is-solved' : undefined}>
+                            <td><StatusIcon state={state(p)} /></td>
+                            <td className="title-cell">
+                              <Link href={`/problems/${p.slug}`}>{p.title}</Link>
+                              <div className="small pcode">{p.code}</div>
+                            </td>
+                            <td className="hide-sm">
+                              {p.tags.map((t) => (
+                                <TagChip key={t.slug} tag={t} href={`/problems?tag=${encodeURIComponent(t.slug)}`} />
                         ))}
                       </td>
                       <td><DifficultyBadge value={p.difficulty} /></td>
@@ -211,7 +281,10 @@ function ProblemList() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                        ))}
+                      </React.Fragment>
+                    );
+                  })}
                   {filtered.length === 0 && (
                     <tr className="empty-row"><td colSpan={5}>
                       {isFiltered
@@ -228,27 +301,36 @@ function ProblemList() {
         <aside className="side">
           <div className="card"><div className="card-body">
             <div className="eyebrow">Tiến độ của bạn</div>
-            <div className="rings">
-              <div className="rings-center">
-                <svg viewBox="0 0 128 128" aria-hidden="true">
-                  {byDiff.map((b) => (
-                    <React.Fragment key={b.d}>
-                      <circle className="track" cx="64" cy="64" r={b.r} />
-                      {b.solved > 0 && <circle className={`r-${b.d}`} cx="64" cy="64" r={b.r} strokeDasharray={`${b.dash} ${b.circ}`} />}
-                    </React.Fragment>
-                  ))}
-                </svg>
-                <div className="label"><div><strong>{solvedCount}</strong><span className="muted small">/{problems.length} đề</span></div></div>
-              </div>
-              <div className="rings-legend">
-                {byDiff.map((b) => (
-                  <button key={b.d} type="button" onClick={() => setParam('difficulty', b.d)}>
-                    <span><span className="dot" style={{ background: `var(--${RING_COLOR[b.d]})` }} />{DIFFICULTY_LABEL[b.d]}</span>
-                    <span className="muted">{b.solved}/{b.total}</span>
-                  </button>
-                ))}
-              </div>
+            <div className="progress-total">
+              <strong>{solvedCount}</strong>
+              <span className="muted">/ {problems.length} đề đã giải</span>
+              <span className="progress-pct">{pct(solvedCount, problems.length)}</span>
             </div>
+            <span className="pbar pbar-lg"><span style={{ width: pct(solvedCount, problems.length) }} /></span>
+            {attemptedCount > 0 && (
+              <p className="small muted progress-note">
+                Đang làm dở {attemptedCount} đề · <button type="button" className="link" onClick={() => setParam('status', 'tried')}>Xem</button>
+              </p>
+            )}
+            <div className="progress-diff">
+              {byDiff.map((b) => (
+                <button
+                  key={b.d}
+                  type="button"
+                  className={difficulty === b.d ? 'active' : undefined}
+                  onClick={() => setParam('difficulty', difficulty === b.d ? '' : b.d)}
+                >
+                  <span>{DIFFICULTY_LABEL[b.d]}</span>
+                  <span className={`pbar pbar-${DIFF_COLOR[b.d]}`}><span style={{ width: pct(b.solved, b.total) }} /></span>
+                  <span className="num">{b.solved}/{b.total}</span>
+                </button>
+              ))}
+            </div>
+            {!activeUsername && (
+              <p className="small muted" style={{ margin: '.8rem 0 0' }}>
+                <Link href="/login">Đăng nhập</Link> để lưu và xem tiến độ của bạn.
+              </p>
+            )}
           </div></div>
 
           {tagCounts.length > 0 && (

@@ -28,10 +28,31 @@ export function BrandMark({ id = 'brand-g' }: { id?: string }) {
 }
 
 export function Loading({ text = 'Đang tải…' }: { text?: string }) {
+  // Server trên Render gói miễn phí ngủ sau 15 phút không dùng, lần mở đầu tiên có thể mất gần một phút.
+  const [slow, setSlow] = React.useState(false);
+  React.useEffect(() => {
+    const id = setTimeout(() => setSlow(true), 8000);
+    return () => clearTimeout(id);
+  }, []);
   return (
-    <div className="loading" role="status">
-      <span className="spinner" />
-      {text}
+    <div className="loading" role="status" style={slow ? { flexDirection: 'column' } : undefined}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '.6rem' }}>
+        <span className="spinner" />
+        {text}
+      </span>
+      {slow && <small>Server có thể đang khởi động lại sau một thời gian không dùng, chờ khoảng một phút.</small>}
+    </div>
+  );
+}
+
+const NETWORK_ERROR = /failed to fetch|networkerror|load failed/i;
+
+export function LoadError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="empty" role="alert">
+      <h3>Không tải được dữ liệu</h3>
+      <p>{NETWORK_ERROR.test(message) ? 'Không kết nối được tới server. Kiểm tra mạng rồi thử lại sau ít phút.' : message}</p>
+      {onRetry && <button type="button" className="btn" onClick={onRetry}>Thử lại</button>}
     </div>
   );
 }

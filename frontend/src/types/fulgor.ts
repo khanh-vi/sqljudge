@@ -163,7 +163,12 @@ export interface Problem {
   tags: Tag[];
   accepted_count: number;
   submission_count: number;
+  /** Tên môi trường dữ liệu ("Quản lý bán hàng"); trang Luyện tập gộp đề theo môi trường. */
+  environment_name?: string;
+  /** Chỉ có khi đã đăng nhập: người xem đã có bài Accepted cho đề này. */
   is_solved?: boolean;
+  /** Chỉ có khi đã đăng nhập: người xem đã nộp đề này ít nhất một lần. */
+  is_attempted?: boolean;
   /** True when the problem comes from `problem-bank/` and is read-only from the web editor. */
   is_bank?: boolean;
   /** Loại SQL đề có dữ liệu chấm. Không có (dữ liệu mẫu, server cũ) thì coi như làm được mọi loại. */

@@ -1290,6 +1290,16 @@ impl Database {
     // Environments, Datasets & Problems
     // -------------------------------------------------------------------------
 
+    /// `slug -> name` of every environment (used to group problems in the problem list).
+    pub async fn environment_names(&self) -> Result<HashMap<String, String>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query("SELECT slug, name FROM db_environments", &[])
+            .await
+            .map_err(|e| format!("Query environment_names failed: {e}"))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
     pub async fn get_environment_by_slug(
         &self,
         slug: &str,
@@ -1959,6 +1969,23 @@ impl Database {
         }
     }
 
+    /// Problems the user has submitted to, with whether any submission was Accepted
+    /// (practice and contest submissions both count).
+    pub async fn user_problem_status(&self, user_id: i64) -> Result<HashMap<i64, bool>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT problem_id, bool_or(verdict = 'Accepted')
+                 FROM submissions
+                 WHERE user_id = $1
+                 GROUP BY problem_id",
+                &[&user_id],
+            )
+            .await
+            .map_err(|e| format!("Query user_problem_status failed: {e}"))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
     pub async fn list_problems(&self) -> Result<Vec<ProblemRecord>, String> {
         let client = self.client().await?;
         let rows = client
@@ -2256,7 +2283,11 @@ impl Database {
         })
     }
 
-    pub async fn list_submissions(&self, limit: i64) -> Result<Vec<SubmissionRecord>, String> {
+    pub async fn list_submissions(
+        &self,
+        limit: i64,
+        only_user: Option<i64>,
+    ) -> Result<Vec<SubmissionRecord>, String> {
         let client = self.client().await?;
         let capped = limit.clamp(1, 200);
         let rows = client
@@ -2269,9 +2300,10 @@ impl Database {
                  FROM submissions s
                  JOIN users u ON u.id = s.user_id
                  JOIN problems p ON p.id = s.problem_id
+                 WHERE $2::BIGINT IS NULL OR s.user_id = $2
                  ORDER BY s.created_at DESC
                  LIMIT $1",
-                &[&capped],
+                &[&capped, &only_user],
             )
             .await
             .map_err(|e| format!("Query list_submissions failed: {e}"))?;

@@ -39,6 +39,8 @@ pub struct SubmitSolutionResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListSubmissionsQuery {
     pub limit: Option<usize>,
+    /// `true`: only the signed-in viewer's submissions (empty list for anonymous visitors).
+    pub mine: Option<bool>,
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
@@ -475,17 +477,31 @@ pub async fn list_submissions(
     Query(query): Query<ListSubmissionsQuery>,
 ) -> Result<Json<Vec<SubmissionRecord>>, (StatusCode, Json<serde_json::Value>)> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let only_user = if query.mine.unwrap_or(false) {
+        match viewer.as_ref() {
+            Some(user) => Some(user.id),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else {
+        None
+    };
 
     let list = if let Some(ref db) = state.db {
-        db.list_submissions(limit as i64).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?
+        db.list_submissions(limit as i64, only_user)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                )
+            })?
     } else {
         let subs = crate::state::read_lock(&state.submissions);
-        let mut cloned = subs.clone();
+        let mut cloned: Vec<SubmissionRecord> = subs
+            .iter()
+            .filter(|s| only_user.is_none_or(|id| s.user_id == id))
+            .cloned()
+            .collect();
         cloned.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         cloned.truncate(limit);
         cloned

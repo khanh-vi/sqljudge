@@ -44,7 +44,7 @@ import { mockContests, mockIcpcStandings } from '../fixtures/contests.fixture';
 import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
-import { getApiBaseUrl, getAuthToken } from './auth-session';
+import { getApiBaseUrl, getAuthSession, getAuthToken } from './auth-session';
 
 export class ApiHttpError extends Error {
   status: number;
@@ -112,7 +112,8 @@ export interface DataProvider {
 
   exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
 
-  getSubmissions(limit?: number): Promise<Submission[]>;
+  /** `mine`: chỉ lấy bài của người đang đăng nhập (server lọc, không giới hạn trong 200 bài mới nhất). */
+  getSubmissions(limit?: number, opts?: { mine?: boolean }): Promise<Submission[]>;
 
   getSubmissionById(id: number): Promise<Submission | null>;
 
@@ -482,9 +483,11 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  async getSubmissions(limit = 20): Promise<Submission[]> {
+  async getSubmissions(limit = 20, opts?: { mine?: boolean }): Promise<Submission[]> {
     await sleep(50);
-    return this.submissionsHistory.slice(0, limit);
+    const me = getAuthSession()?.user.username;
+    const list = opts?.mine ? this.submissionsHistory.filter((s) => s.username === me) : this.submissionsHistory;
+    return list.slice(0, limit);
   }
 
   async getSubmissionById(id: number): Promise<Submission | null> {
@@ -752,6 +755,7 @@ export class AxumApiDataProvider implements DataProvider {
       slug: raw.slug,
       title: raw.title,
       environment_slug: raw.environment_slug ?? 'corporate-hr',
+      environment_name: raw.environment_name,
       difficulty: raw.difficulty ?? 'easy',
       mode: raw.mode ?? 'query_only',
       statement_md: raw.statement_md ?? '',
@@ -768,6 +772,8 @@ export class AxumApiDataProvider implements DataProvider {
       accepted_count: raw.accepted_count ?? 0,
       submission_count: raw.submission_count ?? 0,
       is_solved: raw.is_solved,
+      is_attempted: raw.is_attempted,
+      is_bank: raw.is_bank,
     };
   }
 
@@ -1068,8 +1074,9 @@ export class AxumApiDataProvider implements DataProvider {
     return { filename, blob: await res.blob() };
   }
 
-  async getSubmissions(limit = 20): Promise<Submission[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}`, {
+  async getSubmissions(limit = 20, opts?: { mine?: boolean }): Promise<Submission[]> {
+    const mine = opts?.mine ? '&mine=true' : '';
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');

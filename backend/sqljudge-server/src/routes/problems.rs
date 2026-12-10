@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use crate::auth::{AdminUser, AuthUser};
+use crate::auth::{AdminUser, AuthUser, OptionalAuthUser};
 use crate::diff_builder::build_result_set_diff;
 use crate::errors::source_too_large_error;
 use crate::fixtures::{new_sandbox_namespace, sample_dataset};
@@ -98,6 +98,9 @@ pub struct ProblemDetailDto {
     pub title: String,
     pub environment_slug: String,
     pub is_bank: bool,
+    /// Display name of the environment ("Quản lý bán hàng"); the problem list groups by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_name: Option<String>,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,
@@ -115,6 +118,12 @@ pub struct ProblemDetailDto {
     pub starter_queries: HashMap<String, String>,
     /// Dialects this problem has datasets for; the workspace only offers these.
     pub supported_dialects: Vec<Dialect>,
+    /// Signed-in viewer only: has an Accepted submission for this problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_solved: Option<bool>,
+    /// Signed-in viewer only: has submitted to this problem at least once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_attempted: Option<bool>,
 }
 
 impl ProblemDetailDto {
@@ -126,6 +135,7 @@ impl ProblemDetailDto {
             title: p.title.clone(),
             environment_slug: p.environment_slug.clone(),
             is_bank,
+            environment_name: None,
             difficulty: p.difficulty.clone(),
             mode: p.mode,
             statement_md: p.statement_md.clone(),
@@ -139,10 +149,41 @@ impl ProblemDetailDto {
             total_points: p.total_points,
             accepted_count: p.accepted_count,
             submission_count: p.submission_count,
-            tags: p.tags.clone(),
+            tags: crate::tags::canonical_tags(&p.tags),
             starter_queries: p.starter_queries.clone(),
             supported_dialects,
+            is_solved: None,
+            is_attempted: None,
         }
+    }
+
+    fn with_environment_name(mut self, names: &HashMap<String, String>) -> Self {
+        self.environment_name = names.get(&self.environment_slug).cloned();
+        self
+    }
+
+    fn with_viewer_status(mut self, status: Option<&HashMap<i64, bool>>) -> Self {
+        if let Some(status) = status {
+            let solved = status.get(&self.id).copied();
+            self.is_solved = Some(solved == Some(true));
+            self.is_attempted = Some(solved.is_some());
+        }
+        self
+    }
+}
+
+/// `problem_id -> solved` for the signed-in viewer, `None` for anonymous visitors.
+async fn viewer_problem_status(
+    state: &AppState,
+    viewer: Option<&AuthUser>,
+) -> Result<Option<HashMap<i64, bool>>, (StatusCode, Json<serde_json::Value>)> {
+    match viewer {
+        Some(user) => state
+            .user_problem_status(user.id)
+            .await
+            .map(Some)
+            .map_err(database_error),
+        None => Ok(None),
     }
 }
 
@@ -199,6 +240,7 @@ pub(crate) async fn ensure_dialect_available(
 /// GET /api/v1/problems — list problem set.
 pub async fn list_problems(
     State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
 ) -> Result<Json<Vec<ProblemDetailDto>>, (StatusCode, Json<serde_json::Value>)> {
     let mut records = if let Some(ref db) = state.db {
         db.list_problems().await.map_err(|e| {
@@ -217,6 +259,8 @@ pub async fn list_problems(
         .await
         .map_err(database_error)?;
     let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
+    let status = viewer_problem_status(&state, viewer.as_ref()).await?;
+    let env_names = state.environment_names().await.map_err(database_error)?;
     let list: Vec<ProblemDetailDto> = records
         .iter()
         .map(|p| {
@@ -224,6 +268,8 @@ pub async fn list_problems(
             let is_bank =
                 bank_envs.contains(&p.environment_id) || state.is_bank_problem_slug(&p.slug);
             ProblemDetailDto::new(p, supported, is_bank)
+                .with_environment_name(&env_names)
+                .with_viewer_status(status.as_ref())
         })
         .collect();
     Ok(Json(list))
@@ -232,6 +278,7 @@ pub async fn list_problems(
 /// GET /api/v1/problems/:slug — problem statement and constraints.
 pub async fn get_problem(
     State(state): State<AppState>,
+    OptionalAuthUser(viewer): OptionalAuthUser,
     Path(slug): Path<String>,
 ) -> Result<Json<ProblemDetailDto>, (StatusCode, Json<serde_json::Value>)> {
     let problem = state
@@ -260,7 +307,10 @@ pub async fn get_problem(
     let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
     let is_bank =
         bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
-    Ok(Json(ProblemDetailDto::new(&problem, supported, is_bank)))
+    let status = viewer_problem_status(&state, viewer.as_ref()).await?;
+    Ok(Json(
+        ProblemDetailDto::new(&problem, supported, is_bank).with_viewer_status(status.as_ref()),
+    ))
 }
 
 /// GET /api/v1/environments/:slug/schema — database schema metadata & sample rows.

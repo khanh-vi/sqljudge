@@ -1977,3 +1977,125 @@ async fn contest_submission_gate_checks_contest_problem_and_dialect() {
         }
     }
 }
+
+#[tokio::test]
+async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    // Anonymous visitors get no per-viewer fields.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let anon = json_body(res).await;
+    let anon = anon.as_array().unwrap();
+    assert!(anon.len() >= 2, "need at least two sample problems");
+    assert!(anon
+        .iter()
+        .all(|p| p.get("is_solved").is_none() && p.get("is_attempted").is_none()));
+    let solved_id = anon[0]["id"].as_i64().unwrap();
+    let tried_id = anon[1]["id"].as_i64().unwrap();
+
+    // A student who failed then passed problem A, and only failed problem B.
+    let user_id = 4242;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "progress_student",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(900_001, solved_id, "WrongAnswer"));
+        subs.push(record(900_002, solved_id, "Accepted"));
+        subs.push(record(900_003, tried_id, "WrongAnswer"));
+    }
+
+    let token = create_jwt(user_id, "progress_student", UserRole::Member).unwrap();
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    for p in list.as_array().unwrap() {
+        let id = p["id"].as_i64().unwrap();
+        let (solved, attempted) = (p["is_solved"].as_bool(), p["is_attempted"].as_bool());
+        if id == solved_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(true), Some(true)),
+                "problem {id}"
+            );
+        } else if id == tried_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(true)),
+                "problem {id}"
+            );
+        } else {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(false)),
+                "problem {id}"
+            );
+        }
+    }
+
+    // `?mine=true` returns only the viewer's own submissions; anonymous visitors get none.
+    let (status, mine) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&mine=true",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mine = mine.as_array().unwrap();
+    assert_eq!(mine.len(), 3);
+    assert!(mine.iter().all(|s| s["user_id"] == user_id));
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/submissions?mine=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await, serde_json::json!([]));
+
+    // The single-problem endpoint used by the workspace reports the same status.
+    let slug = anon[0]["slug"].as_str().unwrap();
+    let (status, one) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/problems/{slug}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["is_solved"], true);
+}
