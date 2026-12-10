@@ -22,7 +22,7 @@ export default function LoginPage() {
     setError(null);
     const trimmed = username.trim();
     if (!trimmed || !password) {
-      setError('Vui long nhap ten dang nhap va mat khau.');
+      setError('Vui lòng nhập tên đăng nhập và mật khẩu.');
       return;
     }
 
@@ -49,7 +49,7 @@ export default function LoginPage() {
       router.push('/problems');
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Dang nhap that bai.');
+      setError(err instanceof Error ? err.message : 'Đăng nhập thất bại.');
     } finally {
       setSubmitting(false);
     }
@@ -63,48 +63,48 @@ export default function LoginPage() {
             <ShieldCheck style={{ width: 14, height: 14 }} />
             Powered by Fulgor Engine v1.0
           </div>
-          <h1>Dang nhap SQL Judge</h1>
-          <p>Su dung tai khoan sinh vien hoac giang vien de truy cap he thong cham bai.</p>
+          <h1>Đăng nhập SQL Judge</h1>
+          <p>Dùng tài khoản sinh viên hoặc giảng viên để vào hệ thống chấm bài.</p>
         </div>
 
         <form className="form" onSubmit={onSubmit}>
           {error && <div className="auth-error" role="alert">{error}</div>}
 
           <div className="field">
-            <label htmlFor="login-username">Ten dang nhap</label>
+            <label htmlFor="login-username">Tên đăng nhập</label>
             <input
               id="login-username"
               type="text"
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="vi du: student_baryuh"
+              placeholder="ví dụ: sv_22520001"
               required
             />
           </div>
 
           <div className="field">
-            <label htmlFor="login-password">Mat khau</label>
+            <label htmlFor="login-password">Mật khẩu</label>
             <input
               id="login-password"
               type="password"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nhap mat khau"
+              placeholder="Nhập mật khẩu"
               required
             />
           </div>
 
           <button type="submit" className="btn btn-primary" disabled={submitting}>
             <LogIn />
-            {submitting ? 'Dang xac thuc...' : 'Dang nhap'}
+            {submitting ? 'Đang đăng nhập…' : 'Đăng nhập'}
           </button>
         </form>
 
         <div className="auth-footer">
-          <span>Chua co tai khoan?</span>
-          <Link href="/register">Tao tai khoan moi</Link>
+          <span>Chưa có tài khoản?</span>
+          <Link href="/register">Tạo tài khoản mới</Link>
         </div>
       </div>
     </div>
