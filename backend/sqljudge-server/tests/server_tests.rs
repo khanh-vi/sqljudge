@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 static TEST_AUTH_ENV: OnceLock<()> = OnceLock::new();
 
-fn setup_test_app() -> axum::Router {
+fn setup_test_state() -> AppState {
     TEST_AUTH_ENV.get_or_init(|| {
         std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
         std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
@@ -28,8 +28,11 @@ fn setup_test_app() -> axum::Router {
     let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
     Box::leak(Box::new(job_rx));
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
-    let state = AppState::new(job_tx, event_tx);
-    create_app(state)
+    AppState::new(job_tx, event_tx)
+}
+
+fn setup_test_app() -> axum::Router {
+    create_app(setup_test_state())
 }
 
 #[tokio::test]
@@ -1131,6 +1134,298 @@ async fn readiness_endpoint_reports_warming_then_ready_while_health_stays_200() 
     assert_eq!(warm_json["neon"]["state"], "warm");
     assert_eq!(warm_json["azure"]["state"], "warm");
     assert!(warm_json["neon"]["last_ok_secs_ago"].is_number());
+}
+
+#[tokio::test]
+async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // Seed Accepted submissions at now for student_baryuh on problems 1, 2, 3
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        let now = chrono::Utc::now();
+        for pid in [1_i64, 2_i64, 3_i64] {
+            subs.push(sqljudge_server::models::SubmissionRecord {
+                id: 900 + pid,
+                user_id: 3,
+                username: "student_baryuh".to_string(),
+                problem_id: pid,
+                problem_code: format!("P{pid}"),
+                problem_title: format!("Problem {pid}"),
+                contest_id: None,
+                dialect: Dialect::Sqlite,
+                source_code: "SELECT 1 FROM Employees".to_string(),
+                ast_fingerprint: None,
+                verdict: fulgor_core::Verdict::Accepted,
+                score: 100,
+                passed_test_count: 1,
+                total_test_count: 1,
+                execution_time_ms: Some(5),
+                error_message: None,
+                diff_payload: None,
+                submitter_ip: None,
+                created_at: now,
+            });
+        }
+    }
+
+    let app = create_app(state);
+
+    // 1. Member cannot create a classroom -> 403
+    let create_payload = serde_json::json!({
+        "code": "IS201.P11",
+        "name": "He quan tri CSDL",
+        "semester": "HK1-2026"
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 2. Subadmin creates IS201.P11 -> 201, duplicate -> 409
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let dup_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_res.status(), StatusCode::CONFLICT);
+
+    // 3. Member cannot view unjoined class -> 403; invalid join code -> 404; valid join -> 200
+    let unjoined = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/IS201.P11")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjoined.status(), StatusCode::FORBIDDEN);
+
+    let bad_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "code": "NOPE.999" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_join.status(), StatusCode::NOT_FOUND);
+
+    let join_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_ok.status(), StatusCode::OK);
+
+    // 4. Create 3 assignments covering on-time, late-with-20%-penalty, and late-disallowed
+    let now = chrono::Utc::now();
+    let assignments = vec![
+        serde_json::json!({
+            "title": "Lab 1 (On time)",
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1]
+        }),
+        serde_json::json!({
+            "title": "Lab 2 (Late 20% penalty)",
+            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "allow_late": true,
+            "late_penalty_pct": 20,
+            "problem_ids": [2]
+        }),
+        serde_json::json!({
+            "title": "Lab 3 (Closed)",
+            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [3]
+        }),
+    ];
+    for payload in assignments {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/classes/IS201.P11/assignments")
+                    .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    // 5. Verify grade calculation: (100 + 80 + 0) / 300 * 10 = 6.0, solved_problems = 2/3
+    let grades_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/IS201.P11/grades")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grades_res.status(), StatusCode::OK);
+    let grades = json_body(grades_res).await;
+    let arr = grades.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["student_code"], "22520001");
+    assert_eq!(arr[0]["solved_problems"], 2);
+    assert_eq!(arr[0]["total_problems"], 3);
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 6.0).abs() < 1e-6);
+
+    // 6. Export CSV includes real calculated grade 6.00
+    let csv_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/IS201.P11/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csv_res.status(), StatusCode::OK);
+    let csv_bytes = csv_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&csv_bytes[0..3], &[0xEF, 0xBB, 0xBF]);
+    let csv_text = String::from_utf8(csv_bytes[3..].to_vec()).unwrap();
+    assert!(csv_text.contains("22520001"));
+    assert!(csv_text.contains("6.00"));
+}
+
+#[tokio::test]
+async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
+    let state = setup_test_state();
+    {
+        let mut users = sqljudge_server::state::write_lock(&state.users);
+        if let Some(u) = users.get_mut(&3) {
+            u.full_name = "=SUM(A1:A2)".to_string();
+        }
+    }
+    let app = create_app(state);
+
+    let other_subadmin = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+    let owner_subadmin = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    // Another instructor cannot view or export class 101 gradebook -> 403 Forbidden
+    for uri in [
+        "/api/v1/classes/101/grades",
+        "/api/v1/subadmin/classes/101/gradebook/export",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {other_subadmin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    // Admin can access any class gradebook -> 200 OK
+    let admin_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/101/grades")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_res.status(), StatusCode::OK);
+
+    // Owner instructor export neutralizes leading formula character with `'`
+    let export_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/101/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_subadmin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_res.status(), StatusCode::OK);
+    let bytes = export_res.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = String::from_utf8(bytes[3..].to_vec()).unwrap();
+    assert!(csv_text.contains("'=SUM(A1:A2)"));
 }
 
 #[tokio::test]

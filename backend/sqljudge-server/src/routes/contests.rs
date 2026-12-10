@@ -3,10 +3,7 @@
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Response,
-    },
+    response::sse::{Event, KeepAlive, Sse},
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -19,10 +16,7 @@ use std::time::Duration;
 
 use crate::auth::jwt::verify_jwt;
 use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
-use crate::models::{
-    ClassroomDto, ContestRecord, ContestStandingRecord, PlagiarismCluster, PlagiarismUserInfo,
-    StudentGradeDto,
-};
+use crate::models::{ContestRecord, ContestStandingRecord, PlagiarismCluster, PlagiarismUserInfo};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -948,109 +942,4 @@ pub async fn get_plagiarism_report(
     }];
 
     Ok(Json(sample_clusters))
-}
-
-/// GET /api/v1/classes — list university classrooms.
-pub async fn list_classes(
-    State(state): State<AppState>,
-    _user: AuthUser,
-) -> Result<Json<Vec<ClassroomDto>>, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(ref db) = state.db {
-        let classes = db.list_classes().await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?;
-        return Ok(Json(classes));
-    }
-
-    let classes = crate::state::read_lock(&state.classes);
-    Ok(Json(classes.clone()))
-}
-
-/// GET /api/v1/classes/:code/grades — student grades for a class section (Subadmin/Admin only).
-pub async fn get_class_grades(
-    State(state): State<AppState>,
-    _subadmin: SubadminUser,
-    Path(class_code): Path<String>,
-) -> Result<Json<Vec<StudentGradeDto>>, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(ref db) = state.db {
-        let grades = db.get_class_grades(&class_code).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?;
-        return Ok(Json(grades));
-    }
-
-    Ok(Json(vec![
-        StudentGradeDto {
-            student_code: "22520001".to_string(),
-            full_name: "Nguyen Gia Huy".to_string(),
-            class_code: class_code.clone(),
-            solved_problems: 3,
-            total_problems: 3,
-            grade_10: 10.0,
-            submissions_count: 32,
-            last_submission_at: Some(Utc::now().to_rfc3339()),
-        },
-        StudentGradeDto {
-            student_code: "22520145".to_string(),
-            full_name: "Tran Thi Mai".to_string(),
-            class_code,
-            solved_problems: 2,
-            total_problems: 3,
-            grade_10: 6.67,
-            submissions_count: 28,
-            last_submission_at: Some(Utc::now().to_rfc3339()),
-        },
-    ]))
-}
-
-/// GET /api/v1/subadmin/classes/:id/gradebook/export — UTF-8 BOM CSV export for university MSSV.
-pub async fn export_class_gradebook(
-    State(state): State<AppState>,
-    _subadmin: SubadminUser,
-    Path(class_id): Path<i64>,
-) -> Response {
-    let mut csv_data = String::new();
-    csv_data.push('\u{FEFF}');
-    csv_data.push_str(
-        "STT,MSSV,Ho_Va_Ten,Lop_Hoc_Phan,So_Bai_Giai,Tong_So_Bai,Diem_He_10,So_Lan_Nop\n",
-    );
-
-    if let Some(ref db) = state.db {
-        if let Ok(grades) = db.get_class_grades(&class_id.to_string()).await {
-            for (idx, g) in grades.iter().enumerate() {
-                csv_data.push_str(&format!(
-                    "{},{},{},{},{},{},{:.2},{}\n",
-                    idx + 1,
-                    g.student_code,
-                    g.full_name,
-                    g.class_code,
-                    g.solved_problems,
-                    g.total_problems,
-                    g.grade_10,
-                    g.submissions_count
-                ));
-            }
-        }
-    } else {
-        csv_data.push_str("1,22520001,Nguyen Gia Huy,IT004.O21,15,15,10.0,32\n");
-        csv_data.push_str("2,22520145,Tran Thi Mai,IT004.O21,14,15,9.33,28\n");
-        csv_data.push_str("3,22520202,Le Van C,IT004.O21,12,15,8.0,40\n");
-    }
-
-    let filename = format!("attachment; filename=\"BangDiem_Lop_{class_id}_MSSV.csv\"");
-
-    (
-        [
-            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-            (header::CONTENT_DISPOSITION, &filename),
-        ],
-        csv_data,
-    )
-        .into_response()
 }
