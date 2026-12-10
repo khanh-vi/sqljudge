@@ -72,7 +72,7 @@ function fallbackValidate(
         startColumn: 1,
         endLineNumber: index + 1,
         endColumn: trimmed.length + 1,
-        message: "T-SQL batch separator 'GO' is not allowed in single query submissions.",
+        message: "Không dùng 'GO' trong bài nộp: chỉ nộp một câu lệnh.",
         severity: 'error',
       });
     }
@@ -93,7 +93,7 @@ function fallbackValidate(
           startColumn: match.index + 1,
           endLineNumber: lineIndex + 1,
           endColumn: match.index + kw.length + 1,
-          message: `Security / Policy Violation: Forbidden keyword '${kw}' is banned.`,
+          message: `Không được dùng từ khoá '${kw}' trong đề này.`,
           severity: 'error',
         });
       }
@@ -123,7 +123,9 @@ function fallbackValidate(
       startColumn: 1,
       endLineNumber: 1,
       endColumn: 10,
-      message: `Mode Violation: Problem requires read-only query (SELECT / WITH), but found ${statementType}.`,
+      message: statementType === 'UNKNOWN'
+        ? 'Câu lệnh phải bắt đầu bằng SELECT hoặc WITH.'
+        : `Đề này chỉ nhận câu truy vấn (SELECT / WITH), không nhận ${statementType}.`,
       severity: 'error',
     });
   }
@@ -134,7 +136,9 @@ function fallbackValidate(
       startColumn: 1,
       endLineNumber: 1,
       endColumn: 10,
-      message: `Mode Violation: Problem requires DML statement (INSERT / UPDATE / DELETE), but found ${statementType}.`,
+      message: statementType === 'UNKNOWN'
+        ? 'Câu lệnh phải bắt đầu bằng INSERT, UPDATE hoặc DELETE.'
+        : `Đề này yêu cầu câu lệnh sửa dữ liệu (INSERT / UPDATE / DELETE), không nhận ${statementType}.`,
       severity: 'error',
     });
   }
@@ -168,7 +172,7 @@ function fallbackValidate(
       startColumn: 1,
       endLineNumber: 1,
       endColumn: cleanSql.length,
-      message: 'Anti-Hardcode Rule: Query must reference at least one physical database table.',
+      message: 'Câu truy vấn phải lấy dữ liệu từ ít nhất một bảng của đề.',
       severity: 'warning',
     });
   }
@@ -182,7 +186,7 @@ function fallbackValidate(
           startColumn: 1,
           endLineNumber: 1,
           endColumn: 20,
-          message: `Table Access Violation: Table '${t}' is not in allowed_tables for this problem.`,
+          message: `Bảng '${t}' không có trong lược đồ của đề này.`,
           severity: 'error',
         });
       }

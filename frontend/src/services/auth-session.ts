@@ -111,7 +111,7 @@ export async function loginWithApi(username: string, password: string): Promise<
   });
 
   if (!res.ok) {
-    throw new Error(await parseErrorMessage(res, 'Dang nhap that bai'));
+    throw new Error(await parseErrorMessage(res, 'Đăng nhập thất bại'));
   }
 
   const session = (await res.json()) as AuthSession;
@@ -130,7 +130,7 @@ export async function registerWithApi(payload: RegisterPayload): Promise<AuthSes
   });
 
   if (!res.ok) {
-    throw new Error(await parseErrorMessage(res, 'Dang ky that bai'));
+    throw new Error(await parseErrorMessage(res, 'Đăng ký thất bại'));
   }
 
   const session = (await res.json()) as AuthSession;

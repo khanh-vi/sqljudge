@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 
 use crate::auth::{create_jwt, hash_password, verify_password, AuthUser};
-use crate::models::UserRecord;
+use crate::models::{TagDto, UserRecord};
 use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::AppState;
 
@@ -59,16 +59,24 @@ impl From<&UserRecord> for UserDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+/// Solved problems per difficulty, counted over the problems on the practice page.
+/// The `*_total` fields are how many such problems exist.
+#[derive(Debug, Default, Serialize)]
 pub struct SolvedBreakdownDto {
     pub easy: i32,
     pub medium: i32,
     pub hard: i32,
+    pub easy_total: i32,
+    pub medium_total: i32,
+    pub hard_total: i32,
 }
 
+/// Progress on one topic of the tag catalog (`crate::tags`).
 #[derive(Debug, Serialize)]
 pub struct SkillCompetencyDto {
+    pub slug: String,
     pub skill: String,
+    pub color_hex: String,
     pub solved: i32,
     pub total: i32,
     pub percentage: i32,
@@ -109,11 +117,10 @@ fn rank_title_for(rating: i32) -> &'static str {
     }
 }
 
+/// Leaderboard rows leave `solved_breakdown` zeroed and `skill_competencies` empty; only the
+/// single-profile route fills them in (see [`profile_progress`]).
 impl From<&UserRecord> for PublicUserProfileDto {
     fn from(u: &UserRecord) -> Self {
-        let easy = u.solved_count / 2;
-        let medium = (u.solved_count - easy) / 2;
-        let hard = (u.solved_count - easy - medium).max(0);
         Self {
             id: u.id,
             username: u.username.clone(),
@@ -127,29 +134,59 @@ impl From<&UserRecord> for PublicUserProfileDto {
             submission_count: u.submission_count,
             role: u.role,
             join_date: u.created_at.to_rfc3339(),
-            solved_breakdown: SolvedBreakdownDto { easy, medium, hard },
-            skill_competencies: vec![
-                SkillCompetencyDto {
-                    skill: "SELECT & Filtering".to_string(),
-                    solved: easy,
-                    total: 10,
-                    percentage: (easy * 10).min(100),
-                },
-                SkillCompetencyDto {
-                    skill: "Multi-Table JOIN".to_string(),
-                    solved: medium,
-                    total: 10,
-                    percentage: (medium * 10).min(100),
-                },
-                SkillCompetencyDto {
-                    skill: "Aggregation & CTE".to_string(),
-                    solved: hard,
-                    total: 10,
-                    percentage: (hard * 10).min(100),
-                },
-            ],
+            solved_breakdown: SolvedBreakdownDto::default(),
+            skill_competencies: Vec::new(),
         }
     }
+}
+
+/// Real per-difficulty and per-topic progress of one user, over the practice-page problems.
+async fn profile_progress(
+    state: &AppState,
+    user_id: i64,
+) -> Result<(SolvedBreakdownDto, Vec<SkillCompetencyDto>), String> {
+    let problems = state.visible_problems().await?;
+    let status = state.user_problem_status(user_id).await?;
+
+    let mut breakdown = SolvedBreakdownDto::default();
+    // (position in the topic catalog, topic tag, solved, total)
+    let mut topics: Vec<(usize, TagDto, i32, i32)> = Vec::new();
+    for p in &problems {
+        let solved = i32::from(status.get(&p.id).copied().unwrap_or(false));
+        let (done, total) = match p.difficulty.to_ascii_lowercase().as_str() {
+            "easy" => (&mut breakdown.easy, &mut breakdown.easy_total),
+            "medium" => (&mut breakdown.medium, &mut breakdown.medium_total),
+            _ => (&mut breakdown.hard, &mut breakdown.hard_total),
+        };
+        *done += solved;
+        *total += 1;
+
+        for tag in crate::tags::canonical_tags(&p.tags) {
+            let Some(pos) = crate::tags::topic_position(&tag.slug) else {
+                continue;
+            };
+            match topics.iter_mut().find(|t| t.0 == pos) {
+                Some(t) => {
+                    t.2 += solved;
+                    t.3 += 1;
+                }
+                None => topics.push((pos, tag, solved, 1)),
+            }
+        }
+    }
+    topics.sort_by_key(|t| t.0);
+    let skills = topics
+        .into_iter()
+        .map(|(_, tag, solved, total)| SkillCompetencyDto {
+            slug: tag.slug,
+            skill: tag.name,
+            color_hex: tag.color_hex,
+            solved,
+            total,
+            percentage: if total > 0 { solved * 100 / total } else { 0 },
+        })
+        .collect();
+    Ok((breakdown, skills))
 }
 
 #[derive(Debug, Deserialize)]
@@ -492,5 +529,14 @@ pub async fn get_public_user_profile(
         )
     })?;
 
-    Ok(Json(PublicUserProfileDto::from(&record)))
+    let mut profile = PublicUserProfileDto::from(&record);
+    let (breakdown, skills) = profile_progress(&state, record.id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+        )
+    })?;
+    profile.solved_breakdown = breakdown;
+    profile.skill_competencies = skills;
+    Ok(Json(profile))
 }

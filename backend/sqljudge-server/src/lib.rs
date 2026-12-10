@@ -14,6 +14,7 @@ pub mod sandbox_gate;
 pub mod scoring;
 pub mod security;
 pub mod state;
+pub mod tags;
 pub mod warmup;
 
 use axum::{

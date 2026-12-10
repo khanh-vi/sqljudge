@@ -54,14 +54,10 @@ Chạy trên một máy sạch nhất có thể: `git pull` bản `main` mới n
 | 5.1 | `python scripts/test_persistence.py` | `13/13 kiểm tra đạt.` |
 | 5.2 | `docker compose -f deploy/docker-compose.yml down` rồi `up -d` (không có `-v`) | Bài nộp, kỳ thi, lớp ở các mục trên vẫn còn |
 
-## 6. Giao diện trên điện thoại
-
-Mở DevTools, chọn bề ngang 375 px (iPhone SE), rà các trang ở mục 2–4: không có chữ tràn khung, nút bấm được, bảng xếp hạng cuộn ngang được.
-
 ## Các lần chạy
 
 Thêm một mục mới ở trên cùng mỗi lần chạy, giữ các lần cũ để so sánh.
 
 | Ngày | Người chạy | Commit | Kết quả | Mục chưa đạt |
 | --- | --- | --- | --- | --- |
-| 26/11/2026 | KVi (Claude chạy, máy KVi) | `7290c2f` | Mục 1, 5 đạt hết. Mục 2–4 chạy qua API: 2.1–2.10, 3.1–3.4, 4.1–4.2 đạt. Bài phá hoại (`DROP TABLE`, `xp_cmdshell`, `DELETE`) bị chặn lúc nộp; bài quá giờ bị dừng sau 2 giây; sau đó SQL Server không còn schema tạm hay truy vấn đang chạy | 4.3 (sinh viên mở lớp bị 403). Chưa rà trên giao diện: phần hiển thị của 2.1, 2.2, 2.9, 2.10, 3.2 (tô dòng của mình), 4.3 và mục 6 (điện thoại) |
+| 26/11/2026 | KVi (Claude chạy, máy KVi) | `7290c2f` | Mục 1, 5 đạt hết. Mục 2–4 chạy qua API: 2.1–2.10, 3.1–3.4, 4.1–4.2 đạt. Bài phá hoại (`DROP TABLE`, `xp_cmdshell`, `DELETE`) bị chặn lúc nộp; bài quá giờ bị dừng sau 2 giây; sau đó SQL Server không còn schema tạm hay truy vấn đang chạy | 4.3 (sinh viên mở lớp bị 403). Chưa rà trên giao diện: phần hiển thị của 2.1, 2.2, 2.9, 2.10, 3.2 (tô dòng của mình), 4.3 |

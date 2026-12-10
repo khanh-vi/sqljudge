@@ -11,8 +11,12 @@ export default function SubmissionsPage() {
   const provider = getDataProvider();
   const activeUsername = useCurrentUser()?.username ?? null;
   const [scope, setScope] = React.useState<'mine' | 'all'>('mine');
-  const { data, loading } = useAsync(() => provider.getSubmissions(200), []);
-  const list = (data ?? []).filter((s) => scope === 'all' || s.username === activeUsername);
+  const { data, loading } = useAsync(
+    () => provider.getSubmissions(200, { mine: scope === 'mine' }),
+    [scope, activeUsername],
+  );
+  const list = data ?? [];
+  const needLogin = scope === 'mine' && !activeUsername;
 
   return (
     <div className="container">
@@ -56,7 +60,13 @@ export default function SubmissionsPage() {
                   </tr>
                 ))}
                 {list.length === 0 && (
-                  <tr className="empty-row"><td colSpan={7}>Bạn chưa nộp bài nào. <Link href="/problems">Chọn một đề để bắt đầu →</Link></td></tr>
+                  <tr className="empty-row"><td colSpan={7}>
+                    {needLogin
+                      ? <><Link href="/login">Đăng nhập</Link> để xem bài nộp của bạn.</>
+                      : scope === 'mine'
+                        ? <>Bạn chưa nộp bài nào. <Link href="/problems">Chọn một đề để bắt đầu →</Link></>
+                        : 'Chưa có bài nộp nào.'}
+                  </td></tr>
                 )}
               </tbody>
             </table>

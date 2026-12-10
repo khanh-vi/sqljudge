@@ -1000,8 +1000,27 @@ async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
         bank_problem["supported_dialects"],
         serde_json::json!(["mssql"])
     );
+    // With problem-bank/ installed, the built-in sample problems leave the practice list but
+    // can still be opened by slug (smoke scripts and contests use them).
+    for sample in sqljudge_server::fixtures::SAMPLE_PROBLEM_SLUGS {
+        assert!(
+            list.as_array().unwrap().iter().all(|p| p["slug"] != sample),
+            "sample problem {sample} should be hidden from the practice list"
+        );
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems/engineering-staff-roster")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
-        find("engineering-staff-roster")["supported_dialects"],
+        json_body(res).await["supported_dialects"],
         serde_json::json!(["sqlite", "postgres", "mssql"])
     );
 
@@ -1976,4 +1995,261 @@ async fn contest_submission_gate_checks_contest_problem_and_dialect() {
             assert_eq!(json["error_code"], code, "case {idx}");
         }
     }
+}
+
+#[tokio::test]
+async fn public_profile_counts_real_progress_by_difficulty_and_topic() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            json_body(res).await
+        }
+    };
+    let problems = get("/api/v1/problems").await;
+    let problems = problems.as_array().unwrap();
+    assert!(problems.len() >= 2);
+    let solved = &problems[0];
+    let tried = &problems[1];
+
+    // The seeded instructor account (id 2) solves the first problem and fails the second.
+    let user_id = 2;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "instructor_khanhvi",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(910_001, solved["id"].as_i64().unwrap(), "Accepted"));
+        subs.push(record(
+            910_002,
+            tried["id"].as_i64().unwrap(),
+            "WrongAnswer",
+        ));
+    }
+
+    let profile = get("/api/v1/users/instructor_khanhvi").await;
+    let b = &profile["solved_breakdown"];
+    let count = |key: &str| b[key].as_i64().unwrap();
+    let difficulty_total = |d: &str| {
+        problems
+            .iter()
+            .filter(|p| p["difficulty"].as_str().unwrap().eq_ignore_ascii_case(d))
+            .count() as i64
+    };
+    for d in ["easy", "medium", "hard"] {
+        assert_eq!(count(&format!("{d}_total")), difficulty_total(d), "{d}");
+        let expected = i64::from(
+            solved["difficulty"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case(d),
+        );
+        assert_eq!(count(d), expected, "{d} solved");
+    }
+
+    // One entry per catalog topic present in the list, each with its own solved/total.
+    let skills = profile["skill_competencies"].as_array().unwrap();
+    assert!(!skills.is_empty());
+    for s in skills {
+        let slug = s["slug"].as_str().unwrap();
+        let with_topic: Vec<_> = problems
+            .iter()
+            .filter(|p| {
+                p["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["slug"] == slug)
+            })
+            .collect();
+        assert_eq!(
+            s["total"].as_i64().unwrap(),
+            with_topic.len() as i64,
+            "{slug}"
+        );
+        let solved_here = with_topic.iter().any(|p| p["id"] == solved["id"]);
+        assert_eq!(
+            s["solved"].as_i64().unwrap(),
+            i64::from(solved_here),
+            "{slug}"
+        );
+    }
+
+    // The leaderboard does not carry per-user progress.
+    let users = get("/api/v1/users").await;
+    assert!(users
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|u| u["skill_competencies"] == serde_json::json!([])));
+}
+
+#[tokio::test]
+async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    // Anonymous visitors get no per-viewer fields.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let anon = json_body(res).await;
+    let anon = anon.as_array().unwrap();
+    assert!(anon.len() >= 2, "need at least two sample problems");
+    assert!(anon
+        .iter()
+        .all(|p| p.get("is_solved").is_none() && p.get("is_attempted").is_none()));
+    let solved_id = anon[0]["id"].as_i64().unwrap();
+    let tried_id = anon[1]["id"].as_i64().unwrap();
+
+    // A student who failed then passed problem A, and only failed problem B.
+    let user_id = 4242;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "progress_student",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(900_001, solved_id, "WrongAnswer"));
+        subs.push(record(900_002, solved_id, "Accepted"));
+        subs.push(record(900_003, tried_id, "WrongAnswer"));
+    }
+
+    let token = create_jwt(user_id, "progress_student", UserRole::Member).unwrap();
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    for p in list.as_array().unwrap() {
+        let id = p["id"].as_i64().unwrap();
+        let (solved, attempted) = (p["is_solved"].as_bool(), p["is_attempted"].as_bool());
+        if id == solved_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(true), Some(true)),
+                "problem {id}"
+            );
+        } else if id == tried_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(true)),
+                "problem {id}"
+            );
+        } else {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(false)),
+                "problem {id}"
+            );
+        }
+    }
+
+    // `?mine=true` returns only the viewer's own submissions; anonymous visitors get none.
+    let (status, mine) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&mine=true",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mine = mine.as_array().unwrap();
+    assert_eq!(mine.len(), 3);
+    assert!(mine.iter().all(|s| s["user_id"] == user_id));
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/submissions?mine=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await, serde_json::json!([]));
+
+    // `?user=` returns one account's submissions to anyone (profile page), case-insensitive.
+    let (status, by_user) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&user=Progress_Student",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let by_user = by_user.as_array().unwrap();
+    assert_eq!(by_user.len(), 3);
+    assert!(by_user.iter().all(|s| s["username"] == "progress_student"));
+    let (status, nobody) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?user=no_such_user",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nobody, serde_json::json!([]));
+
+    // The single-problem endpoint used by the workspace reports the same status.
+    let slug = anon[0]["slug"].as_str().unwrap();
+    let (status, one) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/problems/{slug}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["is_solved"], true);
 }

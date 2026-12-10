@@ -188,6 +188,11 @@ impl AppState {
         read_lock(&self.bank_problem_slugs).contains(slug)
     }
 
+    /// True once `problem-bank/` has been installed (it has at least one problem).
+    pub fn has_problem_bank(&self) -> bool {
+        !read_lock(&self.bank_problem_slugs).is_empty()
+    }
+
     pub async fn load_datasets_for_problem(
         &self,
         environment_id: i64,
@@ -204,6 +209,47 @@ impl AppState {
             .filter(|d| d.environment_id == environment_id && d.dialect == dialect)
             .cloned()
             .collect())
+    }
+
+    /// Problems shown on the practice page, sorted by id. Once `problem-bank/` is loaded the
+    /// built-in sample problems are left out; they stay reachable by slug.
+    pub async fn visible_problems(&self) -> Result<Vec<ProblemRecord>, String> {
+        let mut records = if let Some(ref db) = self.db {
+            db.list_problems().await?
+        } else {
+            read_lock(&self.problems).values().cloned().collect()
+        };
+        if self.has_problem_bank() {
+            records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
+        }
+        records.sort_by_key(|p| p.id);
+        Ok(records)
+    }
+
+    /// `slug -> name` of every environment.
+    pub async fn environment_names(&self) -> Result<HashMap<String, String>, String> {
+        if let Some(ref db) = self.db {
+            return db.environment_names().await;
+        }
+        Ok(read_lock(&self.environments)
+            .values()
+            .map(|e| (e.slug.clone(), e.name.clone()))
+            .collect())
+    }
+
+    /// `problem_id -> solved` for every problem the user has submitted to.
+    pub async fn user_problem_status(&self, user_id: i64) -> Result<HashMap<i64, bool>, String> {
+        if let Some(ref db) = self.db {
+            return db.user_problem_status(user_id).await;
+        }
+        let mut map: HashMap<i64, bool> = HashMap::new();
+        for s in read_lock(&self.submissions)
+            .iter()
+            .filter(|s| s.user_id == user_id)
+        {
+            *map.entry(s.problem_id).or_insert(false) |= s.verdict == Verdict::Accepted;
+        }
+        Ok(map)
     }
 
     /// Dialects with at least one dataset, per environment, in a stable display order.

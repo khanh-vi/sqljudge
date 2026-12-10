@@ -230,6 +230,10 @@ input[type=datetime-local], input:not([type]), select, textarea {
   transition: border-color .12s, box-shadow .12s;
 }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+/* Monaco đặt một textarea ẩn ngay tại con trỏ; không cho style ô nhập và vòng focus ở trên vẽ khung quanh chữ đang gõ. */
+.monaco-editor textarea, .monaco-editor textarea:focus, .monaco-editor :focus-visible {
+  border: 0; box-shadow: none; outline: none; min-height: 0; padding: 0; border-radius: 0; transition: none;
+}
 input[type=checkbox], input[type=radio] { width: 16px; height: 16px; accent-color: var(--accent); vertical-align: -3px; margin: 0 .4rem 0 0; }
 textarea { min-height: 90px; resize: vertical; }
 .form { display: grid; gap: 1.1rem; }
@@ -540,22 +544,91 @@ a.tag:hover { color: var(--text); border-color: var(--border-strong); }
 .banner-2 { background: linear-gradient(135deg, #7c3aed, #db2777); }
 .banner-3 { background: linear-gradient(135deg, #0369a1, #4f46e5); }
 
-/* Vòng tiến độ đồng tâm */
-.rings { display: flex; align-items: center; gap: 1.2rem; }
-.rings svg { width: 112px; height: 112px; flex: none; transform: rotate(-90deg); display: block; }
-.rings circle { fill: none; stroke-width: 9; stroke-linecap: round; }
-.rings .track { stroke: var(--surface-3); }
-.rings .r-easy { stroke: var(--ok); }
-.rings .r-medium { stroke: var(--warn); }
-.rings .r-hard { stroke: var(--bad); }
-.rings-center { position: relative; }
-.rings-center .label { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; line-height: 1.15; }
-.rings-center strong { font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; display: block; }
-.rings-legend { display: grid; gap: .5rem; font-size: .86rem; flex: 1; min-width: 0; }
-.rings-legend span { white-space: nowrap; }
-.rings-legend div, .rings-legend button { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-.rings-legend button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; width: 100%; }
-.rings-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: .45rem; }
+/* Trang cá nhân: vòng tiến độ, mỗi vạch là một đề */
+.solve-dial { display: flex; align-items: center; gap: 2rem; margin-top: .6rem; }
+.dial { position: relative; width: 220px; height: 220px; flex: none; }
+.dial svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.dial .tick { fill: none; stroke: var(--surface-3); stroke-width: 16; transition: opacity .2s, stroke-width .2s; }
+.dial .d-easy { --tick: var(--ok); }
+.dial .d-medium { --tick: var(--warn); }
+.dial .d-hard { --tick: var(--bad); }
+.dial .dial-group .tick { stroke: color-mix(in srgb, var(--tick) 16%, var(--surface-3)); }
+.dial .dial-group .tick.lit {
+  stroke: var(--tick);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--tick) 55%, transparent));
+  animation: tick-in .45s cubic-bezier(.2, .8, .3, 1.3) both;
+}
+.dial .dial-group { cursor: pointer; transition: opacity .2s; }
+.dial .dial-group:hover .tick { stroke-width: 20; }
+.dial .dial-group.dim { opacity: .28; }
+.dial-inner-track { fill: none; stroke: var(--surface-2); stroke-width: 5; }
+.dial-inner { fill: none; stroke-width: 5; stroke-linecap: round; transition: stroke-dasharray .6s cubic-bezier(.3, .7, .2, 1), stroke .3s; }
+.dial-glow { fill: color-mix(in srgb, var(--accent) 9%, transparent); }
+.dial-center { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; pointer-events: none; }
+.dial-num { display: flex; align-items: baseline; line-height: 1; font-variant-numeric: tabular-nums; }
+.dial-num strong { font-size: 3.4rem; font-weight: 800; letter-spacing: -.04em; }
+.dial-num span { font-size: 1.15rem; font-weight: 600; color: var(--muted); margin-left: .1rem; }
+.dial-caption { margin-top: .35rem; font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.dial-caption.c-ok { color: var(--ok); }
+.dial-caption.c-warn { color: var(--warn); }
+.dial-caption.c-bad { color: var(--bad); }
+.dial-pct { margin-top: .45rem; padding: .12rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 700; background: var(--accent-soft); color: var(--accent-soft-text); font-variant-numeric: tabular-nums; }
+.dial-legend { display: grid; gap: .35rem; flex: 1; min-width: 0; }
+.dial-legend button {
+  display: grid; grid-template-columns: 6.5rem 1fr 3.4rem; align-items: center; gap: .8rem;
+  width: 100%; padding: .55rem .7rem; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: none; font: inherit; font-size: .9rem; color: var(--text); text-align: left; cursor: pointer;
+  transition: background .15s, border-color .15s;
+}
+.dial-legend button:hover, .dial-legend button.active { background: var(--surface-2); border-color: var(--border); }
+.dial-legend .lvl { display: flex; align-items: center; white-space: nowrap; font-weight: 600; }
+.dial-legend .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: .55rem; }
+.dial-legend .pbar > span { transition: width .6s cubic-bezier(.3, .7, .2, 1); }
+.dial-legend .num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dial-legend .num strong { color: var(--text); font-weight: 700; }
+@keyframes tick-in { from { opacity: 0; stroke-width: 6; } to { opacity: 1; } }
+@media (max-width: 640px) {
+  .solve-dial { flex-direction: column; align-items: stretch; gap: 1.2rem; }
+  .dial { margin: 0 auto; width: 200px; height: 200px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dial .dial-group .tick.lit { animation: none; }
+  .dial-inner, .dial-legend .pbar > span { transition: none; }
+}
+
+/* Luyện tập: thanh tiến độ và nhóm đề theo bộ dữ liệu */
+.pbar { display: block; height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.pbar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .4s ease; }
+.pbar-lg { height: 10px; }
+.pbar-lg > span { background: var(--grad); }
+.pbar-ok > span { background: var(--ok); }
+.pbar-warn > span { background: var(--warn); }
+.pbar-bad > span { background: var(--bad); }
+.progress-total { display: flex; align-items: baseline; gap: .4rem; margin: .4rem 0 .7rem; }
+.progress-total strong { font-size: 2.1rem; font-weight: 800; letter-spacing: -.03em; line-height: 1; }
+.progress-pct { margin-left: auto; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.progress-note { margin: .6rem 0 0; }
+.progress-diff { display: grid; gap: .1rem; margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); }
+.progress-diff button {
+  display: grid; grid-template-columns: 5.6rem 1fr 2.8rem; align-items: center; gap: .75rem;
+  width: calc(100% + .9rem); margin: 0 -.45rem; padding: .4rem .45rem;
+  background: none; border: 0; border-radius: var(--radius-sm); font: inherit; font-size: .86rem; color: var(--text); text-align: left; cursor: pointer;
+}
+.progress-diff button:hover, .progress-diff button.active { background: var(--surface-2); }
+.progress-diff .num { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.table tr.group-row td { padding: 0; background: var(--surface-2); border-top: 1px solid var(--border); }
+.table tr.group-row:first-child td { border-top: 0; }
+.group-head {
+  display: flex; align-items: center; gap: .6rem; width: 100%; padding: .7rem 1rem;
+  background: none; border: 0; font: inherit; color: var(--text); text-align: left; cursor: pointer;
+}
+.group-head .chev { width: 16px; height: 16px; color: var(--muted); transition: transform .15s; flex: none; }
+.group-head .chev.closed { transform: rotate(-90deg); }
+.group-code { font-family: var(--font-mono); font-size: .74rem; font-weight: 700; padding: .14rem .45rem; border-radius: 6px; background: var(--accent-soft); color: var(--accent-soft-text); }
+.group-name { font-weight: 600; }
+.group-count { font-size: .82rem; }
+.group-progress { margin-left: auto; display: flex; align-items: center; gap: .55rem; }
+.group-progress .pbar { width: 96px; }
 
 /* ---------- Danh sách đề ---------- */
 .list-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 1.4rem; align-items: start; }
@@ -563,7 +636,7 @@ a.tag:hover { color: var(--text); border-color: var(--border-strong); }
 .search { position: relative; flex: 1; min-width: 200px; }
 .search svg { position: absolute; left: .75rem; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
 .search input { padding-left: 2.3rem; }
-.toolbar select { width: auto; min-width: 140px; }
+.toolbar select { width: auto; min-width: 140px; max-width: 11.5rem; }
 .side { display: grid; gap: 1rem; position: sticky; top: calc(var(--topbar-h) + 20px); }
 .progress { height: 8px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
 .progress > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, var(--ok))); border-radius: inherit; }

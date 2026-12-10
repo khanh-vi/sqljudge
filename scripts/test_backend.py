@@ -109,7 +109,9 @@ def run_all_tests():
     for p in problems:
         print(f"   • [{p['code']}] {p['title']} ({p['difficulty'].upper()}) - Allowed: {p['allowed_tables']}")
 
-    selected_slug = problems[0]["slug"] if problems else "engineering-staff-roster"
+    # Các câu SQL bên dưới dùng bảng Employees của đề mẫu này; đề mẫu không còn trong danh sách
+    # Luyện tập khi đã có problem-bank/, nhưng vẫn mở và chạy được bằng slug.
+    selected_slug = "engineering-staff-roster"
     detail = requests.get(f"{BASE_URL}/api/v1/problems/{selected_slug}", headers=HEADERS).json()
     print(f"\n📘 Chi tiết bài tập: [{detail['code']}] {detail['title']}")
     print(f"   Allowed tables: {detail['allowed_tables']} | Strict order: {detail['strict_order']}")

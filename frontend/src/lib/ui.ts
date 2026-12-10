@@ -119,6 +119,11 @@ export function formatDuration(ms: number): string {
   const totalMin = Math.max(0, Math.round(ms / 60000));
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
+  if (h >= 24) {
+    const d = Math.floor(h / 24);
+    const rh = h % 24;
+    return rh ? `${d} ngày ${rh} giờ` : `${d} ngày`;
+  }
   if (h && m) return `${h} giờ ${m} phút`;
   if (h) return `${h} giờ`;
   return `${m} phút`;
@@ -239,20 +244,43 @@ export function useAsync<T>(load: () => Promise<T>, deps: React.DependencyList):
   error: string | null;
   loading: boolean;
   setData: React.Dispatch<React.SetStateAction<T | undefined>>;
+  reload: () => void;
 } {
   const [data, setData] = React.useState<T | undefined>(undefined);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setLoading(true);
     setError(null);
-    load()
-      .then((d) => { if (alive) setData(d); })
-      .catch((e: unknown) => { if (alive) setError(e instanceof Error ? e.message : String(e)); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
+    // fetch() ném TypeError khi không tới được server: mất mạng, hoặc server Render gói miễn phí
+    // đang khởi động lại sau khi ngủ (trả 502 không kèm header CORS). Thử lại sau 3, 6, 12, 24 giây.
+    const run = (retriesLeft: number, delayMs: number) => {
+      load()
+        .then((d) => {
+          if (!alive) return;
+          setData(d);
+          setLoading(false);
+        })
+        .catch((e: unknown) => {
+          if (!alive) return;
+          if (e instanceof TypeError && retriesLeft > 0) {
+            timer = setTimeout(() => run(retriesLeft - 1, delayMs * 2), delayMs);
+            return;
+          }
+          setError(e instanceof Error ? e.message : String(e));
+          setLoading(false);
+        });
+    };
+    run(4, 3000);
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
-  return { data, error, loading, setData };
+  }, [...deps, attempt]);
+  const reload = React.useCallback(() => setAttempt((n) => n + 1), []);
+  return { data, error, loading, setData, reload };
 }
