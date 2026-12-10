@@ -211,6 +211,21 @@ impl AppState {
             .collect())
     }
 
+    /// Problems shown on the practice page, sorted by id. Once `problem-bank/` is loaded the
+    /// built-in sample problems are left out; they stay reachable by slug.
+    pub async fn visible_problems(&self) -> Result<Vec<ProblemRecord>, String> {
+        let mut records = if let Some(ref db) = self.db {
+            db.list_problems().await?
+        } else {
+            read_lock(&self.problems).values().cloned().collect()
+        };
+        if self.has_problem_bank() {
+            records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
+        }
+        records.sort_by_key(|p| p.id);
+        Ok(records)
+    }
+
     /// `slug -> name` of every environment.
     pub async fn environment_names(&self) -> Result<HashMap<String, String>, String> {
         if let Some(ref db) = self.db {

@@ -347,13 +347,21 @@ export interface UserProfile {
   submission_count: number;
   role: UserRole;
   join_date: string;
+  /** Solved problems per difficulty; `*_total` is how many problems of that difficulty exist
+   *  on the practice page (absent in mock data). */
   solved_breakdown: {
     easy: number;
     medium: number;
     hard: number;
+    easy_total?: number;
+    medium_total?: number;
+    hard_total?: number;
   };
+  /** One entry per topic of the tag catalog, in catalog order. */
   skill_competencies: {
+    slug?: string;
     skill: string;
+    color_hex?: string;
     solved: number;
     total: number;
     percentage: number;

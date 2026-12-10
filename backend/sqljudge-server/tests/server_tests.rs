@@ -1998,6 +1998,117 @@ async fn contest_submission_gate_checks_contest_problem_and_dialect() {
 }
 
 #[tokio::test]
+async fn public_profile_counts_real_progress_by_difficulty_and_topic() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            json_body(res).await
+        }
+    };
+    let problems = get("/api/v1/problems").await;
+    let problems = problems.as_array().unwrap();
+    assert!(problems.len() >= 2);
+    let solved = &problems[0];
+    let tried = &problems[1];
+
+    // The seeded instructor account (id 2) solves the first problem and fails the second.
+    let user_id = 2;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "instructor_khanhvi",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(910_001, solved["id"].as_i64().unwrap(), "Accepted"));
+        subs.push(record(
+            910_002,
+            tried["id"].as_i64().unwrap(),
+            "WrongAnswer",
+        ));
+    }
+
+    let profile = get("/api/v1/users/instructor_khanhvi").await;
+    let b = &profile["solved_breakdown"];
+    let count = |key: &str| b[key].as_i64().unwrap();
+    let difficulty_total = |d: &str| {
+        problems
+            .iter()
+            .filter(|p| p["difficulty"].as_str().unwrap().eq_ignore_ascii_case(d))
+            .count() as i64
+    };
+    for d in ["easy", "medium", "hard"] {
+        assert_eq!(count(&format!("{d}_total")), difficulty_total(d), "{d}");
+        let expected = i64::from(
+            solved["difficulty"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case(d),
+        );
+        assert_eq!(count(d), expected, "{d} solved");
+    }
+
+    // One entry per catalog topic present in the list, each with its own solved/total.
+    let skills = profile["skill_competencies"].as_array().unwrap();
+    assert!(!skills.is_empty());
+    for s in skills {
+        let slug = s["slug"].as_str().unwrap();
+        let with_topic: Vec<_> = problems
+            .iter()
+            .filter(|p| {
+                p["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["slug"] == slug)
+            })
+            .collect();
+        assert_eq!(
+            s["total"].as_i64().unwrap(),
+            with_topic.len() as i64,
+            "{slug}"
+        );
+        let solved_here = with_topic.iter().any(|p| p["id"] == solved["id"]);
+        assert_eq!(
+            s["solved"].as_i64().unwrap(),
+            i64::from(solved_here),
+            "{slug}"
+        );
+    }
+
+    // The leaderboard does not carry per-user progress.
+    let users = get("/api/v1/users").await;
+    assert!(users
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|u| u["skill_competencies"] == serde_json::json!([])));
+}
+
+#[tokio::test]
 async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
     TEST_AUTH_ENV.get_or_init(|| {
         std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");

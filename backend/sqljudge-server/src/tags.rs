@@ -97,6 +97,11 @@ pub fn canonical_tags(tags: &[TagDto]) -> Vec<TagDto> {
         .collect()
 }
 
+/// Vị trí của một chủ đề trong danh mục (theo slug đã gộp), `None` nếu không thuộc danh mục.
+pub fn topic_position(slug: &str) -> Option<usize> {
+    TOPICS.iter().position(|t| t.slug == slug)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

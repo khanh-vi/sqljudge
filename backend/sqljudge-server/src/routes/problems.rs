@@ -242,21 +242,7 @@ pub async fn list_problems(
     State(state): State<AppState>,
     OptionalAuthUser(viewer): OptionalAuthUser,
 ) -> Result<Json<Vec<ProblemDetailDto>>, (StatusCode, Json<serde_json::Value>)> {
-    let mut records = if let Some(ref db) = state.db {
-        db.list_problems().await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?
-    } else {
-        let problems = crate::state::read_lock(&state.problems);
-        problems.values().cloned().collect()
-    };
-    if state.has_problem_bank() {
-        records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
-    }
-    records.sort_by_key(|p| p.id);
+    let records = state.visible_problems().await.map_err(database_error)?;
     let dialects = state
         .dialects_by_environment()
         .await
