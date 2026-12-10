@@ -112,8 +112,11 @@ export interface DataProvider {
 
   exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
 
-  /** `mine`: chỉ lấy bài của người đang đăng nhập (server lọc, không giới hạn trong 200 bài mới nhất). */
-  getSubmissions(limit?: number, opts?: { mine?: boolean }): Promise<Submission[]>;
+  /**
+   * Server lọc, không giới hạn trong 200 bài mới nhất của cả hệ thống.
+   * `mine`: bài của người đang đăng nhập. `user`: bài của một tài khoản (trang cá nhân).
+   */
+  getSubmissions(limit?: number, opts?: { mine?: boolean; user?: string }): Promise<Submission[]>;
 
   getSubmissionById(id: number): Promise<Submission | null>;
 
@@ -483,10 +486,12 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean }): Promise<Submission[]> {
+  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
     await sleep(50);
     const me = getAuthSession()?.user.username;
-    const list = opts?.mine ? this.submissionsHistory.filter((s) => s.username === me) : this.submissionsHistory;
+    const who = opts?.user?.toLowerCase();
+    const list = this.submissionsHistory.filter((s) =>
+      (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who));
     return list.slice(0, limit);
   }
 
@@ -1074,9 +1079,10 @@ export class AxumApiDataProvider implements DataProvider {
     return { filename, blob: await res.blob() };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean }): Promise<Submission[]> {
+  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
     const mine = opts?.mine ? '&mine=true' : '';
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}`, {
+    const user = opts?.user ? `&user=${encodeURIComponent(opts.user)}` : '';
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}${user}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');

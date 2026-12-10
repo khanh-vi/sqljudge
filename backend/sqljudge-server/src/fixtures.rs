@@ -1,6 +1,16 @@
 //! Synthetic datasets used by the internal SQL execution smoke path.
 
 use fulgor_core::{DatasetSpec, Dialect, ProblemMode};
+
+/// The three built-in sample problems (QLGV00–02, Employees / sample GPA tables). They run on SQLite,
+/// so smoke and persistence scripts keep using them, but once `problem-bank/` is installed they are
+/// left out of the practice list: students only see the T-SQL bank. Opening them by slug, using them
+/// in a contest and submitting to them still works.
+pub const SAMPLE_PROBLEM_SLUGS: [&str; 3] = [
+    "engineering-staff-roster",
+    "student-highest-gpa-by-class",
+    "high-gpa-students",
+];
 use fulgor_judge::{FastRowBuffer, Namespace};
 
 pub fn new_sandbox_namespace() -> String {

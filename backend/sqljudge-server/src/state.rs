@@ -188,6 +188,11 @@ impl AppState {
         read_lock(&self.bank_problem_slugs).contains(slug)
     }
 
+    /// True once `problem-bank/` has been installed (it has at least one problem).
+    pub fn has_problem_bank(&self) -> bool {
+        !read_lock(&self.bank_problem_slugs).is_empty()
+    }
+
     pub async fn load_datasets_for_problem(
         &self,
         environment_id: i64,

@@ -2287,6 +2287,7 @@ impl Database {
         &self,
         limit: i64,
         only_user: Option<i64>,
+        only_username: Option<&str>,
     ) -> Result<Vec<SubmissionRecord>, String> {
         let client = self.client().await?;
         let capped = limit.clamp(1, 200);
@@ -2300,10 +2301,11 @@ impl Database {
                  FROM submissions s
                  JOIN users u ON u.id = s.user_id
                  JOIN problems p ON p.id = s.problem_id
-                 WHERE $2::BIGINT IS NULL OR s.user_id = $2
+                 WHERE ($2::BIGINT IS NULL OR s.user_id = $2)
+                   AND ($3::TEXT IS NULL OR LOWER(u.username) = LOWER($3))
                  ORDER BY s.created_at DESC
                  LIMIT $1",
-                &[&capped, &only_user],
+                &[&capped, &only_user, &only_username],
             )
             .await
             .map_err(|e| format!("Query list_submissions failed: {e}"))?;

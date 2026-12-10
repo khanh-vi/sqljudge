@@ -253,6 +253,9 @@ pub async fn list_problems(
         let problems = crate::state::read_lock(&state.problems);
         problems.values().cloned().collect()
     };
+    if state.has_problem_bank() {
+        records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
+    }
     records.sort_by_key(|p| p.id);
     let dialects = state
         .dialects_by_environment()

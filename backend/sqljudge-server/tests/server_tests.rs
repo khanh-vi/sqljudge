@@ -1000,8 +1000,27 @@ async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
         bank_problem["supported_dialects"],
         serde_json::json!(["mssql"])
     );
+    // With problem-bank/ installed, the built-in sample problems leave the practice list but
+    // can still be opened by slug (smoke scripts and contests use them).
+    for sample in sqljudge_server::fixtures::SAMPLE_PROBLEM_SLUGS {
+        assert!(
+            list.as_array().unwrap().iter().all(|p| p["slug"] != sample),
+            "sample problem {sample} should be hidden from the practice list"
+        );
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems/engineering-staff-roster")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
-        find("engineering-staff-roster")["supported_dialects"],
+        json_body(res).await["supported_dialects"],
         serde_json::json!(["sqlite", "postgres", "mssql"])
     );
 
@@ -2085,6 +2104,30 @@ async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(json_body(res).await, serde_json::json!([]));
+
+    // `?user=` returns one account's submissions to anyone (profile page), case-insensitive.
+    let (status, by_user) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&user=Progress_Student",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let by_user = by_user.as_array().unwrap();
+    assert_eq!(by_user.len(), 3);
+    assert!(by_user.iter().all(|s| s["username"] == "progress_student"));
+    let (status, nobody) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?user=no_such_user",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nobody, serde_json::json!([]));
 
     // The single-problem endpoint used by the workspace reports the same status.
     let slug = anon[0]["slug"].as_str().unwrap();

@@ -196,7 +196,9 @@ display(df_p)""")
 
     add_code("""print_section("3.2. CHI TIẾT ĐỀ BÀI & STARTER CODE 3 NGÔN NGỮ")
 
-selected_slug = problems[0]["slug"] if problems else "engineering-staff-roster"
+# Các câu SQL bên dưới dùng bảng Employees của đề mẫu này; đề mẫu không còn trong danh sách
+# Luyện tập khi đã có problem-bank/, nhưng vẫn mở và chạy được bằng slug.
+selected_slug = "engineering-staff-roster"
 detail_resp = requests.get(f"{BASE_URL}/api/v1/problems/{selected_slug}", headers=HEADERS)
 detail = detail_resp.json()
 

@@ -16,8 +16,11 @@ const RING = [
 export function ProfileView({ username }: { username: string }) {
   const provider = getDataProvider();
   const { data, loading } = useAsync(async () => {
-    const [user, subs] = await Promise.all([provider.getUserByUsername(username), provider.getSubmissions(1000)]);
-    return { user, subs: subs.filter((s) => s.username.toLowerCase() === username.toLowerCase()).slice(0, 10) };
+    const [user, subs] = await Promise.all([
+      provider.getUserByUsername(username),
+      provider.getSubmissions(10, { user: username }),
+    ]);
+    return { user, subs };
   }, [username]);
 
   if (loading) return <div className="container"><Loading /></div>;
