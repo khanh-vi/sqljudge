@@ -73,6 +73,9 @@ Việc còn lại trước demo 14/12:
 | Huy | Trang làm bài kẹt ở "Đang chấm": server subscribe trước khi đọc DB, giao diện hỏi lại kết quả khi SSE lỗi | [#81](https://github.com/khanh-vi/sqljudge/issues/81) |
 | Huy | Khởi động lại server thì chấm lại hoặc đánh dấu lỗi các bài còn `Pending`/`Judging` | [#82](https://github.com/khanh-vi/sqljudge/issues/82) |
 | Huy | Làm bài: Việt hoá thông báo lỗi, bỏ token khỏi URL luồng SSE, hiện điểm server trả về | [#83](https://github.com/khanh-vi/sqljudge/issues/83) |
+| Trí | Kỳ thi chưa bắt đầu (kể cả có mật khẩu) không trả danh sách đề qua API; làm cùng #69 | [#84](https://github.com/khanh-vi/sqljudge/issues/84) |
+| Trí | Bỏ giáo viên tạo kỳ thi và admin khỏi bảng xếp hạng | [#85](https://github.com/khanh-vi/sqljudge/issues/85) |
+| Trí | Kỳ thi: máy dùng chung không đăng ký được (lưu "đã đăng ký" theo tài khoản), bằng điểm thì đồng hạng, quyền xem báo cáo bài giống nhau, giảm tải SSE bảng xếp hạng | [#86](https://github.com/khanh-vi/sqljudge/issues/86) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
 | Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
