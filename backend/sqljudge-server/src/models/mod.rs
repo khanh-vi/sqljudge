@@ -218,6 +218,8 @@ pub struct ClassroomAssignmentDto {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_md: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
     pub deadline: String,
     pub problem_count: i32,
     #[serde(default)]

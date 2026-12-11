@@ -89,6 +89,7 @@ pub struct AppState {
     pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
+    pub class_member_joined_at: Arc<RwLock<HashMap<(i64, i64), DateTime<Utc>>>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
     pub class_invite_codes: Arc<RwLock<HashMap<i64, String>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
@@ -138,6 +139,7 @@ impl AppState {
             bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
             class_members: Arc::new(RwLock::new(HashSet::new())),
+            class_member_joined_at: Arc::new(RwLock::new(HashMap::new())),
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
             class_invite_codes: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
@@ -1024,6 +1026,7 @@ impl AppState {
                     description_md: Some(
                         "Hoan thanh cac cau truy van co ban va ket noi bang.".to_string(),
                     ),
+                    created_at: Some((now - chrono::Duration::days(1)).to_rfc3339()),
                     deadline: (now + chrono::Duration::days(7)).to_rfc3339(),
                     problem_count: 3,
                     allow_late: true,
@@ -1065,6 +1068,9 @@ impl AppState {
             let mut members = write_lock(&self.class_members);
             members.insert((101, 3));
             members.insert((101, 4));
+            let mut joined_at = write_lock(&self.class_member_joined_at);
+            joined_at.insert((101, 3), now - chrono::Duration::days(1));
+            joined_at.insert((101, 4), now - chrono::Duration::days(1));
             let mut instructors = write_lock(&self.class_instructors);
             instructors.insert(101, 2);
             let mut invite_codes = write_lock(&self.class_invite_codes);

@@ -1253,35 +1253,6 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
     let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
 
-    // Seed Accepted submissions at now for student_baryuh on problems 1, 2, 3
-    {
-        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
-        let now = chrono::Utc::now();
-        for pid in [1_i64, 2_i64, 3_i64] {
-            subs.push(sqljudge_server::models::SubmissionRecord {
-                id: 900 + pid,
-                user_id: 3,
-                username: "student_baryuh".to_string(),
-                problem_id: pid,
-                problem_code: format!("P{pid}"),
-                problem_title: format!("Problem {pid}"),
-                contest_id: None,
-                dialect: Dialect::Sqlite,
-                source_code: "SELECT 1 FROM Employees".to_string(),
-                ast_fingerprint: None,
-                verdict: fulgor_core::Verdict::Accepted,
-                score: 100,
-                passed_test_count: 1,
-                total_test_count: 1,
-                execution_time_ms: Some(5),
-                error_message: None,
-                diff_payload: None,
-                submitter_ip: None,
-                created_at: now,
-            });
-        }
-    }
-
     let app = create_app(state.clone());
 
     // 1. Member cannot create a classroom -> 403
@@ -1434,11 +1405,39 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         assert_eq!(res.status(), StatusCode::CREATED);
     }
 
-    // Move Lab 2 & Lab 3 deadlines to 1 hour ago so the seeded submissions at `now` are late
+    // Seed Accepted submissions AFTER join & assignment creation (#87), then move Lab 2 & Lab 3
+    // deadlines before those submissions so Lab 2 is late (-20%) and Lab 3 is closed (0%).
+    let sub_time = chrono::Utc::now() + chrono::Duration::seconds(2);
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        for pid in [1_i64, 2_i64, 3_i64] {
+            subs.push(sqljudge_server::models::SubmissionRecord {
+                id: 900 + pid,
+                user_id: 3,
+                username: "student_baryuh".to_string(),
+                problem_id: pid,
+                problem_code: format!("P{pid}"),
+                problem_title: format!("Problem {pid}"),
+                contest_id: None,
+                dialect: Dialect::Sqlite,
+                source_code: "SELECT 1 FROM Employees".to_string(),
+                ast_fingerprint: None,
+                verdict: fulgor_core::Verdict::Accepted,
+                score: 100,
+                passed_test_count: 1,
+                total_test_count: 1,
+                execution_time_ms: Some(5),
+                error_message: None,
+                diff_payload: None,
+                submitter_ip: None,
+                created_at: sub_time,
+            });
+        }
+    }
     {
         let mut classes = sqljudge_server::state::write_lock(&state.classes);
         if let Some(cls) = classes.iter_mut().find(|c| c.code == "IS201.P11") {
-            let past = (now - chrono::Duration::hours(1)).to_rfc3339();
+            let past = (sub_time - chrono::Duration::hours(1)).to_rfc3339();
             if let Some(a2) = cls.assignments.iter_mut().find(|a| a.title.starts_with("Lab 2")) {
                 a2.deadline = past.clone();
             }
@@ -1823,6 +1822,189 @@ async fn class_and_assignment_crud_length_limits_and_past_deadline_guard() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn class_grades_ignore_pre_assignment_and_contest_submissions() {
+    let state = setup_test_state();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // Seed a historical Accepted submission (2 hours before class/assignment exists) on problem 1
+    // and an Accepted contest submission (contest_id = Some(10)) on problem 2.
+    let old_time = chrono::Utc::now() - chrono::Duration::hours(2);
+    let contest_time = chrono::Utc::now() + chrono::Duration::seconds(5);
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9501,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 1,
+            problem_code: "P1".to_string(),
+            problem_title: "Problem 1".to_string(),
+            contest_id: None,
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: old_time,
+        });
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9502,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 2,
+            problem_code: "P2".to_string(),
+            problem_title: "Problem 2".to_string(),
+            contest_id: Some(10),
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: contest_time,
+        });
+    }
+
+    let app = create_app(state.clone());
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "IS201.CUTOFF",
+            "name": "Lop Cutoff #87",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite_code = created["invite_code"].as_str().unwrap().to_string();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CUTOFF/assignments",
+        &teacher,
+        Some(serde_json::json!({
+            "title": "Lab Cutoff",
+            "deadline": (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1, 2]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": invite_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Before submitting again: old submission & contest submission must NOT count (#87)
+    let (status, grades) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF/grades",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = grades.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["solved_problems"], 0);
+    assert_eq!(arr[0]["submissions_count"], 0);
+    assert!(arr[0]["last_submission_at"].is_null());
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 0.0).abs() < 1e-6);
+
+    let (status, detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let probs = detail["assignments"][0]["problems"].as_array().unwrap();
+    assert_eq!(probs[0]["is_solved"], false);
+    assert_eq!(probs[1]["is_solved"], false);
+
+    // After submitting problem 1 post-assignment & post-join (non-contest): counted!
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9503,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 1,
+            problem_code: "P1".to_string(),
+            problem_title: "Problem 1".to_string(),
+            contest_id: None,
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: chrono::Utc::now() + chrono::Duration::seconds(2),
+        });
+    }
+
+    let (status, grades_after) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF/grades",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = grades_after.as_array().unwrap();
+    assert_eq!(arr[0]["solved_problems"], 1);
+    assert_eq!(arr[0]["submissions_count"], 1);
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+
+    let (status, detail_after) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let probs_after = detail_after["assignments"][0]["problems"].as_array().unwrap();
+    assert_eq!(probs_after[0]["is_solved"], true);
+    assert_eq!(probs_after[1]["is_solved"], false);
 }
 
 #[tokio::test]

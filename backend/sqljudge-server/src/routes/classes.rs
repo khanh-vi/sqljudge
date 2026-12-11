@@ -205,6 +205,21 @@ fn validate_assignment_payload(
     Ok((title, desc, deadline))
 }
 
+fn assignment_submission_cutoff(
+    assignment_created_at: Option<&str>,
+    member_joined_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let created = assignment_created_at
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+        .map(|d| d.with_timezone(&Utc));
+    match (created, member_joined_at) {
+        (Some(a), Some(j)) => Some(a.max(j)),
+        (Some(a), None) => Some(a),
+        (None, Some(j)) => Some(j),
+        (None, None) => None,
+    }
+}
+
 fn enrich_in_memory_classroom(
     state: &AppState,
     mut cls: ClassroomDto,
@@ -213,6 +228,7 @@ fn enrich_in_memory_classroom(
 ) -> ClassroomDto {
     let subs = read_lock(&state.submissions);
     let members = read_lock(&state.class_members);
+    let joined_at_map = read_lock(&state.class_member_joined_at);
     let instructors = read_lock(&state.class_instructors);
     let invite_codes = read_lock(&state.class_invite_codes);
     let can_manage = viewer_role.is_admin() || instructors.get(&cls.id) == Some(&viewer_id);
@@ -223,12 +239,14 @@ fn enrich_in_memory_classroom(
     };
     let student_count = members.iter().filter(|(cid, _)| *cid == cls.id).count();
     cls.student_count = i32::try_from(student_count).unwrap_or(0);
+    let viewer_joined_at = joined_at_map.get(&(cls.id, viewer_id)).copied();
 
     let mut distinct_pids = HashSet::new();
     for assignment in &mut cls.assignments {
         let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
+        let cutoff = assignment_submission_cutoff(assignment.created_at.as_deref(), viewer_joined_at);
 
         for prob in &mut assignment.problems {
             distinct_pids.insert(prob.problem_id);
@@ -238,6 +256,8 @@ fn enrich_in_memory_classroom(
                     s.user_id == viewer_id
                         && s.problem_id == prob.problem_id
                         && s.verdict == Verdict::Accepted
+                        && s.contest_id.is_none()
+                        && cutoff.is_none_or(|c| s.created_at >= c)
                 })
                 .map(|s| s.created_at)
                 .min();
@@ -268,6 +288,7 @@ fn compute_in_memory_grades(
     })?;
 
     let members = read_lock(&state.class_members);
+    let joined_at_map = read_lock(&state.class_member_joined_at);
     let users = read_lock(&state.users);
     let subs = read_lock(&state.submissions);
 
@@ -294,18 +315,36 @@ fn compute_in_memory_grades(
 
     let mut out = Vec::with_capacity(member_users.len());
     for user in member_users {
+        let member_joined_at = joined_at_map.get(&(cls.id, user.id)).copied();
         let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+        let mut earliest_cutoff_by_problem: HashMap<i64, Option<DateTime<Utc>>> = HashMap::new();
+
         for assignment in &cls.assignments {
             let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
                 .map(|d| d.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
+            let cutoff =
+                assignment_submission_cutoff(assignment.created_at.as_deref(), member_joined_at);
+
             for prob in &assignment.problems {
+                earliest_cutoff_by_problem
+                    .entry(prob.problem_id)
+                    .and_modify(|existing| {
+                        *existing = match (*existing, cutoff) {
+                            (Some(prev), Some(curr)) => Some(prev.min(curr)),
+                            _ => None,
+                        };
+                    })
+                    .or_insert(cutoff);
+
                 let first_ac = subs
                     .iter()
                     .filter(|s| {
                         s.user_id == user.id
                             && s.problem_id == prob.problem_id
                             && s.verdict == Verdict::Accepted
+                            && s.contest_id.is_none()
+                            && cutoff.is_none_or(|c| s.created_at >= c)
                     })
                     .map(|s| s.created_at)
                     .min();
@@ -351,7 +390,13 @@ fn compute_in_memory_grades(
 
         let matching_subs: Vec<_> = subs
             .iter()
-            .filter(|s| s.user_id == user.id && assigned_pids.contains(&s.problem_id))
+            .filter(|s| {
+                s.user_id == user.id
+                    && s.contest_id.is_none()
+                    && earliest_cutoff_by_problem
+                        .get(&s.problem_id)
+                        .is_some_and(|cutoff| cutoff.is_none_or(|c| s.created_at >= c))
+            })
             .collect();
         let submissions_count = i32::try_from(matching_subs.len()).unwrap_or(0);
         let last_submission_at = matching_subs
@@ -713,6 +758,7 @@ pub async fn delete_class(
     classes.remove(pos);
     drop(classes);
     write_lock(&state.class_members).retain(|(cid, _)| *cid != class_id);
+    write_lock(&state.class_member_joined_at).retain(|(cid, _), _| *cid != class_id);
     write_lock(&state.class_instructors).remove(&class_id);
     write_lock(&state.class_invite_codes).remove(&class_id);
 
@@ -830,6 +876,10 @@ pub async fn join_class(
         let mut members = write_lock(&state.class_members);
         members.insert((cls.id, user.id));
     }
+    {
+        let mut joined_at = write_lock(&state.class_member_joined_at);
+        joined_at.entry((cls.id, user.id)).or_insert_with(Utc::now);
+    }
 
     let enriched = enrich_in_memory_classroom(&state, cls, user.id, user.role);
     Ok(Json(JoinClassResponse {
@@ -929,6 +979,7 @@ pub async fn create_assignment(
         id: next_aid,
         title,
         description_md: desc,
+        created_at: Some(Utc::now().to_rfc3339()),
         deadline: deadline.to_rfc3339(),
         problem_count: i32::try_from(attached.len()).unwrap_or(0),
         allow_late: payload.allow_late,

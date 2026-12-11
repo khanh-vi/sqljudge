@@ -2797,7 +2797,7 @@ impl Database {
 
         let assignment_rows = client
             .query(
-                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct
+                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_at
                  FROM class_assignments
                  WHERE class_id = ANY($1)
                  ORDER BY deadline ASC, id ASC",
@@ -2815,6 +2815,7 @@ impl Database {
             let aid: i64 = row.get(0);
             let cid: i64 = row.get(1);
             let deadline: DateTime<Utc> = row.get(4);
+            let created_at: DateTime<Utc> = row.get(7);
             assignment_ids.push(aid);
             assignment_class_map.insert(aid, cid);
             assignment_dtos.insert(
@@ -2825,6 +2826,7 @@ impl Database {
                         id: aid,
                         title: row.get(2),
                         description_md: row.get(3),
+                        created_at: Some(created_at.to_rfc3339()),
                         deadline: deadline.to_rfc3339(),
                         problem_count: 0,
                         allow_late: row.get(5),
@@ -2841,9 +2843,15 @@ impl Database {
                     "SELECT ap.assignment_id, p.id, p.code, p.slug, p.title, p.difficulty::text, ap.points,
                             (SELECT MIN(s.created_at)
                              FROM submissions s
-                             WHERE s.user_id = $2 AND s.problem_id = p.id AND s.verdict = 'Accepted') AS first_ac
+                             WHERE s.user_id = $2
+                               AND s.problem_id = p.id
+                               AND s.verdict = 'Accepted'
+                               AND s.contest_id IS NULL
+                               AND s.created_at >= GREATEST(ca.created_at, COALESCE(cm.joined_at, ca.created_at))) AS first_ac
                      FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
                      JOIN problems p ON p.id = ap.problem_id
+                     LEFT JOIN class_members cm ON cm.class_id = ca.class_id AND cm.user_id = $2
                      WHERE ap.assignment_id = ANY($1)
                      ORDER BY ap.sort_order ASC, p.id ASC",
                     &[&assignment_ids, &viewer_id],
@@ -3340,11 +3348,11 @@ impl Database {
         }
 
         let penalty = late_penalty_pct.clamp(0, 100);
-        let assignment_id: i64 = tx
+        let inserted_assign = tx
             .query_one(
                 "INSERT INTO class_assignments (class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_by)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 RETURNING id",
+                 RETURNING id, created_at",
                 &[
                     &class_id,
                     &title,
@@ -3356,8 +3364,9 @@ impl Database {
                 ],
             )
             .await
-            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?
-            .get(0);
+            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?;
+        let assignment_id: i64 = inserted_assign.get(0);
+        let created_at: DateTime<Utc> = inserted_assign.get(1);
 
         let mut problems = Vec::with_capacity(problem_ids.len());
         let mut seen = HashSet::new();
@@ -3396,6 +3405,7 @@ impl Database {
             id: assignment_id,
             title: title.to_string(),
             description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
             deadline: deadline.to_rfc3339(),
             problem_count: i32::try_from(problems.len()).unwrap_or(0),
             allow_late,
@@ -3442,7 +3452,7 @@ impl Database {
 
         let existing = client
             .query_opt(
-                "SELECT deadline FROM class_assignments WHERE id = $1 AND class_id = $2",
+                "SELECT deadline, created_at FROM class_assignments WHERE id = $1 AND class_id = $2",
                 &[&assignment_id, &class_id],
             )
             .await
@@ -3453,6 +3463,7 @@ impl Database {
             ))));
         };
         let current_deadline: DateTime<Utc> = existing_row.get(0);
+        let created_at: DateTime<Utc> = existing_row.get(1);
         if deadline != current_deadline && deadline <= Utc::now() {
             return Ok(Err(ClassActionError::BadRequest(
                 "Hạn nộp mới của bài tập phải nằm ở thời điểm trong tương lai.".to_string(),
@@ -3549,6 +3560,7 @@ impl Database {
             id: assignment_id,
             title: title.to_string(),
             description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
             deadline: deadline.to_rfc3339(),
             problem_count: i32::try_from(problems.len()).unwrap_or(0),
             allow_late,
@@ -3654,7 +3666,7 @@ impl Database {
 
         let assigned_rows = client
             .query(
-                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points
+                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points, ca.created_at
                  FROM class_assignments ca
                  JOIN assignment_problems ap ON ap.assignment_id = ca.id
                  WHERE ca.class_id = $1",
@@ -3666,6 +3678,7 @@ impl Database {
         struct AssignedItem {
             problem_id: i64,
             deadline: DateTime<Utc>,
+            created_at: DateTime<Utc>,
             allow_late: bool,
             late_penalty_pct: i32,
             points: i32,
@@ -3678,6 +3691,7 @@ impl Database {
                 allow_late: r.get(2),
                 late_penalty_pct: r.get(3),
                 points: r.get(4),
+                created_at: r.get(5),
             })
             .collect();
 
@@ -3690,7 +3704,7 @@ impl Database {
 
         let member_rows = client
             .query(
-                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name
+                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name, cm.joined_at
                  FROM class_members cm
                  JOIN users u ON u.id = cm.user_id
                  WHERE cm.class_id = $1
@@ -3713,52 +3727,56 @@ impl Database {
             .into_iter()
             .collect();
 
-        let mut first_ac_map: HashMap<(i64, i64), DateTime<Utc>> = HashMap::new();
-        let mut sub_stats_map: HashMap<i64, (i32, Option<DateTime<Utc>>)> = HashMap::new();
-
-        if !problem_ids.is_empty() {
-            let ac_rows = client
+        // Only consider non-contest submissions created on or after the earliest assignment creation (#87).
+        let mut user_problem_subs: HashMap<(i64, i64), Vec<(bool, DateTime<Utc>)>> = HashMap::new();
+        if let Some(earliest_assignment_at) = assigned.iter().map(|a| a.created_at).min() {
+            let sub_rows = client
                 .query(
-                    "SELECT user_id, problem_id, MIN(created_at)
+                    "SELECT user_id, problem_id, (verdict = 'Accepted') AS is_ac, created_at
                      FROM submissions
                      WHERE user_id = ANY($1)
                        AND problem_id = ANY($2)
-                       AND verdict = 'Accepted'
-                     GROUP BY user_id, problem_id",
-                    &[&member_ids, &problem_ids],
+                       AND contest_id IS NULL
+                       AND created_at >= $3",
+                    &[&member_ids, &problem_ids, &earliest_assignment_at],
                 )
                 .await
-                .map_err(|e| format!("Query accepted submissions failed: {e}"))?;
+                .map_err(|e| format!("Query class submissions failed: {e}"))?;
 
-            for r in ac_rows {
-                first_ac_map.insert((r.get(0), r.get(1)), r.get(2));
-            }
-
-            let stat_rows = client
-                .query(
-                    "SELECT user_id, COUNT(*)::bigint, MAX(created_at)
-                     FROM submissions
-                     WHERE user_id = ANY($1) AND problem_id = ANY($2)
-                     GROUP BY user_id",
-                    &[&member_ids, &problem_ids],
-                )
-                .await
-                .map_err(|e| format!("Query submission stats failed: {e}"))?;
-
-            for r in stat_rows {
-                sub_stats_map.insert(
-                    r.get(0),
-                    (i32::try_from(r.get::<_, i64>(1)).unwrap_or(0), r.get(2)),
-                );
+            for r in sub_rows {
+                user_problem_subs
+                    .entry((r.get(0), r.get(1)))
+                    .or_default()
+                    .push((r.get(2), r.get(3)));
             }
         }
 
         let mut out = Vec::with_capacity(member_rows.len());
         for r in member_rows {
             let uid: i64 = r.get(0);
+            let joined_at: DateTime<Utc> = r.get(3);
             let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+            let mut earliest_cutoff_by_problem: HashMap<i64, DateTime<Utc>> = HashMap::new();
+
             for item in &assigned {
-                let first_ac = first_ac_map.get(&(uid, item.problem_id)).copied();
+                let cutoff = item.created_at.max(joined_at);
+                earliest_cutoff_by_problem
+                    .entry(item.problem_id)
+                    .and_modify(|existing| {
+                        if cutoff < *existing {
+                            *existing = cutoff;
+                        }
+                    })
+                    .or_insert(cutoff);
+
+                let first_ac = user_problem_subs
+                    .get(&(uid, item.problem_id))
+                    .and_then(|list| {
+                        list.iter()
+                            .filter(|(is_ac, ts)| *is_ac && *ts >= cutoff)
+                            .map(|(_, ts)| *ts)
+                            .min()
+                    });
                 let (earned, solved, _) = score_assignment_problem(
                     first_ac,
                     item.deadline,
@@ -3798,8 +3816,20 @@ impl Database {
                 0.0
             };
 
-            let (submissions_count, last_sub) =
-                sub_stats_map.get(&uid).copied().unwrap_or((0, None));
+            let mut submissions_count_usize = 0usize;
+            let mut last_sub: Option<DateTime<Utc>> = None;
+            for (pid, cutoff) in &earliest_cutoff_by_problem {
+                if let Some(list) = user_problem_subs.get(&(uid, *pid)) {
+                    for (_, ts) in list.iter().filter(|(_, ts)| ts >= cutoff) {
+                        submissions_count_usize += 1;
+                        last_sub = Some(match last_sub {
+                            Some(prev) => prev.max(*ts),
+                            None => *ts,
+                        });
+                    }
+                }
+            }
+            let submissions_count = i32::try_from(submissions_count_usize).unwrap_or(0);
             out.push(StudentGradeDto {
                 student_code: r.get(1),
                 full_name: r.get(2),
