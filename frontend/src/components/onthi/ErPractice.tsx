@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { CircleCheck, CircleX, Diamond, FileText, CircleHelp, LayoutGrid, ListChecks, Maximize, Minus, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { Markdown } from '@/components/Markdown';
+import { Splitter, useStoredSize } from '@/components/Splitter';
 import {
   ErParseError,
   displayName,
@@ -59,6 +60,8 @@ export function ErPractice() {
   const [leftTab, setLeftTab] = React.useState<'de' | 'ky-hieu'>('de');
   const [outTab, setOutTab] = React.useState<'kiem-tra' | 'quan-he' | 'van-ban'>('kiem-tra');
   const [grade, setGrade] = React.useState<ErGrade | null>(null);
+  const [leftW, setLeftW] = useStoredSize('er-rong-trai');
+  const [rightW, setRightW] = useStoredSize('er-rong-phai');
 
   // Lịch sử để hoàn tác / làm lại. Giữ trong ref để không phải vẽ lại cả trang mỗi lần ghi;
   // histVer chỉ để nút Hoàn tác / Làm lại cập nhật trạng thái bật / tắt.
@@ -231,7 +234,7 @@ export function ErPractice() {
   const selected = sel ? (sel.kind === 'entity' ? model.entities.find((e) => e.id === sel.id) : model.rels.find((r) => r.id === sel.id)) : undefined;
 
   return (
-    <div className="er-ws">
+    <div className="er-ws" style={{ '--er-left': leftW ? `${leftW}px` : undefined, '--er-right': rightW ? `${rightW}px` : undefined } as React.CSSProperties}>
       <section className="er-left">
         <div className="er-picker" role="tablist" aria-label="Chọn đề">
           <button type="button" className={`ra-pick${!exercise ? ' active' : ''}`} onClick={() => go(null)}>
@@ -273,6 +276,8 @@ export function ErPractice() {
           )}
         </div>
       </section>
+
+      <Splitter target="prev" size={leftW} onResize={setLeftW} min={200} maxRatio={0.4} label="Đổi độ rộng khung đề" />
 
       <section className="er-center">
         <div className="er-toolbar">
@@ -321,6 +326,8 @@ export function ErPractice() {
         </div>
         <ErCanvas model={model} sel={sel} onSelect={setSel} onMoveStart={beginMove} onMove={move} onMoveEnd={commitMove} onAddEntity={addEntity} />
       </section>
+
+      <Splitter target="next" size={rightW} onResize={setRightW} min={300} maxRatio={0.45} label="Đổi độ rộng khung kiểm tra" />
 
       <section className="er-right">
         {selected && (
