@@ -25,7 +25,7 @@ Tình trạng ngày 11/12, sau mốc chốt tính năng 5/12 ([repo](https://git
   - Trang gồm danh sách ca, sổ điểm, diễn biến các lần nộp (ai nộp, đúng/sai, giống bài trùng bao nhiêu phần trăm, cách nhau bao lâu) và hai câu lệnh đặt cạnh nhau. Giảng viên đánh dấu "Cần gặp sinh viên" hoặc "Không vấn đề".
   - Dữ liệu demo: `python scripts/seed_demo.py --copy-case --skip-class` tạo một ca chép bài thật ở đề QLGV-05 (nộp qua API, chấm trên SQL Server). Trên máy, kỳ thi `it004-thuc-hanh-demo` có đúng 1 ca nghi vấn cao, 5 ca trùng lời giải mẫu xếp thấp.
   - Giới hạn: kết luận của giảng viên mới lưu trên trình duyệt; chưa bắt được bài chép có sửa logic (đổi thứ tự cột, thêm điều kiện) vì chỉ so khớp sau khi chuẩn hoá.
-- **Ôn thi lý thuyết** (KVi, nhánh `onthi/thu-vien`, sắp mở PR): trang `/on-thi` cho sinh viên ôn đại số quan hệ và phụ thuộc hàm.
+- **Ôn thi lý thuyết** (KVi, nhánh `onthi/ve-er` gồm cả `onthi/thu-vien`, sắp mở PR): trang `/on-thi` cho sinh viên ôn đại số quan hệ, phụ thuộc hàm và vẽ sơ đồ ER.
   - **Đã xong:**
     - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
     - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
@@ -33,10 +33,13 @@ Tình trạng ngày 11/12, sau mốc chốt tính năng 5/12 ([repo](https://git
       - phần đại số quan hệ có sân tập, 7 đề và nộp bài chấm thật trên SQL Server;
       - phần phụ thuộc hàm có 4 dạng bài, tự nhập đề và xem lời giải từng bước.
     - 7 đề đại số quan hệ trên QLGV (`qlgv-ds01` … `qlgv-ds07`, tag `dai-so-quan-he`). Trang Làm bài của các đề này có link sang `/on-thi`.
+    - Vẽ sơ đồ ER theo ký hiệu Chen (`frontend/src/lib/er.ts`, `ErPractice.tsx`): kéo thả, hoàn tác / làm lại, zoom, gõ dạng văn bản, tự chuyển sang lược đồ quan hệ, chấm so với đáp án. 8 đề ER01…ER08 ([#61](https://github.com/khanh-vi/sqljudge/issues/61)); đề và chấm hiện nằm ở giao diện, chuyển lên server ở #60.
+    - Splitter đổi kích thước khung ở trang Làm bài và trang Ôn thi.
   - **Đã kiểm tra trên máy:**
     - `check_problem_bank.py` đạt cả 7 đề.
     - Nộp 28 trường hợp bằng `sv_demo_01`, kết quả đều đúng như dự kiến, gồm: không dùng phép gán, chuỗi 63 phép gán, phép chia, outer join, các phép sai cố ý.
     - Bài quá 64 KB bị giao diện chặn trước khi gửi.
+    - Sơ đồ ER: 60 kiểm tra (`tests/er.test.ts`), mỗi đề có đáp án tự chấm 100% và một bài sai thường gặp bị bắt đúng chỗ.
     - `npm test` và typecheck đạt.
 - **Triển khai:** giao diện <https://sqljudge-98ne.vercel.app> (Vercel, tài khoản KVi, chỉ deploy nhánh `main`; chỉ giữ một project Vercel). Server <https://sqljudge.onrender.com> (Render, tài khoản Huy), `/ready` báo Neon và Azure SQL đều sẵn sàng. **Ngày 11/12 server trên Render vẫn chạy code trước 7/12** (13 đề, chưa có API lớp học), tức chưa có các PR #47–#50; cần deploy lại `main` trước demo.
 - **GitHub:** không bật branch protection (repo private ở gói Free không hỗ trợ, [#42](https://github.com/khanh-vi/sqljudge/issues/42)). Nhóm giữ quy ước: mọi thay đổi vào `main` qua PR.
@@ -55,7 +58,6 @@ Việc còn lại trước demo 14/12:
 | Trí | Lưu kết quả ôn thi (phụ thuộc hàm, sơ đồ ER) và bộ đề cố định (cần API); phần ER làm sau #60; làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
 | Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
 | Huy, Thịnh | Đưa đề ER vào `problem-bank/er/`, chấm ER trên server (Huy), thêm loại đề ER vào trang soạn đề (Thịnh); làm sau PR `onthi/ve-er` | [#60](https://github.com/khanh-vi/sqljudge/issues/60) |
-| Thịnh | Thêm khoảng 6 đề vẽ sơ đồ ER | [#61](https://github.com/khanh-vi/sqljudge/issues/61) |
 | Thịnh | Trang Làm bài hiện lại các lần nộp của mình (AC và chưa AC), tự nạp bài AC gần nhất khi mở đề; server thêm lọc bài nộp theo đề | [#58](https://github.com/khanh-vi/sqljudge/issues/58) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
