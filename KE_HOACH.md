@@ -25,7 +25,7 @@ Tình trạng ngày 11/12, sau mốc chốt tính năng 5/12 ([repo](https://git
   - Trang gồm danh sách ca, sổ điểm, diễn biến các lần nộp (ai nộp, đúng/sai, giống bài trùng bao nhiêu phần trăm, cách nhau bao lâu) và hai câu lệnh đặt cạnh nhau. Giảng viên đánh dấu "Cần gặp sinh viên" hoặc "Không vấn đề".
   - Dữ liệu demo: `python scripts/seed_demo.py --copy-case --skip-class` tạo một ca chép bài thật ở đề QLGV-05 (nộp qua API, chấm trên SQL Server). Trên máy, kỳ thi `it004-thuc-hanh-demo` có đúng 1 ca nghi vấn cao, 5 ca trùng lời giải mẫu xếp thấp.
   - Giới hạn: kết luận của giảng viên mới lưu trên trình duyệt; chưa bắt được bài chép có sửa logic (đổi thứ tự cột, thêm điều kiện) vì chỉ so khớp sau khi chuẩn hoá.
-- **Ôn thi lý thuyết** (KVi, nhánh `onthi/ve-er` gồm cả `onthi/thu-vien`, sắp mở PR): trang `/on-thi` cho sinh viên ôn đại số quan hệ, phụ thuộc hàm và vẽ sơ đồ ER.
+- **Ôn thi lý thuyết** (KVi, đã merge vào `main` qua PR #57, #65, #66): trang `/on-thi` cho sinh viên ôn đại số quan hệ, phụ thuộc hàm và vẽ sơ đồ ER.
   - **Đã xong:**
     - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
     - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
@@ -48,17 +48,26 @@ Việc còn lại trước demo 14/12:
 
 | Người | Việc | Issue |
 | --- | --- | --- |
-| KVi | Mở PR Ôn thi (`onthi/thu-vien`, đã merge `main` vào) | |
 | Huy | Review PR Ôn thi; deploy `main` mới nhất lên Render và tìm lý do Render không tự deploy khi merge; sau deploy phải thấy 27 đề | [#53](https://github.com/khanh-vi/sqljudge/issues/53) |
 | Huy | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai, chạy lại `check_problem_bank.py` cho mọi đề QLGV | [#54](https://github.com/khanh-vi/sqljudge/issues/54) |
 | Huy | Kiểm chứng hạn mức miễn phí Azure SQL (metric "Free amount remaining") | |
-| Huy | Gộp tag `except` vào danh mục chủ đề (`tags.rs`), xem xét đưa `dai-so-quan-he` thành chủ đề; làm sau khi PR Ôn thi merge | [#59](https://github.com/khanh-vi/sqljudge/issues/59) |
+| Huy | Gộp tag `except` vào danh mục chủ đề (`tags.rs`), xem xét đưa `dai-so-quan-he` thành chủ đề; PR Ôn thi đã merge nên làm được ngay | [#59](https://github.com/khanh-vi/sqljudge/issues/59) |
 | Trí | Kiểm tra bản nhóm trên mạng sau khi deploy: đăng nhập, nộp T-SQL, `test_persistence.py` trên `sqljudge.onrender.com`; sửa [trien-khai.md](docs/trien-khai.md) ghi đúng bản nhóm | [#31](https://github.com/khanh-vi/sqljudge/issues/31) |
 | Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
 | Trí | Lưu kết quả ôn thi (phụ thuộc hàm, sơ đồ ER) và bộ đề cố định (cần API); phần ER làm sau #60; làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
 | Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
-| Huy, Thịnh | Đưa đề ER vào `problem-bank/er/`, chấm ER trên server (Huy), thêm loại đề ER vào trang soạn đề (Thịnh); làm sau PR `onthi/ve-er` | [#60](https://github.com/khanh-vi/sqljudge/issues/60) |
+| Huy, Thịnh | Đưa đề ER vào `problem-bank/er/`, chấm ER trên server (Huy), thêm loại đề ER vào trang soạn đề (Thịnh) | [#60](https://github.com/khanh-vi/sqljudge/issues/60) |
 | Thịnh | Trang Làm bài hiện lại các lần nộp của mình (AC và chưa AC), tự nạp bài AC gần nhất khi mở đề; server thêm lọc bài nộp theo đề | [#58](https://github.com/khanh-vi/sqljudge/issues/58) |
+| Thịnh | Soạn đề: lưu lại môi trường báo lỗi 500 khi đề đã có bài nộp sai | [#67](https://github.com/khanh-vi/sqljudge/issues/67) |
+| Huy, Thịnh | Lời giải mẫu hỏng vẫn lưu được đề, sinh viên bị chấm WrongAnswer oan: Huy sửa phần chấm, Thịnh bắt chạy kiểm tra khi lưu | [#68](https://github.com/khanh-vi/sqljudge/issues/68) |
+| Thịnh | Soạn đề: đề mới hiện ngay cho sinh viên, thêm trạng thái Nháp / Công khai và nút ẩn đề | [#69](https://github.com/khanh-vi/sqljudge/issues/69) |
+| Thịnh | Soạn đề: chỉ người tạo hoặc admin được sửa đề và môi trường; `PUT` slug chưa có trả 404; sửa môi trường thì kiểm tra lại các đề đang dùng | [#70](https://github.com/khanh-vi/sqljudge/issues/70) |
+| Thịnh | Soạn đề: chỉ nhận tag trong danh mục chủ đề (`date-time`, `division`); làm cùng #59 | [#71](https://github.com/khanh-vi/sqljudge/issues/71) |
+| Thịnh | Soạn đề: các lỗi nhỏ (mã đề tiếng Việt, kết quả kiểm tra cũ, bài sai trống, thông báo tiếng Anh) | [#72](https://github.com/khanh-vi/sqljudge/issues/72) |
+| Trí | Kỳ thi: thêm sửa và ẩn/xoá kỳ thi đã tạo | [#73](https://github.com/khanh-vi/sqljudge/issues/73) |
+| Trí | Tạo kỳ thi: bỏ ô giả (bài giống nhau, hỏi đáp), mật khẩu có dấu cách, mã lớp phân biệt hoa thường, chặn kỳ thi đã qua, lỗi 500 khi quá dài | [#74](https://github.com/khanh-vi/sqljudge/issues/74) |
+| Thịnh, Trí | Lớp học: vào lớp bằng mã mời thay vì mã lớp đoán được; chỉ giáo viên của lớp mới gắn kỳ thi vào lớp đó | [#75](https://github.com/khanh-vi/sqljudge/issues/75) |
+| Thịnh | Lớp học: thêm sửa/xoá lớp và bài tập; học kỳ dài báo lỗi 500; chặn giao bài quá hạn | [#76](https://github.com/khanh-vi/sqljudge/issues/76) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
 | Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
@@ -67,7 +76,7 @@ Việc còn lại trước demo 14/12:
 | KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
 | KVi | Thêm luồng "giảng viên rà soát bài giống nhau" và luồng Ôn thi vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
 | KVi | Chạy danh sách kiểm tra trên bản trên mạng, dùng làm trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
-| KVi | Mở PR vẽ sơ đồ ER + splitter (`onthi/ve-er`), nhờ Trí review phần `Workspace.tsx`; merge trước #58 để tránh conflict | |
+| Huy | (Chưa gấp, làm sau demo) Đăng ký: trùng email hoặc MSSV báo lỗi 500, thiếu kiểm tra độ dài và định dạng | [#77](https://github.com/khanh-vi/sqljudge/issues/77) |
 
 ## Phân công
 
