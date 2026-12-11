@@ -49,6 +49,7 @@ Việc còn lại trước demo 14/12:
 | Huy | Review PR Ôn thi; deploy `main` mới nhất lên Render và tìm lý do Render không tự deploy khi merge; sau deploy phải thấy 27 đề | [#53](https://github.com/khanh-vi/sqljudge/issues/53) |
 | Huy | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai, chạy lại `check_problem_bank.py` cho mọi đề QLGV | [#54](https://github.com/khanh-vi/sqljudge/issues/54) |
 | Huy | Kiểm chứng hạn mức miễn phí Azure SQL (metric "Free amount remaining") | |
+| Huy | Gộp tag `except` vào danh mục chủ đề (`tags.rs`), xem xét đưa `dai-so-quan-he` thành chủ đề; làm sau khi PR Ôn thi merge | [#59](https://github.com/khanh-vi/sqljudge/issues/59) |
 | Trí | Kiểm tra bản nhóm trên mạng sau khi deploy: đăng nhập, nộp T-SQL, `test_persistence.py` trên `sqljudge.onrender.com`; sửa [trien-khai.md](docs/trien-khai.md) ghi đúng bản nhóm | [#31](https://github.com/khanh-vi/sqljudge/issues/31) |
 | Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
 | Trí | Lưu kết quả và bộ đề cố định cho phần phụ thuộc hàm (cần API); làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
