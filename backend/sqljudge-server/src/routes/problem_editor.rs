@@ -444,25 +444,50 @@ fn upsert_environment_in_memory(
         },
     );
 
+    let keep_namespaces: HashSet<&str> = compiled
+        .datasets
+        .iter()
+        .map(|d| d.schema_namespace.as_str())
+        .collect();
     datasets.retain(|d| {
-        !(d.environment_id == env_id && d.schema_namespace.starts_with(CUSTOM_NAMESPACE_PREFIX))
+        !(d.environment_id == env_id
+            && d.dialect == BANK_DIALECT
+            && d.schema_namespace.starts_with(CUSTOM_NAMESPACE_PREFIX)
+            && !keep_namespaces.contains(d.schema_namespace.as_str()))
     });
-    let base_ds_id = datasets.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+
+    let mut next_new_id = datasets.iter().map(|d| d.id).max().unwrap_or(0) + 1;
     let mut ds_summaries = Vec::with_capacity(compiled.datasets.len());
-    for (next_ds_id, ds) in (base_ds_id..).zip(&compiled.datasets) {
-        datasets.push(ProblemDatasetRecord {
-            id: next_ds_id,
-            environment_id: env_id,
-            dialect: BANK_DIALECT,
-            dataset_name: ds.name.clone(),
-            schema_namespace: ds.schema_namespace.clone(),
-            is_public: ds.is_public,
-            weight_score: ds.weight_score,
-            ddl_script: ds.ddl_script.clone(),
-            seed_script: ds.seed_script.clone(),
-        });
+    for ds in &compiled.datasets {
+        let ds_id = if let Some(existing_ds) = datasets.iter_mut().find(|d| {
+            d.environment_id == env_id
+                && d.dialect == BANK_DIALECT
+                && d.schema_namespace == ds.schema_namespace
+        }) {
+            existing_ds.dataset_name.clone_from(&ds.name);
+            existing_ds.is_public = ds.is_public;
+            existing_ds.weight_score = ds.weight_score;
+            existing_ds.ddl_script.clone_from(&ds.ddl_script);
+            existing_ds.seed_script.clone_from(&ds.seed_script);
+            existing_ds.id
+        } else {
+            let id = next_new_id;
+            next_new_id += 1;
+            datasets.push(ProblemDatasetRecord {
+                id,
+                environment_id: env_id,
+                dialect: BANK_DIALECT,
+                dataset_name: ds.name.clone(),
+                schema_namespace: ds.schema_namespace.clone(),
+                is_public: ds.is_public,
+                weight_score: ds.weight_score,
+                ddl_script: ds.ddl_script.clone(),
+                seed_script: ds.seed_script.clone(),
+            });
+            id
+        };
         ds_summaries.push(DatasetSummaryDto {
-            id: next_ds_id,
+            id: ds_id,
             dataset_name: ds.name.clone(),
             is_public: ds.is_public,
             weight_score: ds.weight_score,

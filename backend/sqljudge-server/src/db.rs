@@ -22,6 +22,8 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
+const DATASET_FK_SQL: &str =
+    include_str!("../../../migrations/0004_dataset_fk_on_delete_set_null.sql");
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -362,6 +364,10 @@ impl Database {
             .batch_execute(PROBLEM_WRONG_SOLUTIONS_SQL)
             .await
             .map_err(|e| format!("Failed to apply problem_wrong_solutions migration: {e}"))?;
+        client
+            .batch_execute(DATASET_FK_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply dataset_fk migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -1522,21 +1528,49 @@ impl Database {
             .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?
             .get(0);
 
-        tx.execute(
-            "DELETE FROM environment_datasets
-             WHERE environment_id = $1 AND schema_namespace LIKE 'custom!_%' ESCAPE '!'",
-            &[&env_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to replace custom datasets: {e}"))?;
-
         let dialect = BANK_DIALECT.as_str();
+        let keep_namespaces: Vec<&str> = env
+            .datasets
+            .iter()
+            .map(|ds| ds.schema_namespace.as_str())
+            .collect();
+
+        if keep_namespaces.is_empty() {
+            tx.execute(
+                "DELETE FROM environment_datasets
+                 WHERE environment_id = $1
+                   AND dialect = $2::text::sql_dialect
+                   AND schema_namespace LIKE 'custom!_%' ESCAPE '!'",
+                &[&env_id, &dialect],
+            )
+            .await
+            .map_err(|e| format!("Failed to prune custom datasets: {e}"))?;
+        } else {
+            tx.execute(
+                "DELETE FROM environment_datasets
+                 WHERE environment_id = $1
+                   AND dialect = $2::text::sql_dialect
+                   AND schema_namespace LIKE 'custom!_%' ESCAPE '!'
+                   AND NOT (schema_namespace = ANY($3))",
+                &[&env_id, &dialect, &keep_namespaces],
+            )
+            .await
+            .map_err(|e| format!("Failed to prune removed custom datasets: {e}"))?;
+        }
+
         let mut datasets = Vec::with_capacity(env.datasets.len());
         for ds in &env.datasets {
             let ds_id: i64 = tx
                 .query_one(
                     "INSERT INTO environment_datasets (environment_id, dialect, dataset_name, schema_namespace, is_public, weight_score, ddl_script, seed_script)
                      VALUES ($1, $2::text::sql_dialect, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (dialect, schema_namespace) DO UPDATE SET
+                         environment_id = EXCLUDED.environment_id,
+                         dataset_name = EXCLUDED.dataset_name,
+                         is_public = EXCLUDED.is_public,
+                         weight_score = EXCLUDED.weight_score,
+                         ddl_script = EXCLUDED.ddl_script,
+                         seed_script = EXCLUDED.seed_script
                      RETURNING id",
                     &[
                         &env_id,
@@ -1550,7 +1584,7 @@ impl Database {
                     ],
                 )
                 .await
-                .map_err(|e| format!("Failed to insert dataset '{}': {e}", ds.name))?
+                .map_err(|e| format!("Failed to save dataset '{}': {e}", ds.name))?
                 .get(0);
             datasets.push(DatasetSummaryDto {
                 id: ds_id,

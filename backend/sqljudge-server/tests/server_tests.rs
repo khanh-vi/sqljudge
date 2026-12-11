@@ -1845,6 +1845,62 @@ async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_pos
     assert_eq!(json["title"], "De custom 1 (PUT)");
 }
 
+#[tokio::test]
+async fn custom_environment_update_preserves_dataset_ids() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH02', 'Tran Thi B');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created_ids: Vec<i64> = created["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(created_ids.len(), 2);
+
+    let (status, updated) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang v2",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(60));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH09', 'Le Van C');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let updated_ids: Vec<i64> = updated["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(updated_ids, created_ids);
+}
+
 // ---------------------------------------------------------------------------
 // Contest validation and submission gate
 // ---------------------------------------------------------------------------
