@@ -101,6 +101,7 @@ function ProblemEditorInner() {
   const [forbiddenText, setForbiddenText] = React.useState('');
   const [statementMd, setStatementMd] = React.useState('');
   const [hintMd, setHintMd] = React.useState('');
+  const [editorialMd, setEditorialMd] = React.useState('');
   const [solutionSql, setSolutionSql] = React.useState('');
   const [checkQuery, setCheckQuery] = React.useState('');
   const [wrongSolutions, setWrongSolutions] = React.useState<WrongSolutionItem[]>([
@@ -153,6 +154,7 @@ function ProblemEditorInner() {
         setForbiddenText('');
         setStatementMd('');
         setHintMd('');
+        setEditorialMd('');
         setSolutionSql('');
         setCheckQuery('');
         setWrongSolutions([{ name: 'sai-dieu-kien', sql_code: '' }]);
@@ -186,6 +188,7 @@ function ProblemEditorInner() {
         setForbiddenText(detail.forbidden_ast_keywords.join(', '));
         setStatementMd(detail.statement_md);
         setHintMd(detail.hint_md ?? '');
+        setEditorialMd(detail.editorial_md ?? '');
         setSolutionSql(detail.solution_sql);
         setCheckQuery(detail.check_query ?? '');
         setWrongSolutions(
@@ -246,6 +249,21 @@ function ProblemEditorInner() {
     };
   }, [provider, role, sessionUserId, initialSlug, loadProblemIntoForm]);
 
+  // Clear stale verification output whenever grading-relevant fields change (#72).
+  React.useEffect(() => {
+    setVerifyResult(null);
+  }, [
+    environmentSlug,
+    mode,
+    strictOrder,
+    floatEpsilon,
+    timeLimitMs,
+    forbiddenText,
+    solutionSql,
+    checkQuery,
+    wrongSolutions,
+  ]);
+
   React.useEffect(() => {
     if (editingSlug) return;
     const customEnvs = environments.filter((e) => Boolean(e.is_custom));
@@ -281,6 +299,7 @@ function ProblemEditorInner() {
     mode,
     statement_md: statementMd.trim(),
     hint_md: hintMd.trim() || undefined,
+    editorial_md: editorialMd.trim() || undefined,
     strict_order: strictOrder,
     float_epsilon: Number(floatEpsilon),
     time_limit_ms: Number(timeLimitMs),
@@ -297,9 +316,22 @@ function ProblemEditorInner() {
     is_visible: isVisible,
   });
 
+  const findHalfEmptyWrongSolution = (): number =>
+    wrongSolutions.findIndex(
+      (w) => Boolean(w.name.trim()) !== Boolean(w.sql_code.trim())
+    );
+
   const handleVerify = async () => {
     if (!environmentSlug) {
       setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
+      return;
+    }
+    const halfIdx = findHalfEmptyWrongSolution();
+    if (halfIdx >= 0) {
+      setStatusMsg({
+        ok: false,
+        text: `Bài sai mẫu #${halfIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
       return;
     }
     setVerifying(true);
@@ -315,7 +347,7 @@ function ProblemEditorInner() {
           ? res.sandbox_executed
             ? 'Lời giải mẫu chạy đúng trên mọi bộ dữ liệu và bắt được toàn bộ bài sai mẫu.'
             : 'Kiểm tra cú pháp & AST hợp lệ.'
-          : 'Có bài sai mẫu chưa bị bắt hoặc có cảnh báo cần xem lại phía dưới.',
+          : 'Có bài sai mẫu chưa bị bắt, bị lỗi cú pháp hoặc có cảnh báo cần xem lại phía dưới.',
       });
     } catch (err) {
       setStatusMsg({
@@ -338,6 +370,14 @@ function ProblemEditorInner() {
     }
     if (!environmentSlug) {
       setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
+      return;
+    }
+    const halfIdx = findHalfEmptyWrongSolution();
+    if (halfIdx >= 0) {
+      setStatusMsg({
+        ok: false,
+        text: `Bài sai mẫu #${halfIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
       return;
     }
     setSaving(true);
@@ -447,6 +487,16 @@ function ProblemEditorInner() {
 
   const handleSaveEnv = async (e: React.FormEvent) => {
     e.preventDefault();
+    const badPatchIdx = hiddenPatches.findIndex(
+      (h) => Boolean(h.name.trim()) !== Boolean(h.sql.trim())
+    );
+    if (badPatchIdx >= 0) {
+      setEnvMsg({
+        ok: false,
+        text: `Bản vá ẩn #${badPatchIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
+      return;
+    }
     setSavingEnv(true);
     setEnvMsg(null);
     setEnvAffectedProblems([]);
@@ -458,7 +508,7 @@ function ProblemEditorInner() {
         schema_sql: schemaSql,
         data_sql: dataSql,
         constraints_sql: constraintsSql.trim() || undefined,
-        hidden_patches: hiddenPatches.filter((h) => h.sql.trim()),
+        hidden_patches: hiddenPatches.filter((h) => h.name.trim() && h.sql.trim()),
       };
       const saved = editingEnvSlug
         ? await provider.updateEnvironment(editingEnvSlug, envInput)
@@ -770,6 +820,17 @@ function ProblemEditorInner() {
                   </div>
                 </div>
 
+                <div className="field">
+                  <label htmlFor="p_editorial">Lời giải chi tiết (editorial.md — tùy chọn)</label>
+                  <textarea
+                    id="p_editorial"
+                    rows={4}
+                    value={editorialMd}
+                    onChange={(e) => setEditorialMd(e.target.value)}
+                    placeholder="Giải thích hướng giải hoặc câu SQL chuẩn (chỉ hiện với sinh viên đã giải đúng)..."
+                  />
+                </div>
+
                 <div className="form-row">
                   <div className="field field-check" style={{ alignSelf: 'center' }}>
                     <label>
@@ -1053,7 +1114,11 @@ function ProblemEditorInner() {
                             <tr key={i}>
                               <td className="mono">{w.name}</td>
                               <td>
-                                {w.caught ? (
+                                {w.verdict === 'SyntaxError' ? (
+                                  <span className="badge badge-bad" style={{ display: 'inline-flex', gap: '.25rem', alignItems: 'center' }}>
+                                    <XCircle style={{ width: 14, height: 14 }} /> Lỗi cú pháp
+                                  </span>
+                                ) : w.caught ? (
                                   <span className="badge badge-ok" style={{ display: 'inline-flex', gap: '.25rem', alignItems: 'center' }}>
                                     <CheckCircle2 style={{ width: 14, height: 14 }} /> Đã bắt được
                                   </span>

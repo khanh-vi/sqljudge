@@ -1955,8 +1955,14 @@ async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() 
         .iter()
         .any(|p| p["slug"] == "draft-01-secret"));
 
-    let (status, _) =
-        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &student, None).await;
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, _) = send_json(
@@ -1993,8 +1999,14 @@ async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() 
         .iter()
         .any(|p| p["slug"] == "draft-01-secret" && p["is_visible"] == false));
 
-    let (status, teacher_detail) =
-        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &teacher, None).await;
+    let (status, teacher_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &teacher,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         teacher_detail["editorial_md"],
@@ -2013,8 +2025,14 @@ async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(vis_res["is_visible"], true);
 
-    let (status, student_detail) =
-        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &student, None).await;
+    let (status, student_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert!(student_detail["editorial_md"].is_null());
 
@@ -2273,6 +2291,114 @@ async fn problem_tags_validate_against_canonical_catalog() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(ok_tag_res["tags"], serde_json::json!(["date", "division"]));
+}
+
+#[tokio::test]
+async fn problem_editor_validation_unicode_code_half_empty_syntax_wrong_and_env_auth() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    // Unauthenticated GET /api/v1/environments must be rejected with 401
+    let (status, _) = send_json(&app, "GET", "/api/v1/environments", "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Half-empty hidden patch -> 400 INVALID_HIDDEN_PATCH
+    let (status, bad_patch) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-half-patch",
+            "name": "Env Half",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);",
+            "hidden_patches": [{ "name": "patch-rong", "sql": "   " }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_patch["error_code"], "INVALID_HIDDEN_PATCH");
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-vi-code",
+            "name": "Env Unicode",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 28-character Vietnamese code (> 30 UTF-8 bytes) must be accepted (#72)
+    let (status, vi_code_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU",
+            "slug": "de-thi-cuoi-ky-csdl",
+            "title": "De thi cuoi ky",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(vi_code_res["code"], "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU");
+
+    // Half-empty wrong solution -> 400 INVALID_WRONG_SOLUTION
+    let (status, bad_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-02",
+            "slug": "vi-02-bad-wrong",
+            "title": "Bad wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "khong-co-sql", "sql_code": "" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_wrong["error_code"], "INVALID_WRONG_SOLUTION");
+
+    // Wrong solution with SQL syntax error is NOT counted as caught (#72)
+    let (status, syntax_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-03",
+            "slug": "vi-03-syntax-wrong",
+            "title": "Syntax wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "sai-cu-phap", "sql_code": "SELECT FROM WHERE;" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(syntax_wrong["valid"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["caught"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["verdict"], "SyntaxError");
 }
 
 // ---------------------------------------------------------------------------

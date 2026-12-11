@@ -7,13 +7,14 @@ use axum::{
 };
 use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{
-    ColumnNameMode, DatasetSpec, ProblemMode, ProblemSpec, ReferenceOutput, UserRole, Verdict,
+    ColumnNameMode, DatasetSpec, FulgorError, ProblemMode, ProblemSpec, ReferenceOutput, UserRole,
+    Verdict,
 };
 use fulgor_judge::{execute_sandbox, generate_reference, DatasetScripts, Namespace};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use crate::auth::SubadminUser;
+use crate::auth::{AuthUser, SubadminUser};
 use crate::db::tag_display_name;
 use crate::errors::{api_error, ApiError};
 use crate::models::{
@@ -150,6 +151,11 @@ fn db_err(message: String) -> ApiError {
     api_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", message)
 }
 
+fn vi_sql_error(raw: &str) -> String {
+    raw.replace("Security policy violation:", "Vi phạm chính sách bảo mật:")
+        .replace("SQL syntax error:", "Lỗi cú pháp SQL:")
+}
+
 fn parse_mode_input(raw: &str) -> Result<ProblemMode, ApiError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "query" | "query_only" => Ok(ProblemMode::QueryOnly),
@@ -157,7 +163,9 @@ fn parse_mode_input(raw: &str) -> Result<ProblemMode, ApiError> {
         other => Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PROBLEM_MODE",
-            format!("Mode '{other}' must be 'query_only' ('query') or 'dml_mutation' ('dml')."),
+            format!(
+                "Loại bài '{other}' chỉ hỗ trợ 'query_only' ('query') hoặc 'dml_mutation' ('dml')."
+            ),
         )),
     }
 }
@@ -170,7 +178,7 @@ fn parse_difficulty_input(raw: &str) -> Result<String, ApiError> {
         Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_DIFFICULTY",
-            format!("Difficulty '{raw}' must be 'easy', 'medium', or 'hard'."),
+            format!("Độ khó '{raw}' chỉ hỗ trợ 'easy', 'medium' hoặc 'hard'."),
         ))
     }
 }
@@ -208,39 +216,39 @@ fn validate_draft(
     let statement_md = payload.statement_md.trim().to_string();
     let solution_sql = payload.solution_sql.trim().to_string();
 
-    if code.is_empty() || code.len() > 30 {
+    if code.is_empty() || code.chars().count() > 30 {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PROBLEM_CODE",
-            "Problem code must be 1 to 30 characters.",
+            "Mã đề phải từ 1 đến 30 ký tự.",
         ));
     }
     if !is_valid_slug(&slug) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PROBLEM_SLUG",
-            "Slug must contain only a-z, 0-9, or '-' (1 to 120 characters).",
+            "Slug chỉ được chứa chữ thường a-z, số 0-9 hoặc dấu '-' (1 đến 120 ký tự).",
         ));
     }
     if title.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PROBLEM_TITLE",
-            "Problem title is required.",
+            "Tên đề bài không được để trống.",
         ));
     }
     if require_statement && statement_md.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PROBLEM_STATEMENT",
-            "Problem statement (Markdown) is required.",
+            "Nội dung đề bài (Markdown) không được để trống.",
         ));
     }
     if solution_sql.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_SOLUTION_SQL",
-            "Reference solution SQL is required.",
+            "Lời giải mẫu SQL không được để trống.",
         ));
     }
 
@@ -256,14 +264,14 @@ fn validate_draft(
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "CHECK_QUERY_REQUIRED",
-                "judge.check_query is required when mode is DML (INSERT/UPDATE/DELETE).",
+                "Cần nhập truy vấn kiểm tra (check_query) khi chọn loại bài DML (INSERT/UPDATE/DELETE).",
             ));
         }
         (ProblemMode::QueryOnly, true) => {
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "CHECK_QUERY_FORBIDDEN",
-                "judge.check_query is only allowed when mode is DML.",
+                "Chỉ bài DML mới được nhập truy vấn kiểm tra (check_query).",
             ));
         }
         _ => {}
@@ -273,21 +281,21 @@ fn validate_draft(
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_FLOAT_EPSILON",
-            "float_epsilon must be a non-negative finite number.",
+            "Sai số số thực (float_epsilon) phải là số không âm hợp lệ.",
         ));
     }
     if !(100..=30_000).contains(&payload.time_limit_ms) {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_TIME_LIMIT",
-            "time_limit_ms must be between 100 and 30000 ms.",
+            "Giới hạn thời gian phải nằm trong khoảng 100 đến 30000 ms.",
         ));
     }
     let time_limit_ms = i32::try_from(payload.time_limit_ms).map_err(|_| {
         api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_TIME_LIMIT",
-            "Invalid time_limit_ms.",
+            "Giới hạn thời gian không hợp lệ.",
         )
     })?;
 
@@ -335,18 +343,33 @@ fn validate_draft(
         time_limit_ms,
         forbidden: forbidden.clone(),
     };
-    check_sql_parses(&bank_problem, allowed_tables)
-        .map_err(|e| api_error(StatusCode::BAD_REQUEST, "INVALID_SQL_SCRIPT", e))?;
+    check_sql_parses(&bank_problem, allowed_tables).map_err(|e| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_SQL_SCRIPT",
+            vi_sql_error(&e),
+        )
+    })?;
 
-    let wrong_solutions = payload
-        .wrong_solutions
-        .into_iter()
-        .filter(|w| !w.name.trim().is_empty() && !w.sql_code.trim().is_empty())
-        .map(|w| WrongSolutionDto {
-            name: w.name.trim().to_string(),
-            sql_code: w.sql_code.trim().to_string(),
-        })
-        .collect();
+    let mut wrong_solutions = Vec::new();
+    for (idx, w) in payload.wrong_solutions.into_iter().enumerate() {
+        let name = w.name.trim().to_string();
+        let sql_code = w.sql_code.trim().to_string();
+        if name.is_empty() && sql_code.is_empty() {
+            continue;
+        }
+        if name.is_empty() || sql_code.is_empty() {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_WRONG_SOLUTION",
+                format!(
+                    "Bài sai mẫu #{} phải có đầy đủ cả tên và SQL (hoặc xoá dòng trống).",
+                    idx + 1
+                ),
+            ));
+        }
+        wrong_solutions.push(WrongSolutionDto { name, sql_code });
+    }
 
     Ok(ValidatedDraft {
         code,
@@ -392,9 +415,10 @@ pub async fn list_tags() -> Json<Vec<TagDto>> {
     Json(catalog_topics())
 }
 
-/// GET /api/v1/environments — list available SQL environments and their datasets.
+/// GET /api/v1/environments — list available SQL environments and their datasets (requires login).
 pub async fn list_environments(
     State(state): State<AppState>,
+    _user: AuthUser,
 ) -> Result<Json<Vec<EnvironmentSummaryDto>>, ApiError> {
     if let Some(ref db) = state.db {
         return db.list_environments().await.map(Json).map_err(db_err);
@@ -468,7 +492,7 @@ pub async fn get_environment_for_editor(
                 api_error(
                     StatusCode::NOT_FOUND,
                     "ENVIRONMENT_NOT_FOUND",
-                    format!("Environment '{slug}' not found."),
+                    format!("Không tìm thấy môi trường '{slug}'."),
                 )
             })?
     } else {
@@ -477,7 +501,7 @@ pub async fn get_environment_for_editor(
             api_error(
                 StatusCode::NOT_FOUND,
                 "ENVIRONMENT_NOT_FOUND",
-                format!("Environment '{slug}' not found."),
+                format!("Không tìm thấy môi trường '{slug}'."),
             )
         })?;
         let datasets = read_lock(&state.datasets);
@@ -507,7 +531,7 @@ pub async fn get_environment_for_editor(
             StatusCode::CONFLICT,
             "BANK_ENVIRONMENT_PROTECTED",
             format!(
-                "Environment '{}' belongs to problem-bank/ and cannot be modified from the web editor.",
+                "Môi trường '{}' thuộc problem-bank/, không thể sửa từ giao diện.",
                 dto.slug
             ),
         ));
@@ -516,7 +540,7 @@ pub async fn get_environment_for_editor(
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
-            "Only the environment creator or an admin can edit this environment.",
+            "Chỉ người tạo môi trường hoặc quản trị viên mới được chỉnh sửa môi trường này.",
         ));
     }
 
@@ -549,7 +573,7 @@ fn save_environment_in_memory(
                 StatusCode::CONFLICT,
                 "BANK_ENVIRONMENT_PROTECTED",
                 format!(
-                    "Environment '{}' is managed by problem-bank/ files; choose a new slug.",
+                    "Môi trường '{}' thuộc problem-bank/, hãy chọn slug khác.",
                     compiled.slug
                 ),
             ));
@@ -559,8 +583,8 @@ fn save_environment_in_memory(
                 StatusCode::CONFLICT,
                 "ENVIRONMENT_SLUG_EXISTS",
                 format!(
-                    "Environment slug '{}' already exists; use PUT /api/v1/subadmin/environments/{} to update it.",
-                    compiled.slug, compiled.slug
+                    "Slug môi trường '{}' đã tồn tại. Vui lòng chọn slug khác hoặc dùng nút Sửa.",
+                    compiled.slug
                 ),
             ));
         }
@@ -568,14 +592,14 @@ fn save_environment_in_memory(
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
-                "Only the environment creator or an admin can edit this environment.",
+                "Chỉ người tạo môi trường hoặc quản trị viên mới được chỉnh sửa môi trường này.",
             ));
         }
     } else if allow_update {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "ENVIRONMENT_NOT_FOUND",
-            format!("Environment '{}' not found.", compiled.slug),
+            format!("Không tìm thấy môi trường '{}'.", compiled.slug),
         ));
     }
 
@@ -722,7 +746,7 @@ async fn revalidate_environment_problems(
                 code: problem.code.clone(),
                 title: problem.title.clone(),
                 ok: false,
-                error: Some(err.to_string()),
+                error: Some(vi_sql_error(&err.to_string())),
             });
             continue;
         }
@@ -737,7 +761,7 @@ async fn revalidate_environment_problems(
                     code: problem.code.clone(),
                     title: problem.title.clone(),
                     ok: false,
-                    error: Some(err.to_string()),
+                    error: Some(vi_sql_error(&err.to_string())),
                 });
                 continue;
             }
@@ -779,27 +803,27 @@ async fn save_environment_inner(
         payload.slug = s.to_string();
     }
 
-    let hidden_patches: Vec<(String, String)> = payload
-        .hidden_patches
-        .into_iter()
-        .filter(|h| !h.sql.trim().is_empty())
-        .enumerate()
-        .map(|(i, h)| {
-            let name = if h.name.trim().is_empty() {
-                format!("patch-{}", i + 1)
-            } else {
-                h.name.trim().to_string()
-            };
-            (name, h.sql)
-        })
-        .collect();
-    let stored_patches: Vec<HiddenPatchDto> = hidden_patches
-        .iter()
-        .map(|(name, sql)| HiddenPatchDto {
-            name: name.clone(),
-            sql: sql.clone(),
-        })
-        .collect();
+    let mut compiled_patches = Vec::new();
+    let mut stored_patches = Vec::new();
+    for (idx, h) in payload.hidden_patches.into_iter().enumerate() {
+        let name = h.name.trim().to_string();
+        let sql = h.sql.trim().to_string();
+        if name.is_empty() && sql.is_empty() {
+            continue;
+        }
+        if name.is_empty() || sql.is_empty() {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_HIDDEN_PATCH",
+                format!(
+                    "Bản vá ẩn #{} phải có đầy đủ cả tên và SQL (hoặc xoá bỏ bản vá trống).",
+                    idx + 1
+                ),
+            ));
+        }
+        compiled_patches.push((name.clone(), sql.clone()));
+        stored_patches.push(HiddenPatchDto { name, sql });
+    }
 
     let schema_sql = payload.schema_sql;
     let data_sql = payload.data_sql;
@@ -816,7 +840,7 @@ async fn save_environment_inner(
             schema_sql: schema_sql.clone(),
             data_sql: data_sql.clone(),
             constraints_sql: constraints_sql.clone(),
-            hidden_patches,
+            hidden_patches: compiled_patches,
         },
         CUSTOM_NAMESPACE_PREFIX,
     )
@@ -946,7 +970,7 @@ pub async fn get_problem_for_editor(
                 api_error(
                     StatusCode::NOT_FOUND,
                     "PROBLEM_NOT_FOUND",
-                    format!("Problem '{slug}' not found."),
+                    format!("Không tìm thấy đề '{slug}'."),
                 )
             })?;
         dto.is_bank = dto.is_bank || state.is_bank_problem_slug(&dto.slug);
@@ -958,7 +982,7 @@ pub async fn get_problem_for_editor(
             api_error(
                 StatusCode::NOT_FOUND,
                 "PROBLEM_NOT_FOUND",
-                format!("Problem '{slug}' not found."),
+                format!("Không tìm thấy đề '{slug}'."),
             )
         })?;
         let is_bank = state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
@@ -1009,7 +1033,7 @@ pub async fn get_problem_for_editor(
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
-            "Only the problem author or an admin can inspect or edit this problem.",
+            "Chỉ người tạo đề hoặc quản trị viên mới được xem và chỉnh sửa đề này.",
         ));
     }
 
@@ -1109,6 +1133,41 @@ async fn verify_solution_on_datasets(
     Ok((dataset_results, prepared_refs, warnings))
 }
 
+fn wrong_ast_error_result(
+    name: &str,
+    err: &FulgorError,
+    has_sandbox: bool,
+) -> (WrongVerifyResult, bool) {
+    match err {
+        FulgorError::SyntaxError(msg) => (
+            WrongVerifyResult {
+                name: name.to_string(),
+                caught: false,
+                verdict: "SyntaxError".to_string(),
+                caught_on: None,
+                error: Some(format!(
+                    "Bài sai mẫu bị lỗi cú pháp, hãy sửa lại bài sai: {msg}"
+                )),
+            },
+            true,
+        ),
+        _ => (
+            WrongVerifyResult {
+                name: name.to_string(),
+                caught: true,
+                verdict: "AstRejected".to_string(),
+                caught_on: Some(if has_sandbox {
+                    "AST Firewall".to_string()
+                } else {
+                    "Kiểm tra AST".to_string()
+                }),
+                error: Some(vi_sql_error(&err.to_string())),
+            },
+            false,
+        ),
+    }
+}
+
 /// POST /api/v1/subadmin/problems/verify — validate draft, run solution.sql across datasets to preview expected answers, and verify wrong/*.sql traps.
 pub async fn verify_problem_draft(
     State(state): State<AppState>,
@@ -1120,7 +1179,7 @@ pub async fn verify_problem_draft(
         api_error(
             StatusCode::NOT_FOUND,
             "ENVIRONMENT_NOT_FOUND",
-            format!("Environment '{env_slug}' not found."),
+            format!("Không tìm thấy môi trường '{env_slug}'."),
         )
     })?;
 
@@ -1134,32 +1193,39 @@ pub async fn verify_problem_draft(
     let mut wrong_results = Vec::new();
 
     if datasets.is_empty() || state.endpoints.mssql.is_none() {
-        let warnings = vec![if datasets.is_empty() {
+        let mut warnings = vec![if datasets.is_empty() {
             "Môi trường chưa có bộ dữ liệu MSSQL nào nên chưa thể sinh đáp án tự động.".to_string()
         } else {
             "SQL Server sandbox chưa được cấu hình; mới kiểm tra cú pháp & AST.".to_string()
         }];
 
+        let mut syntax_errors = 0usize;
         for w in &draft.wrong_solutions {
-            let ast_err =
-                verify_and_rewrite(&w.sql_code, &spec, BANK_DIALECT, "sj_verify_wrong").err();
-            wrong_results.push(WrongVerifyResult {
-                name: w.name.clone(),
-                caught: ast_err.is_some(),
-                verdict: if ast_err.is_some() {
-                    "AstRejected".to_string()
-                } else {
-                    "NotRun".to_string()
-                },
-                caught_on: ast_err
-                    .as_ref()
-                    .map(|_| "Kiểm tra cú pháp / AST".to_string()),
-                error: ast_err.map(|e| e.to_string()),
-            });
+            match verify_and_rewrite(&w.sql_code, &spec, BANK_DIALECT, "sj_verify_wrong") {
+                Ok(_) => wrong_results.push(WrongVerifyResult {
+                    name: w.name.clone(),
+                    caught: false,
+                    verdict: "NotRun".to_string(),
+                    caught_on: None,
+                    error: None,
+                }),
+                Err(err) => {
+                    let (res, is_syntax) = wrong_ast_error_result(&w.name, &err, false);
+                    if is_syntax {
+                        syntax_errors += 1;
+                    }
+                    wrong_results.push(res);
+                }
+            }
+        }
+        if syntax_errors > 0 {
+            warnings.push(format!(
+                "Có {syntax_errors} bài sai mẫu bị lỗi cú pháp, hãy sửa lại bài sai."
+            ));
         }
 
         return Ok(Json(ProblemVerifyResponse {
-            valid: true,
+            valid: syntax_errors == 0,
             sandbox_executed: false,
             warnings,
             datasets: Vec::new(),
@@ -1192,6 +1258,7 @@ pub async fn verify_problem_draft(
     }
 
     let mut uncaught = 0usize;
+    let mut syntax_errors = 0usize;
     for w in &draft.wrong_solutions {
         let mut matched_result: Option<WrongVerifyResult> = None;
 
@@ -1202,13 +1269,11 @@ pub async fn verify_problem_draft(
                 match verify_and_rewrite(&w.sql_code, &spec, BANK_DIALECT, ns.as_str()) {
                     Ok((sql, _)) => sql,
                     Err(e) => {
-                        matched_result = Some(WrongVerifyResult {
-                            name: w.name.clone(),
-                            caught: true,
-                            verdict: "AstRejected".to_string(),
-                            caught_on: Some("AST Firewall / Cú pháp".to_string()),
-                            error: Some(e.to_string()),
-                        });
+                        let (res, is_syntax) = wrong_ast_error_result(&w.name, &e, true);
+                        if is_syntax {
+                            syntax_errors += 1;
+                        }
+                        matched_result = Some(res);
                         break;
                     }
                 };
@@ -1279,6 +1344,11 @@ pub async fn verify_problem_draft(
         }
     }
 
+    if syntax_errors > 0 {
+        warnings.push(format!(
+            "Có {syntax_errors} bài sai mẫu bị lỗi cú pháp, hãy sửa lại bài sai."
+        ));
+    }
     if uncaught > 0 {
         warnings.push(format!(
             "Có {uncaught} bài sai mẫu chưa bị bắt (vẫn ra Accepted)."
@@ -1286,7 +1356,7 @@ pub async fn verify_problem_draft(
     }
 
     Ok(Json(ProblemVerifyResponse {
-        valid: uncaught == 0,
+        valid: uncaught == 0 && syntax_errors == 0,
         sandbox_executed: true,
         warnings,
         datasets: dataset_results,
@@ -1310,7 +1380,7 @@ async fn save_problem_inner(
         api_error(
             StatusCode::NOT_FOUND,
             "ENVIRONMENT_NOT_FOUND",
-            format!("Environment '{env_slug}' not found."),
+            format!("Không tìm thấy môi trường '{env_slug}'."),
         )
     })?;
 
@@ -1381,7 +1451,7 @@ async fn save_problem_inner(
             StatusCode::CONFLICT,
             "BANK_PROBLEM_PROTECTED",
             format!(
-                "Problem '{}' or environment '{}' belongs to problem-bank/ and cannot be modified from the web editor.",
+                "Đề '{}' hoặc môi trường '{}' thuộc problem-bank/, không thể sửa từ giao diện web.",
                 draft.slug, draft.environment_slug
             ),
         ));
@@ -1391,14 +1461,14 @@ async fn save_problem_inner(
             return Err(api_error(
                 StatusCode::NOT_FOUND,
                 "PROBLEM_NOT_FOUND",
-                format!("Problem '{}' not found.", draft.slug),
+                format!("Không tìm thấy đề '{}'.", draft.slug),
             ));
         };
         if !subadmin.0.role.is_admin() && ex.created_by != Some(subadmin.0.id) {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
-                "Only the problem author or an admin can edit this problem.",
+                "Chỉ người tạo đề hoặc quản trị viên mới được chỉnh sửa đề này.",
             ));
         }
     } else if existing.is_some() {
@@ -1406,8 +1476,8 @@ async fn save_problem_inner(
             StatusCode::CONFLICT,
             "PROBLEM_SLUG_EXISTS",
             format!(
-                "Problem slug '{}' already exists; use PUT /api/v1/subadmin/problems/{} to update it.",
-                draft.slug, draft.slug
+                "Slug đề '{}' đã tồn tại. Vui lòng chọn slug khác hoặc sửa đề hiện có.",
+                draft.slug
             ),
         ));
     }
@@ -1418,10 +1488,7 @@ async fn save_problem_inner(
         return Err(api_error(
             StatusCode::CONFLICT,
             "PROBLEM_CODE_EXISTS",
-            format!(
-                "Problem code '{}' already exists on another problem.",
-                draft.code
-            ),
+            format!("Mã đề '{}' đã được dùng ở một đề khác.", draft.code),
         ));
     }
 
@@ -1457,11 +1524,6 @@ async fn save_problem_inner(
         .check_query
         .as_ref()
         .map(|q| HashMap::from([(BANK_DIALECT.as_str().to_string(), q.clone())]));
-
-    let mut used_tables: HashSet<String> = HashSet::new();
-    for t in &env.allowed_tables {
-        used_tables.insert(t.clone());
-    }
 
     let record = ProblemRecord {
         id: next_id,
@@ -1528,7 +1590,7 @@ async fn save_problem_inner(
     })
 }
 
-/// POST /api/v1/subadmin/problems — create a new teacher-authored problem (rejects duplicate slugs with 409).
+/// POST /api/v1/subadmin/problems — create a new teacher-authored problem (defaults to hidden draft; rejects duplicate slugs with 409).
 pub async fn create_problem(
     State(state): State<AppState>,
     subadmin: SubadminUser,
