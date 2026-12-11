@@ -179,8 +179,8 @@ export function ErPractice() {
 
   React.useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      const t = ev.target as HTMLElement;
-      if (t.closest('input, textarea, select')) return; // ô nhập có hoàn tác riêng của trình duyệt
+      const t = ev.target;
+      if (t instanceof HTMLElement && t.closest('input, textarea, select')) return; // ô nhập có hoàn tác riêng của trình duyệt
       const mod = ev.ctrlKey || ev.metaKey;
       if (mod && ev.key.toLowerCase() === 'z') {
         ev.preventDefault();
@@ -313,7 +313,7 @@ export function ErPractice() {
           </button>
         </div>
         <ErCanvas model={model} sel={sel} onSelect={setSel} onMoveStart={beginMove} onMove={move} onMoveEnd={commitMove} onAddEntity={addEntity} />
-        <p className="er-hint small muted">Kéo để di chuyển · bấm một hình để sửa bên phải · Delete xoá · Ctrl+Z hoàn tác · Ctrl+lăn chuột để phóng to · nhấp đúp nền để thêm thực thể</p>
+        <p className="er-hint small muted">Kéo để di chuyển · bấm hình để sửa · Delete xoá · Ctrl+Z hoàn tác · Ctrl+lăn chuột để zoom</p>
       </section>
 
       <section className="er-right">
@@ -544,8 +544,8 @@ function ErCanvas({
       <div className="er-canvas" ref={wrapRef}>
         <svg
           ref={svgRef}
-          width={width * zoom}
-          height={height * zoom}
+          width={Math.round(width * zoom)}
+          height={Math.round(height * zoom)}
           viewBox={`0 0 ${width} ${height}`}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
