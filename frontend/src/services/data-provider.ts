@@ -11,7 +11,12 @@ import {
   SqlDialect,
   Contest,
   ContestStanding,
+  PlagiarismReport,
   Classroom,
+  ClassroomAssignment,
+  CreateAssignmentInput,
+  CreateClassInput,
+  JoinClassResult,
   StudentGrade,
   Submission,
   SubmissionProgressEvent,
@@ -20,6 +25,11 @@ import {
   UserRole,
   RoleAuditEntry,
   CreateContestInput,
+  EnvironmentSummary,
+  SaveEnvironmentInput,
+  ProblemDraftInput,
+  ProblemEditorDetail,
+  ProblemVerifyResult,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
 import { mockProblems } from '../fixtures/problems.fixture';
@@ -35,7 +45,19 @@ import { mockContests, mockIcpcStandings } from '../fixtures/contests.fixture';
 import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
-import { getApiBaseUrl, getAuthToken } from './auth-session';
+import { getApiBaseUrl, getAuthSession, getAuthToken } from './auth-session';
+
+export class ApiHttpError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export interface DataProvider {
   getProblems(filters?: {
@@ -72,6 +94,9 @@ export interface DataProvider {
 
   getContestStandings(slug: string): Promise<ContestStanding[]>;
 
+  /** Organizer only: groups of near-identical submissions in a contest. */
+  getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
+
   subscribeContestStandings(
     slug: string,
     onUpdate: (standings: ContestStanding[]) => void
@@ -79,9 +104,23 @@ export interface DataProvider {
 
   getClassrooms(): Promise<Classroom[]>;
 
+  getClassroomByCode(code: string): Promise<Classroom | null>;
+
+  createClassroom(input: CreateClassInput): Promise<Classroom>;
+
+  joinClassroom(code: string): Promise<JoinClassResult>;
+
+  createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment>;
+
   getStudentGrades(classCode: string): Promise<StudentGrade[]>;
 
-  getSubmissions(limit?: number): Promise<Submission[]>;
+  exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
+
+  /**
+   * Server lọc, không giới hạn trong 200 bài mới nhất của cả hệ thống.
+   * `mine`: bài của người đang đăng nhập. `user`: bài của một tài khoản (trang cá nhân).
+   */
+  getSubmissions(limit?: number, opts?: { mine?: boolean; user?: string }): Promise<Submission[]>;
 
   getSubmissionById(id: number): Promise<Submission | null>;
 
@@ -98,6 +137,18 @@ export interface DataProvider {
   getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+
+  getEnvironments(): Promise<EnvironmentSummary[]>;
+
+  saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary>;
+
+  getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null>;
+
+  verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult>;
+
+  createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail>;
+
+  updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -303,6 +354,103 @@ export class MockDataProvider implements DataProvider {
     return mockIcpcStandings;
   }
 
+  async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
+    await sleep(60);
+    const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 11, 10, 8, min, sec)).toISOString();
+    const original = [
+      '-- danh so lan thi tu moi nhat ve cu, lay dong so 1',
+      'WITH XEP AS (',
+      '    SELECT MAHV, DIEM,',
+      '           ROW_NUMBER() OVER (PARTITION BY MAHV ORDER BY LANTHI DESC) AS STT',
+      '    FROM KETQUATHI',
+      "    WHERE MAMH = 'CSDL'",
+      ')',
+      'SELECT H.MAHV, H.HO, H.TEN, X.DIEM',
+      'FROM XEP X',
+      'JOIN HOCVIEN H ON H.MAHV = X.MAHV',
+      'WHERE X.STT = 1',
+    ].join('\n');
+    const copy = [
+      '-- danh so lan thi tu moi nhat ve cu, lay dong so 1',
+      'with XEP as (select mahv, diem, row_number() over (partition by mahv order by lanthi desc) as thutu',
+      "  from ketquathi where mamh = 'CSDL')",
+      'select hv.mahv, hv.ho, hv.ten, x.diem',
+      'from XEP x join hocvien hv on hv.mahv = x.mahv',
+      'where x.thutu = 1;',
+    ].join('\n');
+    const standard = "SELECT MASP, TENSP\nFROM SANPHAM\nWHERE NUOCSX = 'Trung Quoc'";
+    return {
+      contest_slug: slug,
+      contest_title: 'Kiểm tra thực hành IT004',
+      participants: 24,
+      accepted_checked: 87,
+      cases: [
+        {
+          id: 'QLGV-05-1a2b3c4d',
+          problem_code: 'QLGV-05',
+          problem_title: 'Điểm thi CSDL ở lần thi sau cùng',
+          level: 'high',
+          score: 6,
+          solvers: 6,
+          forms: 2,
+          token_count: 67,
+          subqueries: 1,
+          common_solution: false,
+          matches_reference: false,
+          evidence: [
+            { kind: 'comment', weight: 2, text: 'Giữ nguyên chú thích mà không ai khác làm bài này viết', quotes: ['danh so lan thi tu moi nhat ve cu, lay dong so 1'] },
+            { kind: 'jump', weight: 2, text: 'sv_demo_03 nộp 2 lần theo hướng khác (giống nhiều nhất 12%), rồi nộp đúng bài này 41 giây sau khi sv_demo_06 đã được chấm đúng' },
+            { kind: 'rare', weight: 1, text: 'Cách viết hiếm: chỉ 2/6 bạn giải đúng viết như vậy' },
+            { kind: 'long', weight: 1, text: 'Câu lệnh khá dài, có 1 truy vấn con' },
+          ],
+          members: [
+            {
+              user_id: 34, username: 'sv_demo_06', student_code: '23520006', submission_id: 64, submitted_at: at(30),
+              ip: '10.0.4.21', source_code: original, first: true, changed_approach: false,
+              attempts: [{ submission_id: 64, submitted_at: at(30), verdict: 'Accepted', in_case: true, similarity: 1 }],
+            },
+            {
+              user_id: 31, username: 'sv_demo_03', student_code: '23520003', submission_id: 66, submitted_at: at(30, 41),
+              ip: '10.0.4.22', source_code: copy, first: false, changed_approach: true,
+              attempts: [
+                { submission_id: 17, submitted_at: at(2), verdict: 'WrongAnswer', in_case: false, similarity: 0.12 },
+                { submission_id: 65, submitted_at: at(30, 20), verdict: 'WrongAnswer', in_case: false, similarity: 0.08 },
+                { submission_id: 66, submitted_at: at(30, 41), verdict: 'Accepted', in_case: true, similarity: 1 },
+              ],
+            },
+          ],
+          window_start: at(2),
+          window_end: at(30, 41),
+        },
+        {
+          id: 'QLBH-01-9f8e7d6c',
+          problem_code: 'QLBH-01',
+          problem_title: 'Sản phẩm do Trung Quốc sản xuất',
+          level: 'low',
+          score: -7,
+          solvers: 5,
+          forms: 1,
+          token_count: 10,
+          subqueries: 0,
+          common_solution: true,
+          matches_reference: true,
+          evidence: [
+            { kind: 'reference', weight: -2, text: 'Trùng với lời giải mẫu của đề: có thể cùng học theo bài giảng' },
+            { kind: 'short', weight: -2, text: 'Câu lệnh rất ngắn, ai viết cũng dễ giống nhau' },
+            { kind: 'common', weight: -3, text: '5/5 bạn giải đúng viết như vậy: nhiều khả năng đây là lời giải chuẩn của bài' },
+          ],
+          members: [1, 2, 3, 4, 5].map((i) => ({
+            user_id: 28 + i, username: `sv_demo_0${i}`, student_code: `2352000${i}`, submission_id: i, submitted_at: at(i),
+            ip: `10.0.4.${i}`, source_code: standard, first: i === 1, changed_approach: false,
+            attempts: [{ submission_id: i, submitted_at: at(i), verdict: 'Accepted' as const, in_case: true, similarity: 1 }],
+          })),
+          window_start: at(1),
+          window_end: at(5),
+        },
+      ],
+    };
+  }
+
   subscribeContestStandings(
     _slug: string,
     onUpdate: (standings: ContestStanding[]) => void
@@ -331,14 +479,121 @@ export class MockDataProvider implements DataProvider {
     return mockClassrooms;
   }
 
-  async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
-    await sleep(60);
-    return mockStudentGrades.filter((g) => g.class_code === classCode);
+  async getClassroomByCode(code: string): Promise<Classroom | null> {
+    await sleep(40);
+    const upper = code.trim().toUpperCase();
+    return mockClassrooms.find((c) => c.code.toUpperCase() === upper) ?? null;
   }
 
-  async getSubmissions(limit = 20): Promise<Submission[]> {
+  async createClassroom(input: CreateClassInput): Promise<Classroom> {
+    await sleep(60);
+    const code = input.code.trim();
+    if (mockClassrooms.some((c) => c.code.toUpperCase() === code.toUpperCase())) {
+      throw new ApiHttpError(`Mã lớp '${code}' đã tồn tại.`, 409, 'CLASS_CODE_EXISTS');
+    }
+    const created: Classroom = {
+      id: mockClassrooms.reduce((m, c) => Math.max(m, c.id), 100) + 1,
+      code,
+      name: input.name.trim(),
+      semester: input.semester.trim(),
+      instructor_name: 'Giảng viên (Mock)',
+      student_count: 0,
+      problem_count: 0,
+      assignments: [],
+    };
+    mockClassrooms.unshift(created);
+    return created;
+  }
+
+  async joinClassroom(code: string): Promise<JoinClassResult> {
     await sleep(50);
-    return this.submissionsHistory.slice(0, limit);
+    const upper = code.trim().toUpperCase();
+    const found = mockClassrooms.find((c) => c.code.toUpperCase() === upper);
+    if (!found) {
+      throw new ApiHttpError(`Không tìm thấy lớp với mã '${code.trim()}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    return {
+      success: true,
+      message: `Đã tham gia lớp ${found.code}.`,
+      classroom: found,
+    };
+  }
+
+  async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
+    await sleep(60);
+    const cls = mockClassrooms.find((c) => c.code.toUpperCase() === classCode.trim().toUpperCase());
+    if (!cls) {
+      throw new ApiHttpError(`Không tìm thấy lớp '${classCode}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    const problems = input.problem_ids.map((pid) => {
+      const p = mockProblems.find((item) => item.id === pid);
+      return {
+        problem_id: pid,
+        code: p?.code ?? `SQL-${pid}`,
+        slug: p?.slug ?? `problem-${pid}`,
+        title: p?.title ?? `Bài #${pid}`,
+        difficulty: p?.difficulty ?? 'easy',
+        points: 100,
+        is_solved: false,
+        is_late_solved: false,
+      };
+    });
+    const created: ClassroomAssignment = {
+      id: Date.now(),
+      title: input.title.trim(),
+      description_md: input.description_md?.trim() || undefined,
+      deadline: input.deadline,
+      problem_count: problems.length,
+      allow_late: input.allow_late,
+      late_penalty_pct: input.allow_late ? input.late_penalty_pct : 0,
+      problems,
+    };
+    cls.assignments.push(created);
+    cls.problem_count += problems.length;
+    return created;
+  }
+
+  async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
+    await sleep(60);
+    return mockStudentGrades.filter((g) => g.class_code.toUpperCase() === classCode.trim().toUpperCase());
+  }
+
+  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+    const cls = mockClassrooms.find(
+      (c) => String(c.id) === String(classIdOrCode) || c.code.toUpperCase() === String(classIdOrCode).toUpperCase()
+    );
+    const classCode = cls?.code ?? String(classIdOrCode);
+    const grades = await this.getStudentGrades(classCode);
+    const esc = (v: string | number) => {
+      const s = String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ['STT', 'MSSV', 'Họ và tên', 'Lớp', 'Số bài giải', 'Tổng số bài', 'Điểm hệ 10', 'Số lần nộp', 'Nộp gần nhất'];
+    const rows = grades.map((g, i) => [
+      i + 1,
+      g.student_code,
+      g.full_name,
+      g.class_code,
+      g.solved_problems,
+      g.total_problems,
+      g.grade_10.toFixed(2),
+      g.submissions_count,
+      g.last_submission_at ?? '',
+    ]);
+    const csv = '\uFEFF' + [header, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+    return {
+      filename: `bang-diem-${classCode.replace(/\./g, '_')}.csv`,
+      blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }),
+    };
+  }
+
+  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
+    await sleep(50);
+    const me = getAuthSession()?.user.username;
+    const who = opts?.user?.toLowerCase();
+    const list = this.submissionsHistory.filter((s) =>
+      (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who));
+    return list.slice(0, limit);
   }
 
   async getSubmissionById(id: number): Promise<Submission | null> {
@@ -405,6 +660,152 @@ export class MockDataProvider implements DataProvider {
     mockContests.unshift(newContest);
     return { contestId: id, slug: input.slug };
   }
+
+  private mockEnvs: EnvironmentSummary[] = Object.entries(environmentsMap).map(([slug, meta], i) => ({
+    id: i + 1,
+    slug,
+    name: meta.environment_name,
+    description_md: '',
+    allowed_tables: meta.tables.map((t) => t.name),
+    is_bank: false,
+    is_custom: false,
+    dataset_count: 2,
+    datasets: [
+      { id: i * 10 + 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 50 },
+      { id: i * 10 + 2, dataset_name: 'Bộ ẩn 1', is_public: false, weight_score: 50 },
+    ],
+  }));
+
+  private mockEditorMeta: Record<
+    string,
+    {
+      float_epsilon: number;
+      solution_sql: string;
+      check_query?: string;
+      wrong_solutions: ProblemEditorDetail['wrong_solutions'];
+    }
+  > = {};
+
+  async getEnvironments(): Promise<EnvironmentSummary[]> {
+    await sleep(40);
+    return this.mockEnvs;
+  }
+
+  async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    await sleep(60);
+    const slug = input.slug.trim();
+    const existingIdx = this.mockEnvs.findIndex((e) => e.slug === slug);
+    const next: EnvironmentSummary = {
+      id: existingIdx >= 0 ? this.mockEnvs[existingIdx].id : this.mockEnvs.length + 1,
+      slug,
+      name: input.name.trim(),
+      description_md: input.description_md ?? '',
+      allowed_tables: ['CUSTOM_TABLE'],
+      is_bank: false,
+      is_custom: true,
+      dataset_count: 1 + input.hidden_patches.filter((h) => h.sql.trim()).length,
+      datasets: [
+        { id: 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 100 },
+      ],
+    };
+    if (existingIdx >= 0) this.mockEnvs[existingIdx] = next;
+    else this.mockEnvs.push(next);
+    return next;
+  }
+
+  async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
+    await sleep(40);
+    const p = mockProblems.find((x) => x.slug === slug);
+    if (!p) return null;
+    const meta = this.mockEditorMeta[slug];
+    return {
+      id: p.id,
+      code: p.code,
+      slug: p.slug,
+      title: p.title,
+      environment_slug: p.environment_slug,
+      is_bank: Boolean(p.is_bank),
+      difficulty: p.difficulty,
+      mode: p.mode,
+      statement_md: p.statement_md,
+      hint_md: p.hint_md,
+      editorial_md: p.editorial_md,
+      strict_order: p.strict_order,
+      case_sensitive_cols: p.case_sensitive_cols,
+      float_epsilon: meta?.float_epsilon ?? 1e-6,
+      time_limit_ms: p.time_limit_ms,
+      forbidden_ast_keywords: p.forbidden_ast_keywords,
+      tags: p.tags.map((t) => t.slug),
+      solution_sql: meta?.solution_sql ?? p.starter_queries?.mssql ?? 'SELECT 1;',
+      check_query: meta?.check_query,
+      wrong_solutions: meta?.wrong_solutions ?? [],
+    };
+  }
+
+  async verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult> {
+    await sleep(80);
+    return {
+      valid: input.wrong_solutions.every((w) => w.sql_code.trim().length > 0),
+      sandbox_executed: false,
+      warnings: ['Mock mode: chưa kết nối SQL Server thật để sinh đáp án.'],
+      datasets: [],
+      wrong_results: input.wrong_solutions.map((w) => ({
+        name: w.name,
+        caught: true,
+        verdict: 'WrongAnswer',
+        caught_on: 'Mock',
+      })),
+    };
+  }
+
+  private async upsertMockProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    const id = mockProblems.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    this.mockEditorMeta[input.slug] = {
+      float_epsilon: input.float_epsilon,
+      solution_sql: input.solution_sql,
+      check_query: input.check_query,
+      wrong_solutions: input.wrong_solutions,
+    };
+    const p: Problem = {
+      id,
+      code: input.code,
+      slug: input.slug,
+      title: input.title,
+      environment_slug: input.environment_slug,
+      difficulty: input.difficulty,
+      mode: input.mode,
+      statement_md: input.statement_md,
+      hint_md: input.hint_md,
+      editorial_md: input.editorial_md,
+      strict_order: input.strict_order,
+      case_sensitive_cols: false,
+      time_limit_ms: input.time_limit_ms,
+      allowed_tables: [],
+      forbidden_ast_keywords: input.forbidden_ast_keywords,
+      starter_queries: { sqlite: '', postgres: '', mssql: '', mysql: '' },
+      accepted_count: 0,
+      submission_count: 0,
+      tags: input.tags.map((slug, idx) => ({ id: idx + 1, slug, name: slug, color_hex: '#3B82F6' })),
+      supported_dialects: ['mssql'],
+    };
+    const existing = mockProblems.findIndex((x) => x.slug === input.slug);
+    if (existing >= 0) mockProblems[existing] = { ...mockProblems[existing], ...p, id: mockProblems[existing].id };
+    else mockProblems.push(p);
+    return (await this.getProblemForEditor(input.slug)) as ProblemEditorDetail;
+  }
+
+  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    await sleep(60);
+    if (mockProblems.some((x) => x.slug === input.slug)) {
+      throw new Error(`Problem slug '${input.slug}' already exists.`);
+    }
+    return this.upsertMockProblem(input);
+  }
+
+  async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    await sleep(60);
+    return this.upsertMockProblem({ ...input, slug });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -446,11 +847,11 @@ export class AxumApiDataProvider implements DataProvider {
         const secs = Number.isFinite(retrySecs) && retrySecs > 0 ? retrySecs : 3;
         return new Error(`Server busy, retrying in ${secs}s`);
       }
-      if (payload?.message) return new Error(payload.message);
+      if (payload?.message) return new ApiHttpError(payload.message, res.status, payload.error_code);
     } catch {
       /* ignore non-JSON errors */
     }
-    return new Error(`${fallback}: ${res.statusText || res.status}`);
+    return new ApiHttpError(`${fallback}: ${res.statusText || res.status}`, res.status);
   }
 
   private normalizeProblem(raw: Partial<Problem> & { id: number; code: string; slug: string; title: string }): Problem {
@@ -460,6 +861,7 @@ export class AxumApiDataProvider implements DataProvider {
       slug: raw.slug,
       title: raw.title,
       environment_slug: raw.environment_slug ?? 'corporate-hr',
+      environment_name: raw.environment_name,
       difficulty: raw.difficulty ?? 'easy',
       mode: raw.mode ?? 'query_only',
       statement_md: raw.statement_md ?? '',
@@ -476,6 +878,8 @@ export class AxumApiDataProvider implements DataProvider {
       accepted_count: raw.accepted_count ?? 0,
       submission_count: raw.submission_count ?? 0,
       is_solved: raw.is_solved,
+      is_attempted: raw.is_attempted,
+      is_bank: raw.is_bank,
     };
   }
 
@@ -667,6 +1071,14 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
+  async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/plagiarism`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không tải được báo cáo bài làm giống nhau');
+    return res.json();
+  }
+
   async getContestStandings(slug: string): Promise<ContestStanding[]> {
     const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`, {
       headers: this.authHeaders(),
@@ -710,20 +1122,76 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch classes');
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải danh sách lớp');
+    return res.json();
+  }
+
+  async getClassroomByCode(code: string): Promise<Classroom | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(code)}`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải thông tin lớp học');
+    return res.json();
+  }
+
+  async createClassroom(input: CreateClassInput): Promise<Classroom> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo lớp học');
+    return res.json();
+  }
+
+  async joinClassroom(code: string): Promise<JoinClassResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/join`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tham gia lớp học');
+    return res.json();
+  }
+
+  async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/assignments`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(true),
+        body: JSON.stringify(input),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể giao bài tập');
     return res.json();
   }
 
   async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${classCode}/grades`, {
+    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/grades`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch grades');
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải bảng điểm');
     return res.json();
   }
 
-  async getSubmissions(limit = 20): Promise<Submission[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}`, {
+  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/subadmin/classes/${encodeURIComponent(String(classIdOrCode))}/gradebook/export`,
+      { headers: this.authHeaders() }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể xuất bảng điểm CSV');
+    const disp = res.headers.get('Content-Disposition') ?? '';
+    const match = /filename="?([^";]+)"?/i.exec(disp);
+    const filename = match?.[1] ?? `bang-diem-${String(classIdOrCode).replace(/\./g, '_')}.csv`;
+    return { filename, blob: await res.blob() };
+  }
+
+  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
+    const mine = opts?.mine ? '&mine=true' : '';
+    const user = opts?.user ? `&user=${encodeURIComponent(opts.user)}` : '';
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}${user}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');
@@ -789,6 +1257,63 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    return res.json();
+  }
+
+  async getEnvironments(): Promise<EnvironmentSummary[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/environments`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to fetch environments');
+    return res.json();
+  }
+
+  async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/environments`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to save environment');
+    return res.json();
+  }
+
+  async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Failed to load problem for editing');
+    return res.json();
+  }
+
+  async verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/verify`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to verify problem draft');
+    return res.json();
+  }
+
+  async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to create problem');
+    return res.json();
+  }
+
+  async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to update problem');
     return res.json();
   }
 }

@@ -1,0 +1,438 @@
+//! Contest scoring rules (ICPC and IOI), shared by the Postgres and in-memory paths.
+//!
+//! A contestant's standing row is always rebuilt from **all** of their contest
+//! submissions, sorted by submission time. Judging runs several submissions at
+//! once, so the order in which verdicts arrive is not the order students
+//! submitted; rebuilding from the full history keeps the result independent of
+//! judging order.
+//!
+//! Rules:
+//! - Pending/Judging submissions are skipped until they have a verdict.
+//! - `SyntaxError` (the SQL equivalent of a compile error) and `SystemError`
+//!   (a judge or sandbox failure) are not counted: no attempt, no penalty.
+//! - **ICPC:** a problem is solved at its first Accepted submission. Penalty =
+//!   minutes from contest start to that submission + `penalty_minutes` for each
+//!   counted attempt before it. Submissions after the first Accepted are ignored.
+//!   Total = number of solved problems; ties broken by total penalty.
+//! - **IOI:** each submission scores `points * passed / total` (rounded down;
+//!   Accepted = full points). The problem keeps the best score. Submissions after
+//!   full points are ignored. Total = sum of best scores; no penalty.
+//! - **Freeze:** a cell with a counted submission at or after the freeze time is
+//!   marked `submitted_after_freeze`, and `pre_freeze_score` keeps the best score
+//!   reached before the freeze, so the student view can hide new results without
+//!   dropping points earned earlier.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
+use fulgor_core::{ScoringRule, Verdict};
+
+use crate::models::{ContestStandingRecord, ProblemScoreboardCell};
+
+/// Contest settings that affect scoring.
+#[derive(Debug, Clone)]
+pub struct ScoringContest {
+    pub rule: ScoringRule,
+    pub start_time: DateTime<Utc>,
+    pub freeze_time: Option<DateTime<Utc>>,
+    pub penalty_minutes: i32,
+}
+
+/// A problem in the contest: its display label and its points (IOI).
+#[derive(Debug, Clone)]
+pub struct ScoringProblem {
+    pub label: String,
+    pub points: i32,
+}
+
+/// One contest submission, as needed for scoring.
+#[derive(Debug, Clone)]
+pub struct ScoredSubmission {
+    pub id: i64,
+    pub problem_id: i64,
+    pub verdict: Verdict,
+    pub passed_test_count: i64,
+    pub total_test_count: i64,
+    pub submitted_at: DateTime<Utc>,
+}
+
+/// Whether a finished verdict counts as an attempt (and can earn penalty).
+pub fn counts_as_attempt(verdict: Verdict) -> bool {
+    !matches!(
+        verdict,
+        Verdict::Pending | Verdict::Judging | Verdict::SyntaxError | Verdict::SystemError
+    )
+}
+
+fn empty_cell() -> ProblemScoreboardCell {
+    ProblemScoreboardCell {
+        status: "unattempted".to_string(),
+        attempts: 0,
+        penalty_minutes: 0,
+        score: 0,
+        solved_time_sec: None,
+        is_first_to_solve: None,
+        frozen_attempts: None,
+        submitted_after_freeze: None,
+        pre_freeze_score: None,
+    }
+}
+
+/// IOI score of one submission for a problem worth `points`.
+pub fn ioi_submission_score(sub: &ScoredSubmission, points: i32) -> i32 {
+    if sub.verdict == Verdict::Accepted {
+        return points;
+    }
+    if sub.total_test_count <= 0 || sub.passed_test_count <= 0 {
+        return 0;
+    }
+    let passed = sub.passed_test_count.min(sub.total_test_count);
+    let score = i64::from(points) * passed / sub.total_test_count;
+    i32::try_from(score).unwrap_or(points)
+}
+
+/// Builds the per-problem cells for one contestant from their submissions.
+///
+/// Submissions to problems that are not in `problems` are ignored.
+pub fn build_breakdown(
+    contest: &ScoringContest,
+    problems: &HashMap<i64, ScoringProblem>,
+    submissions: &[ScoredSubmission],
+) -> HashMap<String, ProblemScoreboardCell> {
+    let mut ordered: Vec<&ScoredSubmission> = submissions
+        .iter()
+        .filter(|s| counts_as_attempt(s.verdict) && problems.contains_key(&s.problem_id))
+        .collect();
+    ordered.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at).then(a.id.cmp(&b.id)));
+
+    let mut breakdown: HashMap<String, ProblemScoreboardCell> = HashMap::new();
+    for sub in ordered {
+        let Some(problem) = problems.get(&sub.problem_id) else {
+            continue;
+        };
+        let cell = breakdown
+            .entry(problem.label.clone())
+            .or_insert_with(empty_cell);
+
+        let finished = match contest.rule {
+            ScoringRule::Icpc => cell.status == "accepted",
+            ScoringRule::Ioi => cell.score >= problem.points && cell.attempts > 0,
+        };
+        if finished {
+            continue;
+        }
+
+        let after_freeze = contest.freeze_time.is_some_and(|ft| sub.submitted_at >= ft);
+        let elapsed_sec = (sub.submitted_at - contest.start_time).num_seconds().max(0);
+
+        cell.attempts += 1;
+        if after_freeze {
+            if cell.submitted_after_freeze != Some(true) {
+                // Snapshot what was visible before the freeze.
+                cell.pre_freeze_score = Some(cell.score);
+            }
+            cell.submitted_after_freeze = Some(true);
+            cell.frozen_attempts = Some(cell.frozen_attempts.unwrap_or(0) + 1);
+        }
+
+        match contest.rule {
+            ScoringRule::Icpc => {
+                if sub.verdict == Verdict::Accepted {
+                    cell.status = "accepted".to_string();
+                    cell.score = problem.points;
+                    cell.solved_time_sec = Some(elapsed_sec);
+                    let minutes = i32::try_from(elapsed_sec / 60).unwrap_or(i32::MAX);
+                    cell.penalty_minutes = minutes.saturating_add(
+                        (cell.attempts - 1).saturating_mul(contest.penalty_minutes),
+                    );
+                } else {
+                    cell.status = "rejected".to_string();
+                }
+            }
+            ScoringRule::Ioi => {
+                let score = ioi_submission_score(sub, problem.points);
+                if score > cell.score {
+                    cell.score = score;
+                    cell.solved_time_sec = Some(elapsed_sec);
+                }
+                cell.penalty_minutes = 0;
+                cell.status = if cell.score >= problem.points {
+                    "accepted".to_string()
+                } else {
+                    "rejected".to_string()
+                };
+            }
+        }
+    }
+    breakdown
+}
+
+/// Total score and penalty (seconds) of a row.
+///
+/// With `pre_freeze_only`, cells that changed after the freeze count only what
+/// was earned before it (the student view during a freeze).
+pub fn totals(
+    rule: ScoringRule,
+    breakdown: &HashMap<String, ProblemScoreboardCell>,
+    pre_freeze_only: bool,
+) -> (i32, i64) {
+    let mut score = 0i32;
+    let mut penalty_sec = 0i64;
+    for cell in breakdown.values() {
+        let hidden = pre_freeze_only && cell.submitted_after_freeze == Some(true);
+        match rule {
+            ScoringRule::Icpc => {
+                // A frozen ICPC cell was not solved before the freeze: an
+                // accepted cell stops taking submissions.
+                if !hidden && cell.status == "accepted" {
+                    score += 1;
+                    penalty_sec += i64::from(cell.penalty_minutes) * 60;
+                }
+            }
+            ScoringRule::Ioi => {
+                score += if hidden {
+                    cell.pre_freeze_score.unwrap_or(0)
+                } else {
+                    cell.score
+                };
+            }
+        }
+    }
+    (score, penalty_sec)
+}
+
+/// Hides results submitted after the freeze, for the student view.
+pub fn mask_frozen_row(rule: ScoringRule, row: &mut ContestStandingRecord) {
+    let (score, penalty) = totals(rule, &row.problem_breakdown, true);
+    for cell in row.problem_breakdown.values_mut() {
+        if cell.submitted_after_freeze == Some(true) {
+            cell.status = "frozen".to_string();
+            cell.frozen_attempts = Some(cell.attempts);
+            cell.score = cell.pre_freeze_score.unwrap_or(0);
+            cell.penalty_minutes = 0;
+            cell.solved_time_sec = None;
+            cell.is_first_to_solve = None;
+        }
+    }
+    row.total_score = score;
+    row.total_penalty_sec = penalty;
+}
+
+/// Sorts rows (score desc, penalty asc, user id) and assigns ranks 1..n.
+pub fn sort_and_rank(rows: &mut [ContestStandingRecord]) {
+    rows.sort_by(|a, b| {
+        b.total_score
+            .cmp(&a.total_score)
+            .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+    for (idx, r) in rows.iter_mut().enumerate() {
+        r.rank = idx + 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn t0() -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-01T08:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_default()
+    }
+
+    fn contest(rule: ScoringRule, freeze_min: Option<i64>) -> ScoringContest {
+        ScoringContest {
+            rule,
+            start_time: t0(),
+            freeze_time: freeze_min.map(|m| t0() + Duration::minutes(m)),
+            penalty_minutes: 20,
+        }
+    }
+
+    fn problems() -> HashMap<i64, ScoringProblem> {
+        let mut m = HashMap::new();
+        m.insert(
+            1,
+            ScoringProblem {
+                label: "A".into(),
+                points: 100,
+            },
+        );
+        m.insert(
+            2,
+            ScoringProblem {
+                label: "B".into(),
+                points: 200,
+            },
+        );
+        m.insert(
+            3,
+            ScoringProblem {
+                label: "C".into(),
+                points: 300,
+            },
+        );
+        m
+    }
+
+    fn sub(id: i64, problem_id: i64, verdict: Verdict, minute: i64) -> ScoredSubmission {
+        let (passed, total) = if verdict == Verdict::Accepted {
+            (3, 3)
+        } else {
+            (0, 3)
+        };
+        ScoredSubmission {
+            id,
+            problem_id,
+            verdict,
+            passed_test_count: passed,
+            total_test_count: total,
+            submitted_at: t0() + Duration::minutes(minute),
+        }
+    }
+
+    #[test]
+    fn icpc_wrong_then_accepted_adds_penalty() {
+        let c = contest(ScoringRule::Icpc, None);
+        let subs = vec![
+            sub(1, 1, Verdict::WrongAnswer, 10),
+            sub(2, 1, Verdict::Accepted, 15),
+            sub(3, 1, Verdict::WrongAnswer, 30), // after AC: ignored
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        let a = &b["A"];
+        assert_eq!(a.status, "accepted");
+        assert_eq!(a.attempts, 2);
+        assert_eq!(a.penalty_minutes, 15 + 20);
+        assert_eq!(totals(ScoringRule::Icpc, &b, false), (1, 35 * 60));
+    }
+
+    #[test]
+    fn icpc_result_does_not_depend_on_judging_order() {
+        let c = contest(ScoringRule::Icpc, None);
+        let in_order = vec![
+            sub(1, 1, Verdict::WrongAnswer, 10),
+            sub(2, 1, Verdict::Accepted, 11),
+        ];
+        let reversed: Vec<_> = in_order.iter().rev().cloned().collect();
+        let a = build_breakdown(&c, &problems(), &in_order);
+        let b = build_breakdown(&c, &problems(), &reversed);
+        assert_eq!(a["A"].penalty_minutes, 31);
+        assert_eq!(b["A"].penalty_minutes, 31);
+        assert_eq!(b["A"].attempts, 2);
+    }
+
+    #[test]
+    fn syntax_and_system_errors_are_not_attempts() {
+        let c = contest(ScoringRule::Icpc, None);
+        let subs = vec![
+            sub(1, 1, Verdict::SyntaxError, 5),
+            sub(2, 1, Verdict::SystemError, 6),
+            sub(3, 1, Verdict::Pending, 7),
+            sub(4, 1, Verdict::Accepted, 8),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(b["A"].attempts, 1);
+        assert_eq!(b["A"].penalty_minutes, 8);
+    }
+
+    #[test]
+    fn submissions_outside_contest_problems_are_ignored() {
+        let c = contest(ScoringRule::Icpc, None);
+        let b = build_breakdown(&c, &problems(), &[sub(1, 99, Verdict::Accepted, 5)]);
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn ioi_total_is_sum_of_points_without_penalty() {
+        let c = contest(ScoringRule::Ioi, None);
+        let subs = vec![
+            sub(1, 1, Verdict::WrongAnswer, 3),
+            sub(2, 1, Verdict::Accepted, 5),
+            sub(3, 3, Verdict::Accepted, 50),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(totals(ScoringRule::Ioi, &b, false), (400, 0));
+        assert_eq!(b["A"].penalty_minutes, 0);
+    }
+
+    #[test]
+    fn ioi_partial_score_keeps_best() {
+        let c = contest(ScoringRule::Ioi, None);
+        let mut s1 = sub(1, 2, Verdict::WrongAnswer, 5);
+        s1.passed_test_count = 2; // 2/3 of 200
+        let mut s2 = sub(2, 2, Verdict::WrongAnswer, 6);
+        s2.passed_test_count = 1; // worse, ignored
+        let b = build_breakdown(&c, &problems(), &[s1, s2]);
+        assert_eq!(b["B"].score, 133);
+        assert_eq!(b["B"].status, "rejected");
+        assert_eq!(totals(ScoringRule::Ioi, &b, false).0, 133);
+    }
+
+    #[test]
+    fn ioi_ranks_by_points_not_by_problem_count() {
+        let c = contest(ScoringRule::Ioi, None);
+        let x = build_breakdown(&c, &problems(), &[sub(1, 3, Verdict::Accepted, 50)]);
+        let y = build_breakdown(&c, &problems(), &[sub(2, 1, Verdict::Accepted, 1)]);
+        let mut rows = vec![row(2, y, ScoringRule::Ioi), row(1, x, ScoringRule::Ioi)];
+        sort_and_rank(&mut rows);
+        assert_eq!(rows[0].user_id, 1);
+        assert_eq!(rows[0].total_score, 300);
+    }
+
+    #[test]
+    fn freeze_hides_new_results_but_keeps_earlier_points() {
+        let c = contest(ScoringRule::Ioi, Some(60));
+        let mut early = sub(1, 2, Verdict::WrongAnswer, 30);
+        early.passed_test_count = 1; // 66 of 200 before the freeze
+        let late = sub(2, 2, Verdict::Accepted, 70);
+        let solved_early = sub(3, 1, Verdict::Accepted, 10);
+        let b = build_breakdown(&c, &problems(), &[early, late, solved_early]);
+        let mut r = row(1, b, ScoringRule::Ioi);
+        assert_eq!(r.total_score, 300);
+        mask_frozen_row(ScoringRule::Ioi, &mut r);
+        assert_eq!(r.total_score, 166);
+        assert_eq!(r.problem_breakdown["B"].status, "frozen");
+        assert_eq!(r.problem_breakdown["A"].status, "accepted");
+    }
+
+    #[test]
+    fn icpc_freeze_hides_accepted_after_freeze() {
+        let c = contest(ScoringRule::Icpc, Some(60));
+        let subs = vec![
+            sub(1, 1, Verdict::Accepted, 10),
+            sub(2, 2, Verdict::WrongAnswer, 50),
+            sub(3, 2, Verdict::Accepted, 70),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        let mut r = row(1, b, ScoringRule::Icpc);
+        assert_eq!(
+            (r.total_score, r.total_penalty_sec),
+            (2, (10 + 70 + 20) * 60)
+        );
+        mask_frozen_row(ScoringRule::Icpc, &mut r);
+        assert_eq!((r.total_score, r.total_penalty_sec), (1, 10 * 60));
+        assert_eq!(r.problem_breakdown["B"].status, "frozen");
+        assert_eq!(r.problem_breakdown["B"].frozen_attempts, Some(2));
+    }
+
+    fn row(
+        user_id: i64,
+        breakdown: HashMap<String, ProblemScoreboardCell>,
+        rule: ScoringRule,
+    ) -> ContestStandingRecord {
+        let (total_score, total_penalty_sec) = totals(rule, &breakdown, false);
+        ContestStandingRecord {
+            rank: 0,
+            user_id,
+            username: format!("u{user_id}"),
+            student_code: None,
+            full_name: String::new(),
+            total_score,
+            total_penalty_sec,
+            problem_breakdown: breakdown,
+        }
+    }
+}

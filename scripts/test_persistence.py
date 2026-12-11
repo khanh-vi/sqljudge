@@ -2,20 +2,25 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_COMPOSE_FILE = REPO_ROOT / "deploy" / "docker-compose.yml"
+DEPLOY_ENV_FILE = REPO_ROOT / "deploy" / ".env"
 PROBLEM_BANK_DIR = REPO_ROOT / "problem-bank" / "problems"
 
 STUDENT_PASSWORD = "MatKhauSinhVien-123"
 SAMPLE_PROBLEM = "engineering-staff-roster"
 SUBMISSION_SQL = "SELECT id, name, Department FROM Employees WHERE Department = 'Engineering';"
+CONTEST_SUBMISSION_SQL = "SELECT id, name FROM Employees;"
+PENDING_VERDICTS = {"Pending", "Judging"}
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -113,6 +118,69 @@ def problem_ids(api: Api, slugs: list[str]) -> dict[str, int | None]:
     return ids
 
 
+def read_env_value(path: Path, key: str) -> str | None:
+    """Đọc một biến từ file .env (KEY=value). Không in giá trị ra màn hình."""
+    if not path.is_file():
+        return None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return None
+
+
+def submit(api: Api, token: str, body: dict) -> tuple[int, object]:
+    """Nộp bài; nếu bị giới hạn tốc độ (429) thì chờ rồi thử lại tối đa 3 lần."""
+    for _ in range(3):
+        status, res = api.call("POST", "/api/v1/submissions", token=token, body=body)
+        if status != 429:
+            return status, res
+        wait = res.get("retry_after_secs", 5) if isinstance(res, dict) else 5
+        print(f"  Bị giới hạn tốc độ nộp bài, chờ {wait} giây...")
+        time.sleep(min(int(wait) + 1, 60))
+    return status, res
+
+
+def wait_for_verdict(api: Api, token: str, submission_id: int, timeout_s: int = 90) -> str | None:
+    """Chờ bài nộp được chấm xong; trả về verdict, hoặc None nếu quá thời gian."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        status, body = api.call("GET", f"/api/v1/submissions/{submission_id}", token=token)
+        if status == 200 and isinstance(body, dict) and body.get("verdict") not in PENDING_VERDICTS:
+            return body.get("verdict")
+        time.sleep(2)
+    return None
+
+
+def contest_snapshot(api: Api, slug: str, token: str, user_id: int) -> dict:
+    """Lấy những gì cần so sánh trước và sau khi khởi động lại."""
+    _, detail = api.call("GET", f"/api/v1/contests/{slug}", token=token)
+    _, problems = api.call("GET", f"/api/v1/contests/{slug}/problems", token=token)
+    _, standings = api.call("GET", f"/api/v1/contests/{slug}/standings", token=token)
+    detail = detail if isinstance(detail, dict) else {}
+    rows = standings.get("standings", []) if isinstance(standings, dict) else []
+    row = next((r for r in rows if r.get("user_id") == user_id), None)
+    return {
+        "contest": {
+            k: detail.get(k)
+            for k in ("id", "slug", "title", "rule_type", "allowed_dialects", "penalty_minutes",
+                      "start_time", "end_time", "freeze_time")
+        },
+        "is_joined": detail.get("is_joined"),
+        "problems": problems if isinstance(problems, list) else None,
+        "standing": None
+        if row is None
+        else {
+            "total_score": row.get("total_score"),
+            "total_penalty_sec": row.get("total_penalty_sec"),
+            "problem_breakdown": row.get("problem_breakdown"),
+        },
+    }
+
+
 def restart_server(api: Api, mode: str, compose_file: Path, service: str, timeout_s: int) -> None:
     if mode == "compose":
         cmd = ["docker", "compose", "-f", str(compose_file), "restart", service]
@@ -179,15 +247,91 @@ def run(args: argparse.Namespace) -> Report:
     require(status == 200, f"Không thấy đề mẫu {SAMPLE_PROBLEM} ({status}): {sample}")
     sample_id = sample["id"]
 
-    status, sub = api.call(
-        "POST",
-        "/api/v1/submissions",
-        token=token,
-        body={"problem_id": sample_id, "dialect": "sqlite", "source_code": SUBMISSION_SQL},
+    status, sub = submit(
+        api,
+        token,
+        {"problem_id": sample_id, "dialect": "sqlite", "source_code": SUBMISSION_SQL},
     )
     require(status == 200, f"Nộp bài thất bại ({status}): {sub}")
     submission_id = sub["submission_id"]
     print(f"  Đã nộp bài #{submission_id} cho đề {SAMPLE_PROBLEM}.")
+    # Chờ chấm xong để sinh viên được nộp bài tiếp (mỗi người chỉ một bài đang chấm).
+    verdict = wait_for_verdict(api, token, submission_id)
+    print(f"  Bài #{submission_id} đã chấm: {verdict or 'chưa xong sau 90 giây'}.")
+
+    # ---------------------------------------------------------------- Kỳ thi
+    contest = None
+    admin_password = args.admin_password or os.environ.get("SQLJUDGE_ADMIN_PASSWORD")
+    if not admin_password and args.base_url.startswith(("http://127.0.0.1", "http://localhost")):
+        admin_password = read_env_value(DEPLOY_ENV_FILE, "INITIAL_ADMIN_PASSWORD")
+
+    if args.skip_contest:
+        print("  Bỏ qua phần kỳ thi (--skip-contest).")
+    elif not admin_password:
+        print("  [BỎ QUA] Phần kỳ thi: không có mật khẩu admin (--admin-password, biến "
+              "SQLJUDGE_ADMIN_PASSWORD, hoặc INITIAL_ADMIN_PASSWORD trong deploy/.env).")
+    else:
+        section("1b. Tạo kỳ thi, tham gia và nộp bài trong kỳ thi")
+        status, admin = api.call(
+            "POST", "/api/v1/auth/login", body={"username": args.admin_user, "password": admin_password}
+        )
+        require(status == 200, f"Đăng nhập admin '{args.admin_user}' thất bại ({status}). "
+                               "Kiểm tra mật khẩu admin.")
+        admin_token = admin["token"]
+
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        contest_slug = f"kt-luu-{suffix}"
+        status, created = api.call(
+            "POST",
+            "/api/v1/contests",
+            token=admin_token,
+            body={
+                "title": "Kỳ thi kiểm thử lưu dữ liệu",
+                "slug": contest_slug,
+                "description_md": "Tạo tự động bởi scripts/test_persistence.py",
+                "rule_type": "icpc",
+                "allowed_dialects": ["sqlite"],
+                "start_time": (now - timedelta(minutes=5)).isoformat(),
+                "end_time": (now + timedelta(hours=2)).isoformat(),
+                "freeze_time": (now + timedelta(hours=1)).isoformat(),
+                "penalty_minutes": 20,
+                "problem_ids": [sample_id],
+            },
+        )
+        require(status == 201, f"Tạo kỳ thi thất bại ({status}): {created}")
+        print(f"  Admin đã tạo kỳ thi {contest_slug} (id {created['contestId']}).")
+
+        status, joined = api.call("POST", f"/api/v1/contests/{contest_slug}/join", token=token, body={})
+        require(status == 200, f"Sinh viên tham gia kỳ thi thất bại ({status}): {joined}")
+        print(f"  {username} đã tham gia kỳ thi.")
+
+        status, csub = submit(
+            api,
+            token,
+            {
+                "problem_id": sample_id,
+                "dialect": "sqlite",
+                "source_code": CONTEST_SUBMISSION_SQL,
+                "contest_id": created["contestId"],
+            },
+        )
+        require(status == 200, f"Nộp bài trong kỳ thi thất bại ({status}): {csub}")
+        contest_submission_id = csub["submission_id"]
+        cverdict = wait_for_verdict(api, token, contest_submission_id)
+        print(f"  Đã nộp bài #{contest_submission_id} trong kỳ thi, kết quả: {cverdict or 'chưa chấm xong'}.")
+
+        before = contest_snapshot(api, contest_slug, token, user_id)
+        report.check(
+            before["standing"] is not None,
+            "Bảng xếp hạng có dòng của sinh viên sau khi bài được chấm",
+            f"Standings: {before}",
+        )
+        contest = {
+            "slug": contest_slug,
+            "id": created["contestId"],
+            "submission_id": contest_submission_id,
+            "before": before,
+        }
 
     section("2. Khởi động lại server")
     restart_server(api, args.restart, Path(args.compose_file), args.service, args.timeout)
@@ -261,6 +405,42 @@ def run(args: argparse.Namespace) -> Report:
         f"HTTP {status}: {users}",
     )
 
+    # Kỳ thi
+    if contest:
+        after = contest_snapshot(api, contest["slug"], new_token, user_id)
+        before = contest["before"]
+        report.check(
+            after["contest"]["id"] == contest["id"],
+            "Kỳ thi vẫn còn, giữ nguyên id",
+            f"Sau khi khởi động lại: {after['contest']}",
+        )
+        report.check(
+            after["contest"] == before["contest"],
+            "Thông tin kỳ thi không đổi (tên, luật, dialect, giờ bắt đầu/kết thúc/đóng băng, phạt)",
+            f"Trước: {before['contest']}\n         Sau:   {after['contest']}",
+        )
+        report.check(
+            after["is_joined"] is True,
+            "Sinh viên vẫn là thí sinh của kỳ thi",
+            f"is_joined = {after['is_joined']}",
+        )
+        report.check(
+            after["problems"] == before["problems"] and bool(after["problems"]),
+            "Danh sách đề của kỳ thi không đổi",
+            f"Trước: {before['problems']}\n         Sau:   {after['problems']}",
+        )
+        status, csaved = api.call("GET", f"/api/v1/submissions/{contest['submission_id']}", token=new_token)
+        report.check(
+            status == 200 and csaved.get("contest_id") == contest["id"],
+            f"Bài nộp #{contest['submission_id']} vẫn gắn với kỳ thi",
+            f"HTTP {status}: contest_id = {csaved.get('contest_id') if isinstance(csaved, dict) else csaved}",
+        )
+        report.check(
+            after["standing"] is not None and after["standing"] == before["standing"],
+            "Dòng bảng xếp hạng của sinh viên không đổi (điểm, phạt, từng đề)",
+            f"Trước: {before['standing']}\n         Sau:   {after['standing']}",
+        )
+
     return report
 
 
@@ -278,6 +458,14 @@ def main() -> int:
     parser.add_argument("--compose-file", default=str(DEFAULT_COMPOSE_FILE), help="File docker compose")
     parser.add_argument("--service", default="server", help="Tên service server trong docker compose")
     parser.add_argument("--timeout", type=int, default=120, help="Số giây tối đa chờ server lên lại")
+    parser.add_argument("--admin-user", default="admin", help="Tài khoản admin để tạo kỳ thi (mặc định %(default)s)")
+    parser.add_argument(
+        "--admin-password",
+        default=None,
+        help="Mật khẩu admin. Nếu bỏ trống: lấy từ biến SQLJUDGE_ADMIN_PASSWORD, hoặc "
+        "INITIAL_ADMIN_PASSWORD trong deploy/.env khi chạy trên máy",
+    )
+    parser.add_argument("--skip-contest", action="store_true", help="Bỏ qua phần kiểm tra kỳ thi")
     args = parser.parse_args()
 
     try:

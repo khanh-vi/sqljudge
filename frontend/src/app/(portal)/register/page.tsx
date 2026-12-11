@@ -24,7 +24,7 @@ export default function RegisterPage() {
     e.preventDefault();
     setError(null);
     if (password.length < 6) {
-      setError('Mat khau phai co it nhat 6 ky tu.');
+      setError('Mật khẩu phải có ít nhất 6 ký tự.');
       return;
     }
 
@@ -57,7 +57,7 @@ export default function RegisterPage() {
       router.push('/problems');
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Dang ky tai khoan that bai.');
+      setError(err instanceof Error ? err.message : 'Đăng ký tài khoản thất bại.');
     } finally {
       setSubmitting(false);
     }
@@ -67,22 +67,22 @@ export default function RegisterPage() {
     <div className="auth-shell">
       <div className="card auth-card">
         <div className="auth-head">
-          <h1>Dang ky tai khoan</h1>
-          <p>Tao tai khoan hoc vien SQL Judge de luyen tap va tham gia ky thi.</p>
+          <h1>Đăng ký tài khoản</h1>
+          <p>Tạo tài khoản SQL Judge để luyện tập và tham gia kỳ thi.</p>
         </div>
 
         <form className="form" onSubmit={onSubmit}>
           {error && <div className="auth-error" role="alert">{error}</div>}
 
           <div className="field">
-            <label htmlFor="reg-username">Ten dang nhap</label>
+            <label htmlFor="reg-username">Tên đăng nhập</label>
             <input
               id="reg-username"
               type="text"
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="vi du: sv_22520001"
+              placeholder="ví dụ: sv_22520001"
               required
             />
           </div>
@@ -102,20 +102,20 @@ export default function RegisterPage() {
 
           <div className="form-row">
             <div className="field">
-              <label htmlFor="reg-fullname">Ho va ten</label>
+              <label htmlFor="reg-fullname">Họ và tên</label>
               <input
                 id="reg-fullname"
                 type="text"
                 autoComplete="name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Nguyen Van A"
+                placeholder="Nguyễn Văn A"
                 required
               />
             </div>
 
             <div className="field">
-              <label htmlFor="reg-mssv">MSSV (khong bat buoc)</label>
+              <label htmlFor="reg-mssv">MSSV (không bắt buộc)</label>
               <input
                 id="reg-mssv"
                 type="text"
@@ -127,14 +127,14 @@ export default function RegisterPage() {
           </div>
 
           <div className="field">
-            <label htmlFor="reg-password">Mat khau</label>
+            <label htmlFor="reg-password">Mật khẩu</label>
             <input
               id="reg-password"
               type="password"
               autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Toi thieu 6 ky tu"
+              placeholder="Tối thiểu 6 ký tự"
               minLength={6}
               required
             />
@@ -142,13 +142,13 @@ export default function RegisterPage() {
 
           <button type="submit" className="btn btn-primary" disabled={submitting}>
             <UserPlus />
-            {submitting ? 'Dang tao tai khoan...' : 'Dang ky'}
+            {submitting ? 'Đang tạo tài khoản…' : 'Đăng ký'}
           </button>
         </form>
 
         <div className="auth-footer">
-          <span>Da co tai khoan?</span>
-          <Link href="/login">Dang nhap ngay</Link>
+          <span>Đã có tài khoản?</span>
+          <Link href="/login">Đăng nhập ngay</Link>
         </div>
       </div>
     </div>

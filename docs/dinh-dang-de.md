@@ -101,6 +101,21 @@ forbidden = []                   # từ khóa cấm thêm, ví dụ ["TOP"] cho 
 
 Mã đề (`code`) đặt theo môi trường: `QLBH-01`, `QLGV-01`… Slug là tên thư mục: `<môi trường>-<số>-<mô tả không dấu>`.
 
+**`tags`**: ghi chi tiết bằng các slug dưới đây. Khi hiện cho sinh viên, server gộp chúng về 8 chủ đề, mỗi chủ đề một màu ([`tags.rs`](../backend/sqljudge-server/src/tags.rs)), nên một đề ghi `["group-by", "having", "aggregate"]` chỉ hiện một thẻ "GROUP BY & HAVING". Slug không có trong bảng vẫn hiện nguyên văn, màu mặc định: muốn thêm chủ đề mới thì sửa `tags.rs` và bảng này trong cùng PR.
+
+| Chủ đề hiển thị | Slug ghi trong `problem.toml` |
+| --- | --- |
+| SELECT & WHERE | `select`, `where`, `distinct`, `order-by` |
+| JOIN | `join` |
+| GROUP BY & HAVING | `group-by`, `having`, `aggregate` |
+| Subquery | `subquery`, `cte`, `exists`, `not-exists`, `in` |
+| Relational Division | `division` |
+| NULL | `null` |
+| Date & Time | `date` |
+| INSERT / UPDATE / DELETE | `insert`, `update`, `delete` |
+
+Trang Luyện tập gộp đề theo môi trường (`environment`), dùng `name` trong `environment.toml` làm tên nhóm và phần chữ của mã đề (`QLBH`) làm nhãn nhóm.
+
 **`statement.md`**: Markdown tiếng Việt. Câu cuối luôn nói rõ kết quả gồm những cột nào, theo thứ tự nào, và thứ tự dòng có được chấm không. Không chép bảng đáp án vào đề: giao diện tự hiện kết quả mong đợi trên bộ công khai.
 
 Tránh bắt sinh viên tự định dạng giá trị khi đề không dạy điều đó. Ví dụ "họ tên" trong QLGV nằm ở hai cột HO và TEN: đề nên yêu cầu trả hai cột riêng thay vì ghép chuỗi, nếu không thì phải ghi rõ cách ghép (`HO + ' ' + TEN`). Tương tự, đề nên trả cột ngày nguyên gốc thay vì bắt `CONVERT` theo một kiểu hiển thị.
@@ -184,6 +199,8 @@ Server đọc `problem-bank/` mỗi lần khởi động ([`problem_bank.rs`](..
 Script môi trường viết tên bảng trần như trên SSMS. Khi nạp, server tự thêm `[{namespace}].` trước mỗi tên bảng (bỏ qua chuỗi, chú thích và tên đã có dấu chấm), để mỗi lần chấm dựng dữ liệu trong schema riêng. Vì vậy không được đặt tên cột trùng tên bảng; server báo lỗi nếu gặp.
 
 Nạp lại là cập nhật theo `slug`: sửa đề thì đề trên server đổi theo. Bộ ẩn bị xóa khỏi thư mục thì bị xóa khỏi server. Đề bị xóa khỏi thư mục thì bị ẩn (`is_visible = false`), không xóa, để bài nộp cũ vẫn xem được.
+
+Khi đã nạp `problem-bank/`, ba đề mẫu có sẵn trong server (QLGV00–02: `engineering-staff-roster`, `student-highest-gpa-by-class`, `high-gpa-students`) không còn trong danh sách Luyện tập. Chúng vẫn mở được bằng slug, dùng được trong kỳ thi và nộp bài được, vì `scripts/test_persistence.py`, `test_contest.py` và `test_backend.py` dùng chúng để thử mà không cần SQL Server.
 
 Chưa hỗ trợ: `column_names = "match"` (database mới có `case_sensitive_cols`, tức so đúng từng chữ hoa thường), nên server từ chối đề dùng giá trị này. Bài sai mẫu `wrong/` chưa lưu vào database, chỉ dùng cho script kiểm tra.
 

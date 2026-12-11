@@ -6,9 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Lock } from 'lucide-react';
 import type { CreateContestInput, ScoringRule, SqlDialect } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { mockProblems } from '@/fixtures/problems.fixture';
-import { mockClassrooms } from '@/fixtures/classes.fixture';
-import { DIALECTS, DIALECT_LABEL, DIFFICULTY_LABEL, isOrganizer, slugify, useRole } from '@/lib/ui';
+import { DIALECTS, DIALECT_LABEL, DIFFICULTY_LABEL, isOrganizer, slugify, useAsync, useRole } from '@/lib/ui';
 import { Empty, Loading } from '@/components/ui-kit';
 
 /** Chuỗi cho ô datetime-local theo giờ máy người dùng. */
@@ -34,16 +32,24 @@ export default function CreateContestPage() {
   const [end, setEnd] = React.useState('');
   const [freeze, setFreeze] = React.useState(true);
   const [freezeMinutes, setFreezeMinutes] = React.useState(30);
-  const [autoUnfreeze, setAutoUnfreeze] = React.useState(true);
   const [privacy, setPrivacy] = React.useState<'public' | 'password' | 'classroom'>('public');
   const [password, setPassword] = React.useState('');
-  const [classCode, setClassCode] = React.useState(mockClassrooms[0]?.code ?? '');
+  const [classCode, setClassCode] = React.useState('');
   const [dialects, setDialects] = React.useState<SqlDialect[]>(['mssql']);
   const [plagiarism, setPlagiarism] = React.useState(true);
   const [clarifications, setClarifications] = React.useState(true);
   const [picked, setPicked] = React.useState<Picked>({});
   const [errors, setErrors] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
+
+  // Đề và lớp lấy từ server (database), không dùng dữ liệu mẫu.
+  const { data: problems, loading: problemsLoading, error: problemsError } = useAsync(() => provider.getProblems(), []);
+  const { data: classrooms, loading: classesLoading, error: classesError } = useAsync(() => provider.getClassrooms(), []);
+
+  // Chọn sẵn lớp đầu tiên khi danh sách lớp tải xong.
+  React.useEffect(() => {
+    if (!classCode && classrooms?.length) setClassCode(classrooms[0].code);
+  }, [classrooms, classCode]);
 
   // Giờ mặc định: bắt đầu sau 1 ngày, kéo dài 2 giờ (đặt sau khi chạy trên trình duyệt để đúng giờ máy).
   React.useEffect(() => {
@@ -92,12 +98,26 @@ export default function CreateContestPage() {
     const endMs = Date.parse(end);
     if (!title.trim()) errs.push('Nhập tên kỳ thi.');
     if (!slug.trim()) errs.push('Nhập mã kỳ thi.');
+    else if (slug.trim().length < 3 || slug.trim().length > 120) errs.push('Mã kỳ thi dài từ 3 đến 120 ký tự.');
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) errs.push('Chọn thời gian bắt đầu và kết thúc.');
     else if (endMs <= startMs) errs.push('Thời gian kết thúc phải sau thời gian bắt đầu.');
     if (freeze && Number.isFinite(endMs) && freezeMinutes * 60000 >= endMs - startMs) errs.push('Thời gian đóng băng phải ngắn hơn thời lượng kỳ thi.');
     if (!order.length) errs.push('Chọn ít nhất một đề.');
+    const labels = order.map((id) => picked[id]?.label.trim() ?? '');
+    if (new Set(labels).size !== labels.length) errs.push('Nhãn đề (A, B, …) không được trùng nhau.');
+    if (ruleType === 'ioi' && order.some((id) => !((picked[id]?.points ?? 0) > 0))) errs.push('Điểm của mỗi đề phải lớn hơn 0.');
     if (!dialects.length) errs.push('Chọn ít nhất một loại SQL.');
+    else {
+      // Đề không có dữ liệu chấm cho loại SQL nào của kỳ thi thì thí sinh không nộp được.
+      const unsolvable = order
+        .map((id) => problems?.find((p) => p.id === id))
+        .filter((p) => p?.supported_dialects?.length && !p.supported_dialects.some((d) => dialects.includes(d)));
+      if (unsolvable.length) {
+        errs.push(`Đề ${unsolvable.map((p) => p?.code).join(', ')} không chấm được bằng loại SQL đã chọn cho kỳ thi.`);
+      }
+    }
     if (privacy === 'password' && !password.trim()) errs.push('Nhập mật khẩu cho kỳ thi.');
+    if (privacy === 'classroom' && !classCode) errs.push('Chọn lớp được tham gia.');
     setErrors(errs);
     if (errs.length) return;
 
@@ -114,7 +134,6 @@ export default function CreateContestPage() {
       problem_ids: order,
       is_freeze_enabled: freeze,
       freeze_minutes_before_end: freeze ? freezeMinutes : undefined,
-      auto_unfreeze: autoUnfreeze,
       privacy_mode: privacy,
       access_password: privacy === 'password' ? password : undefined,
       class_code: privacy === 'classroom' ? classCode : undefined,
@@ -193,8 +212,8 @@ export default function CreateContestPage() {
                 <label htmlFor="freeze">Đóng băng trước khi kết thúc (phút)</label>
                 <input id="freeze" type="number" min={1} value={freezeMinutes} onChange={(e) => setFreezeMinutes(Number(e.target.value))} />
               </div>
-              <div className="field field-check" style={{ alignSelf: 'end' }}>
-                <label><input type="checkbox" checked={autoUnfreeze} onChange={(e) => setAutoUnfreeze(e.target.checked)} />Tự mở băng khi kết thúc</label>
+              <div className="field" style={{ alignSelf: 'end' }}>
+                <span className="helptext">Bảng xếp hạng tự mở băng khi kỳ thi kết thúc.</span>
               </div>
             </div>
           )}
@@ -202,13 +221,21 @@ export default function CreateContestPage() {
 
         <div className="card"><div className="card-head"><h3>Đề thi</h3><span className="muted small">{order.length} đề đã chọn</span></div><div className="card-body">
           <div className="field">
+            {problemsLoading && <Loading text="Đang tải danh sách đề…" />}
+            {problemsError && <div className="msg msg-error">Không tải được danh sách đề: {problemsError}</div>}
+            {!problemsLoading && !problemsError && !problems?.length && (
+              <Empty title="Chưa có đề nào">Thêm đề vào ngân hàng đề trước khi tạo kỳ thi.</Empty>
+            )}
             <div className="choices">
-              {mockProblems.map((p) => {
+              {(problems ?? []).map((p) => {
                 const sel = picked[p.id];
+                const supported = p.supported_dialects?.length
+                  ? ` · ${p.supported_dialects.map((d) => DIALECT_LABEL[d]).join(', ')}`
+                  : '';
                 return (
                   <label key={p.id} style={{ gap: '.5rem' }}>
                     <input type="checkbox" checked={Boolean(sel)} onChange={() => togglePick(p.id)} />
-                    <span style={{ flex: 1, minWidth: 0 }}>{p.title} <span className="muted small mono">{p.code} · {DIFFICULTY_LABEL[p.difficulty]}</span></span>
+                    <span style={{ flex: 1, minWidth: 0 }}>{p.title} <span className="muted small mono">{p.code} · {DIFFICULTY_LABEL[p.difficulty] ?? p.difficulty}{supported}</span></span>
                     {sel && (
                       <>
                         <input aria-label="Nhãn" value={sel.label} maxLength={2} style={{ width: 52 }}
@@ -242,9 +269,16 @@ export default function CreateContestPage() {
           {privacy === 'classroom' && (
             <div className="field">
               <label htmlFor="cls">Lớp</label>
-              <select id="cls" value={classCode} onChange={(e) => setClassCode(e.target.value)}>
-                {mockClassrooms.map((c) => <option key={c.code} value={c.code}>{c.code} – {c.name}</option>)}
-              </select>
+              {classesLoading && <Loading text="Đang tải danh sách lớp…" />}
+              {classesError && <div className="msg msg-error">Không tải được danh sách lớp: {classesError}</div>}
+              {!classesLoading && !classesError && !classrooms?.length && (
+                <span className="helptext">Chưa có lớp nào. Tạo lớp trước, hoặc chọn &quot;Mọi người&quot; / &quot;Có mật khẩu&quot;.</span>
+              )}
+              {!!classrooms?.length && (
+                <select id="cls" value={classCode} onChange={(e) => setClassCode(e.target.value)}>
+                  {classrooms.map((c) => <option key={c.code} value={c.code}>{c.code} – {c.name}</option>)}
+                </select>
+              )}
             </div>
           )}
           <div className="field">

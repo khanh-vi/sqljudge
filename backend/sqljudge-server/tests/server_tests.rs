@@ -20,7 +20,7 @@ use tower::ServiceExt;
 
 static TEST_AUTH_ENV: OnceLock<()> = OnceLock::new();
 
-fn setup_test_app() -> axum::Router {
+fn setup_test_state() -> AppState {
     TEST_AUTH_ENV.get_or_init(|| {
         std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
         std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
@@ -28,8 +28,11 @@ fn setup_test_app() -> axum::Router {
     let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
     Box::leak(Box::new(job_rx));
     let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
-    let state = AppState::new(job_tx, event_tx);
-    create_app(state)
+    AppState::new(job_tx, event_tx)
+}
+
+fn setup_test_app() -> axum::Router {
+    create_app(setup_test_state())
 }
 
 #[tokio::test]
@@ -318,26 +321,110 @@ async fn test_scoreboard_freeze_masking() {
 
 #[tokio::test]
 async fn test_subadmin_plagiarism_and_gradebook_export() {
-    let app = setup_test_app();
+    let state = setup_test_state();
+    let app = create_app(state.clone());
     let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let uri = "/api/v1/subadmin/contests/fulgor-national-sql-cup-2026/plagiarism";
 
-    // 1. Plagiarism report
-    let plag_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/subadmin/contests/fulgor-national-sql-cup-2026/plagiarism")
-                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    // Student 3 gets an unusual answer accepted. Student 4 first tries something
+    // unrelated, then hands in student 3's answer with new aliases and layout but the
+    // same comment. The instructor solves it the usual way.
+    let record = |id: i64, user_id: i64, username: &str, sql: &str, verdict: &str, at: &str| {
+        serde_json::from_value::<sqljudge_server::models::SubmissionRecord>(serde_json::json!({
+            "id": id, "user_id": user_id, "username": username,
+            "problem_id": 1, "problem_code": "QLBH01", "problem_title": "Bai 1",
+            "contest_id": 101, "dialect": "mssql", "source_code": sql,
+            "ast_fingerprint": null, "verdict": verdict, "score": 100,
+            "passed_test_count": 1, "total_test_count": 1, "execution_time_ms": null,
+            "error_message": null, "diff_payload": null, "submitter_ip": "10.0.4.12",
+            "created_at": at
+        }))
+        .unwrap()
+    };
+    let original = "-- khach hang chua tung mua: dung not exists thay vi left join\n\
+        SELECT K.MAKH, K.HOTEN FROM KHACHHANG K WHERE NOT EXISTS \
+        (SELECT 1 FROM HOADON H WHERE H.MAKH = K.MAKH AND H.TRIGIA > 0)";
+    let copy = "-- khach hang chua tung mua: dung not exists thay vi left join\n\
+        select a.makh, a.hoten\nfrom khachhang a\nwhere not exists (select 1 from hoadon b \
+        where b.makh = a.makh and b.trigia > 0)";
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(
+            920_001,
+            3,
+            "student_baryuh",
+            original,
+            "Accepted",
+            "2026-12-01T08:00:00Z",
+        ));
+        subs.push(record(
+            920_002,
+            4,
+            "student_mai",
+            "SELECT COUNT(*) FROM HOADON GROUP BY MAKH",
+            "WrongAnswer",
+            "2026-12-01T08:03:00Z",
+        ));
+        subs.push(record(
+            920_003,
+            4,
+            "student_mai",
+            copy,
+            "Accepted",
+            "2026-12-01T08:09:00Z",
+        ));
+        subs.push(record(
+            920_004,
+            2,
+            "instructor_khanhvi",
+            "SELECT MAKH, HOTEN FROM KHACHHANG WHERE MAKH NOT IN (SELECT MAKH FROM HOADON)",
+            "Accepted",
+            "2026-12-01T08:05:00Z",
+        ));
+    }
 
-    assert_eq!(plag_res.status(), StatusCode::OK);
-    let bytes = plag_res.into_body().collect().await.unwrap().to_bytes();
-    let clusters: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(!clusters.as_array().unwrap().is_empty());
+    // 1. Members cannot see the report.
+    let (status, _) = send_json(&app, "GET", uri, &member_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, report) = send_json(&app, "GET", uri, &subadmin_token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["participants"], 3);
+    assert_eq!(report["accepted_checked"], 3);
+    let cases = report["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1, "{report}");
+    let c = &cases[0];
+    assert_eq!(c["solvers"], 3);
+    assert_eq!(c["forms"], 2);
+    let kinds: Vec<&str> = c["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        kinds.contains(&"comment") && kinds.contains(&"jump"),
+        "{kinds:?}"
+    );
+    assert_eq!(c["level"], "high");
+    let members = c["members"].as_array().unwrap();
+    assert_eq!(members[0]["username"], "student_baryuh");
+    assert_eq!(members[0]["student_code"], "22520001");
+    assert_eq!(members[0]["first"], true);
+    assert_eq!(members[1]["submission_id"], 920_003);
+    assert_eq!(members[1]["changed_approach"], true);
+    assert_eq!(members[1]["attempts"].as_array().unwrap().len(), 2);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/contests/no-such-contest/plagiarism",
+        &subadmin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // 2. Gradebook CSV export with UTF-8 BOM
     let csv_res = app
@@ -997,8 +1084,27 @@ async fn problem_bank_problems_only_offer_and_accept_their_dialects() {
         bank_problem["supported_dialects"],
         serde_json::json!(["mssql"])
     );
+    // With problem-bank/ installed, the built-in sample problems leave the practice list but
+    // can still be opened by slug (smoke scripts and contests use them).
+    for sample in sqljudge_server::fixtures::SAMPLE_PROBLEM_SLUGS {
+        assert!(
+            list.as_array().unwrap().iter().all(|p| p["slug"] != sample),
+            "sample problem {sample} should be hidden from the practice list"
+        );
+    }
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems/engineering-staff-roster")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(
-        find("engineering-staff-roster")["supported_dialects"],
+        json_body(res).await["supported_dialects"],
         serde_json::json!(["sqlite", "postgres", "mssql"])
     );
 
@@ -1131,4 +1237,1103 @@ async fn readiness_endpoint_reports_warming_then_ready_while_health_stays_200() 
     assert_eq!(warm_json["neon"]["state"], "warm");
     assert_eq!(warm_json["azure"]["state"], "warm");
     assert!(warm_json["neon"]["last_ok_secs_ago"].is_number());
+}
+
+#[tokio::test]
+async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // Seed Accepted submissions at now for student_baryuh on problems 1, 2, 3
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        let now = chrono::Utc::now();
+        for pid in [1_i64, 2_i64, 3_i64] {
+            subs.push(sqljudge_server::models::SubmissionRecord {
+                id: 900 + pid,
+                user_id: 3,
+                username: "student_baryuh".to_string(),
+                problem_id: pid,
+                problem_code: format!("P{pid}"),
+                problem_title: format!("Problem {pid}"),
+                contest_id: None,
+                dialect: Dialect::Sqlite,
+                source_code: "SELECT 1 FROM Employees".to_string(),
+                ast_fingerprint: None,
+                verdict: fulgor_core::Verdict::Accepted,
+                score: 100,
+                passed_test_count: 1,
+                total_test_count: 1,
+                execution_time_ms: Some(5),
+                error_message: None,
+                diff_payload: None,
+                submitter_ip: None,
+                created_at: now,
+            });
+        }
+    }
+
+    let app = create_app(state);
+
+    // 1. Member cannot create a classroom -> 403
+    let create_payload = serde_json::json!({
+        "code": "IS201.P11",
+        "name": "He quan tri CSDL",
+        "semester": "HK1-2026"
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 2. Subadmin creates IS201.P11 -> 201, duplicate -> 409
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+
+    let dup_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_res.status(), StatusCode::CONFLICT);
+
+    // 3. Member cannot view unjoined class -> 403; invalid join code -> 404; valid join -> 200
+    let unjoined = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/IS201.P11")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjoined.status(), StatusCode::FORBIDDEN);
+
+    let bad_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "code": "NOPE.999" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_join.status(), StatusCode::NOT_FOUND);
+
+    let join_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/classes/join")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(join_ok.status(), StatusCode::OK);
+
+    // 4. Create 3 assignments covering on-time, late-with-20%-penalty, and late-disallowed
+    let now = chrono::Utc::now();
+    let assignments = vec![
+        serde_json::json!({
+            "title": "Lab 1 (On time)",
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1]
+        }),
+        serde_json::json!({
+            "title": "Lab 2 (Late 20% penalty)",
+            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "allow_late": true,
+            "late_penalty_pct": 20,
+            "problem_ids": [2]
+        }),
+        serde_json::json!({
+            "title": "Lab 3 (Closed)",
+            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [3]
+        }),
+    ];
+    for payload in assignments {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/classes/IS201.P11/assignments")
+                    .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    // 5. Verify grade calculation: (100 + 80 + 0) / 300 * 10 = 6.0, solved_problems = 2/3
+    let grades_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/IS201.P11/grades")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grades_res.status(), StatusCode::OK);
+    let grades = json_body(grades_res).await;
+    let arr = grades.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["student_code"], "22520001");
+    assert_eq!(arr[0]["solved_problems"], 2);
+    assert_eq!(arr[0]["total_problems"], 3);
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 6.0).abs() < 1e-6);
+
+    // 6. Export CSV includes real calculated grade 6.00
+    let csv_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/IS201.P11/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csv_res.status(), StatusCode::OK);
+    let csv_bytes = csv_res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&csv_bytes[0..3], &[0xEF, 0xBB, 0xBF]);
+    let csv_text = String::from_utf8(csv_bytes[3..].to_vec()).unwrap();
+    assert!(csv_text.contains("22520001"));
+    assert!(csv_text.contains("6.00"));
+}
+
+#[tokio::test]
+async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
+    let state = setup_test_state();
+    {
+        let mut users = sqljudge_server::state::write_lock(&state.users);
+        if let Some(u) = users.get_mut(&3) {
+            u.full_name = "=SUM(A1:A2)".to_string();
+        }
+    }
+    let app = create_app(state);
+
+    let other_subadmin = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+    let owner_subadmin = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    // Another instructor cannot view or export class 101 gradebook -> 403 Forbidden
+    for uri in [
+        "/api/v1/classes/101/grades",
+        "/api/v1/subadmin/classes/101/gradebook/export",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {other_subadmin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+
+    // Admin can access any class gradebook -> 200 OK
+    let admin_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/classes/101/grades")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(admin_res.status(), StatusCode::OK);
+
+    // Owner instructor export neutralizes leading formula character with `'`
+    let export_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/101/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_subadmin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(export_res.status(), StatusCode::OK);
+    let bytes = export_res.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = String::from_utf8(bytes[3..].to_vec()).unwrap();
+    assert!(csv_text.contains("'=SUM(A1:A2)"));
+}
+
+#[tokio::test]
+async fn teacher_problem_and_environment_editor_lifecycle() {
+    let app = setup_test_app();
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // 1. Member is forbidden from creating environments or problems
+    let env_payload = serde_json::json!({
+        "slug": "qlkh-custom",
+        "name": "Quan ly khach hang",
+        "description_md": "CSDL khach hang mau",
+        "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40), DOANHSO MONEY);",
+        "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN, DOANHSO) VALUES ('KH01', 'Nguyen Van A', 1500000), ('KH02', 'Tran Thi B', 500000);",
+        "hidden_patches": [
+            { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN, DOANHSO) VALUES ('KH03', 'Le Van C', 1000000);" }
+        ]
+    });
+
+    let member_env = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/environments")
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(env_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(member_env.status(), StatusCode::FORBIDDEN);
+
+    // 2. Subadmin creates custom environment -> 201 with 2 datasets (public + 1 hidden)
+    let create_env = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/environments")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(env_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_env.status(), StatusCode::CREATED);
+    let env_json = json_body(create_env).await;
+    assert_eq!(env_json["slug"], "qlkh-custom");
+    assert_eq!(env_json["dataset_count"], 2);
+
+    // 3. Verify DML problem without check_query fails with 400
+    let bad_dml = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems/verify")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "code": "QLKH-01",
+                        "slug": "qlkh-01-khach-vip",
+                        "title": "Tang doanh so",
+                        "environment_slug": "qlkh-custom",
+                        "difficulty": "easy",
+                        "mode": "dml_mutation",
+                        "solution_sql": "UPDATE KHACHHANG SET DOANHSO = DOANHSO + 1000 WHERE MAKH = 'KH01';"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_dml.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Verify valid draft and wrong solutions AST check -> 200
+    let draft = serde_json::json!({
+        "code": "QLKH-01",
+        "slug": "qlkh-01-khach-vip",
+        "title": "Khach hang VIP",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH, HOTEN co DOANHSO > 1000000.",
+        "strict_order": false,
+        "float_epsilon": 1e-6,
+        "time_limit_ms": 2000,
+        "tags": ["select", "where"],
+        "solution_sql": "SELECT MAKH, HOTEN FROM KHACHHANG WHERE DOANHSO > 1000000;",
+        "wrong_solutions": [
+            { "name": "thieu-cot", "sql_code": "SELECT MAKH FROM KHACHHANG;" }
+        ]
+    });
+
+    let verify_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems/verify")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verify_res.status(), StatusCode::OK);
+
+    // 5. Create problem, reload for editor, and update it
+    let create_prob = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/subadmin/problems")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_prob.status(), StatusCode::CREATED);
+
+    let edit_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/problems/qlkh-01-khach-vip")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(edit_get.status(), StatusCode::OK);
+    let edit_json = json_body(edit_get).await;
+    assert_eq!(edit_json["wrong_solutions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        edit_json["solution_sql"],
+        "SELECT MAKH, HOTEN FROM KHACHHANG WHERE DOANHSO > 1000000;"
+    );
+
+    let mut updated_draft = draft;
+    updated_draft["title"] = serde_json::Value::String("Khach hang VIP (Updated)".to_string());
+    let update_res = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/subadmin/problems/qlkh-01-khach-vip")
+                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(updated_draft.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_res.status(), StatusCode::OK);
+    let update_json = json_body(update_res).await;
+    assert_eq!(update_json["title"], "Khach hang VIP (Updated)");
+}
+
+#[tokio::test]
+async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_post_slug() {
+    let app = setup_test_app_with_problem_bank();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // Create a custom environment so the teacher has a valid target alongside bank envs.
+    let (status, env_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-custom",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(env_json["is_bank"], false);
+    assert_eq!(env_json["is_custom"], true);
+
+    let (status, envs_json) = send_json(&app, "GET", "/api/v1/environments", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let qlbh_env = envs_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["slug"] == "qlbh")
+        .unwrap();
+    assert_eq!(qlbh_env["is_bank"], true);
+    assert_eq!(qlbh_env["is_custom"], false);
+
+    // 1. Creating a problem inside a problem-bank environment (`qlbh`) -> 409
+    let bank_draft = serde_json::json!({
+        "code": "QLBH-99",
+        "slug": "qlbh-99-custom",
+        "title": "Thu tao de trong qlbh",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MASP.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(bank_draft),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 2. Updating a `problem-bank/` problem (`qlbh-01-...`) -> 409 (both on qlbh and custom env)
+    let edit_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Sua de ngan hang",
+        "environment_slug": "qlbh",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MASP FROM SANPHAM;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(edit_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    let move_bank = serde_json::json!({
+        "code": "QLBH-01",
+        "slug": "qlbh-01-san-pham-trung-quoc",
+        "title": "Chuyen de ngan hang sang custom",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung sua.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlbh-01-san-pham-trung-quoc",
+        &token,
+        Some(move_bank),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+
+    // 3. POST rejects duplicate slug with 409; PUT updates the existing custom problem
+    let custom_draft = serde_json::json!({
+        "code": "QLKH-01",
+        "slug": "qlkh-01-dup-check",
+        "title": "De custom 1",
+        "environment_slug": "qlkh-custom",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(custom_draft.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let mut dup_post = custom_draft.clone();
+    dup_post["code"] = serde_json::json!("QLKH-02");
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &token,
+        Some(dup_post),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "PROBLEM_SLUG_EXISTS");
+
+    let mut put_update = custom_draft;
+    put_update["title"] = serde_json::json!("De custom 1 (PUT)");
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/qlkh-01-dup-check",
+        &token,
+        Some(put_update),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["title"], "De custom 1 (PUT)");
+}
+
+// ---------------------------------------------------------------------------
+// Contest validation and submission gate
+// ---------------------------------------------------------------------------
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let body = match body {
+        Some(v) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let res = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+fn running_contest_payload(slug: &str) -> serde_json::Value {
+    let start = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let end = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    serde_json::json!({
+        "title": "Gate Test",
+        "slug": slug,
+        "rule_type": "icpc",
+        "allowed_dialects": ["sqlite"],
+        "start_time": start,
+        "end_time": end,
+        "penalty_minutes": 20,
+        "problem_ids": [1]
+    })
+}
+
+#[tokio::test]
+async fn create_contest_rejects_invalid_input() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let mut bad_freeze = running_contest_payload("bad-freeze");
+    bad_freeze["freeze_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339());
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(bad_freeze)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_FREEZE_TIME");
+
+    let mut no_problems = running_contest_payload("no-problems");
+    no_problems["problem_ids"] = serde_json::json!([]);
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(no_problems)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "NO_PROBLEMS");
+
+    let mut dup = running_contest_payload("dup-problems");
+    dup["problem_ids"] = serde_json::json!([1, 1]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(dup)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "DUPLICATE_PROBLEM");
+
+    let mut unknown = running_contest_payload("unknown-problem");
+    unknown["problem_ids"] = serde_json::json!([987_654]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(unknown)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "UNKNOWN_PROBLEM");
+
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("Bad Slug!")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_SLUG");
+
+    let mut zero_points = running_contest_payload("zero-points");
+    zero_points["rule_type"] = serde_json::json!("ioi");
+    zero_points["problem_customizations"] =
+        serde_json::json!({ "1": { "label": "A", "points": 0 } });
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &token, Some(zero_points)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_POINTS");
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("dup-slug")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("dup-slug")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "CONTEST_SLUG_EXISTS");
+}
+
+#[tokio::test]
+async fn contest_reports_privacy_mode() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let mut with_pw = running_contest_payload("privacy-password");
+    with_pw["access_password"] = serde_json::json!("Room-Password-2026");
+    let (status, _) = send_json(&app, "POST", "/api/v1/contests", &token, Some(with_pw)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/privacy-password",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(json["privacy_mode"], "password");
+    assert_eq!(json["requires_password"], true);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &token,
+        Some(running_contest_payload("privacy-public")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/privacy-public", &token, None).await;
+    assert_eq!(json["privacy_mode"], "public");
+    assert_eq!(json["requires_password"], false);
+
+    let mut bad_class = running_contest_payload("privacy-bad-class");
+    bad_class["class_code"] = serde_json::json!("NO.SUCH.CLASS");
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &token, Some(bad_class)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "CLASS_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn contest_submission_gate_checks_contest_problem_and_dialect() {
+    let app = setup_test_app();
+    let organizer = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &organizer,
+        Some(running_contest_payload("gate-contest")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let contest_id = json["contestId"].as_i64().unwrap();
+
+    // One student per case: the per-user rate limit allows a burst of 2.
+    let cases = [
+        // (problem_id, dialect, contest_id, expected status, expected error code)
+        (
+            1,
+            "sqlite",
+            999_999,
+            StatusCode::NOT_FOUND,
+            Some("CONTEST_NOT_FOUND"),
+        ),
+        (
+            2,
+            "sqlite",
+            contest_id,
+            StatusCode::BAD_REQUEST,
+            Some("PROBLEM_NOT_IN_CONTEST"),
+        ),
+        (
+            1,
+            "postgres",
+            contest_id,
+            StatusCode::BAD_REQUEST,
+            Some("DIALECT_NOT_ALLOWED_IN_CONTEST"),
+        ),
+        (1, "sqlite", contest_id, StatusCode::OK, None),
+    ];
+    for (idx, (problem_id, dialect, cid, expected_status, expected_code)) in
+        cases.into_iter().enumerate()
+    {
+        let user_id = 770 + i64::try_from(idx).unwrap();
+        let member = create_jwt(user_id, &format!("gate_student_{idx}"), UserRole::Member).unwrap();
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/api/v1/contests/gate-contest/join",
+            &member,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, json) = send_json(
+            &app,
+            "POST",
+            "/api/v1/submissions",
+            &member,
+            Some(serde_json::json!({
+                "problem_id": problem_id, "dialect": dialect, "contest_id": cid,
+                "source_code": "SELECT id, name, department, salary FROM Employees"
+            })),
+        )
+        .await;
+        assert_eq!(status, expected_status, "case {idx}: {json}");
+        if let Some(code) = expected_code {
+            assert_eq!(json["error_code"], code, "case {idx}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn public_profile_counts_real_progress_by_difficulty_and_topic() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    let get = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            json_body(res).await
+        }
+    };
+    let problems = get("/api/v1/problems").await;
+    let problems = problems.as_array().unwrap();
+    assert!(problems.len() >= 2);
+    let solved = &problems[0];
+    let tried = &problems[1];
+
+    // The seeded instructor account (id 2) solves the first problem and fails the second.
+    let user_id = 2;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "instructor_khanhvi",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(910_001, solved["id"].as_i64().unwrap(), "Accepted"));
+        subs.push(record(
+            910_002,
+            tried["id"].as_i64().unwrap(),
+            "WrongAnswer",
+        ));
+    }
+
+    let profile = get("/api/v1/users/instructor_khanhvi").await;
+    let b = &profile["solved_breakdown"];
+    let count = |key: &str| b[key].as_i64().unwrap();
+    let difficulty_total = |d: &str| {
+        problems
+            .iter()
+            .filter(|p| p["difficulty"].as_str().unwrap().eq_ignore_ascii_case(d))
+            .count() as i64
+    };
+    for d in ["easy", "medium", "hard"] {
+        assert_eq!(count(&format!("{d}_total")), difficulty_total(d), "{d}");
+        let expected = i64::from(
+            solved["difficulty"]
+                .as_str()
+                .unwrap()
+                .eq_ignore_ascii_case(d),
+        );
+        assert_eq!(count(d), expected, "{d} solved");
+    }
+
+    // One entry per catalog topic present in the list, each with its own solved/total.
+    let skills = profile["skill_competencies"].as_array().unwrap();
+    assert!(!skills.is_empty());
+    for s in skills {
+        let slug = s["slug"].as_str().unwrap();
+        let with_topic: Vec<_> = problems
+            .iter()
+            .filter(|p| {
+                p["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["slug"] == slug)
+            })
+            .collect();
+        assert_eq!(
+            s["total"].as_i64().unwrap(),
+            with_topic.len() as i64,
+            "{slug}"
+        );
+        let solved_here = with_topic.iter().any(|p| p["id"] == solved["id"]);
+        assert_eq!(
+            s["solved"].as_i64().unwrap(),
+            i64::from(solved_here),
+            "{slug}"
+        );
+    }
+
+    // The leaderboard does not carry per-user progress.
+    let users = get("/api/v1/users").await;
+    assert!(users
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|u| u["skill_competencies"] == serde_json::json!([])));
+}
+
+#[tokio::test]
+async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
+    TEST_AUTH_ENV.get_or_init(|| {
+        std::env::set_var("JWT_SECRET", "server-tests-only-jwt-secret-at-least-32");
+        std::env::set_var("INITIAL_ADMIN_PASSWORD", "Password123!");
+    });
+    let (job_tx, job_rx) = flume::bounded::<SubmissionJob>(100);
+    Box::leak(Box::new(job_rx));
+    let (event_tx, _) = broadcast::channel::<SubmissionEvent>(100);
+    let state = AppState::new(job_tx, event_tx);
+    let app = create_app(state.clone());
+
+    // Anonymous visitors get no per-viewer fields.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/problems")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let anon = json_body(res).await;
+    let anon = anon.as_array().unwrap();
+    assert!(anon.len() >= 2, "need at least two sample problems");
+    assert!(anon
+        .iter()
+        .all(|p| p.get("is_solved").is_none() && p.get("is_attempted").is_none()));
+    let solved_id = anon[0]["id"].as_i64().unwrap();
+    let tried_id = anon[1]["id"].as_i64().unwrap();
+
+    // A student who failed then passed problem A, and only failed problem B.
+    let user_id = 4242;
+    let record =
+        |id: i64, problem_id: i64, verdict: &str| -> sqljudge_server::models::SubmissionRecord {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "user_id": user_id, "username": "progress_student",
+                "problem_id": problem_id, "problem_code": "X", "problem_title": "X",
+                "contest_id": null, "dialect": "mssql", "source_code": "SELECT 1",
+                "ast_fingerprint": null, "verdict": verdict, "score": 0,
+                "passed_test_count": 0, "total_test_count": 1, "execution_time_ms": null,
+                "error_message": null, "diff_payload": null, "submitter_ip": null,
+                "created_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap()
+        };
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(900_001, solved_id, "WrongAnswer"));
+        subs.push(record(900_002, solved_id, "Accepted"));
+        subs.push(record(900_003, tried_id, "WrongAnswer"));
+    }
+
+    let token = create_jwt(user_id, "progress_student", UserRole::Member).unwrap();
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", &token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    for p in list.as_array().unwrap() {
+        let id = p["id"].as_i64().unwrap();
+        let (solved, attempted) = (p["is_solved"].as_bool(), p["is_attempted"].as_bool());
+        if id == solved_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(true), Some(true)),
+                "problem {id}"
+            );
+        } else if id == tried_id {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(true)),
+                "problem {id}"
+            );
+        } else {
+            assert_eq!(
+                (solved, attempted),
+                (Some(false), Some(false)),
+                "problem {id}"
+            );
+        }
+    }
+
+    // `?mine=true` returns only the viewer's own submissions; anonymous visitors get none.
+    let (status, mine) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&mine=true",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mine = mine.as_array().unwrap();
+    assert_eq!(mine.len(), 3);
+    assert!(mine.iter().all(|s| s["user_id"] == user_id));
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/submissions?mine=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await, serde_json::json!([]));
+
+    // `?user=` returns one account's submissions to anyone (profile page), case-insensitive.
+    let (status, by_user) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?limit=200&user=Progress_Student",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let by_user = by_user.as_array().unwrap();
+    assert_eq!(by_user.len(), 3);
+    assert!(by_user.iter().all(|s| s["username"] == "progress_student"));
+    let (status, nobody) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?user=no_such_user",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nobody, serde_json::json!([]));
+
+    // The single-problem endpoint used by the workspace reports the same status.
+    let slug = anon[0]["slug"].as_str().unwrap();
+    let (status, one) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/problems/{slug}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["is_solved"], true);
 }

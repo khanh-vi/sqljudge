@@ -84,6 +84,9 @@ pub struct ProblemScoreboardCell {
     pub is_first_to_solve: Option<bool>,
     pub frozen_attempts: Option<i32>,
     pub submitted_after_freeze: Option<bool>,
+    /// Best score reached before the freeze (used to mask the student view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_freeze_score: Option<i32>,
 }
 
 /// User contest standing record.
@@ -193,13 +196,91 @@ impl ProblemRecord {
     }
 }
 
+/// Problem item nested under a classroom assignment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignmentProblemDto {
+    pub problem_id: i64,
+    pub code: String,
+    pub slug: String,
+    pub title: String,
+    pub difficulty: String,
+    pub points: i32,
+    #[serde(default)]
+    pub is_solved: bool,
+    #[serde(default)]
+    pub is_late_solved: bool,
+}
+
 /// Assignment summary item nested under `ClassroomDto`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassroomAssignmentDto {
     pub id: i64,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_md: Option<String>,
     pub deadline: String,
     pub problem_count: i32,
+    #[serde(default)]
+    pub allow_late: bool,
+    #[serde(default)]
+    pub late_penalty_pct: i32,
+    #[serde(default)]
+    pub problems: Vec<AssignmentProblemDto>,
+}
+
+/// Dataset summary exposed by environment listing endpoints.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatasetSummaryDto {
+    pub id: i64,
+    pub dataset_name: String,
+    pub is_public: bool,
+    pub weight_score: i32,
+}
+
+/// Environment summary exposed to the problem editor and catalog.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentSummaryDto {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description_md: Option<String>,
+    pub allowed_tables: Vec<String>,
+    pub is_bank: bool,
+    pub is_custom: bool,
+    pub dataset_count: usize,
+    pub datasets: Vec<DatasetSummaryDto>,
+}
+
+/// Sample wrong solution query (`wrong/*.sql`) attached to a problem.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WrongSolutionDto {
+    pub name: String,
+    pub sql_code: String,
+}
+
+/// Full editable problem record returned to subadmins/teachers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProblemEditorDto {
+    pub id: i64,
+    pub code: String,
+    pub slug: String,
+    pub title: String,
+    pub environment_slug: String,
+    pub is_bank: bool,
+    pub difficulty: String,
+    pub mode: ProblemMode,
+    pub statement_md: String,
+    pub hint_md: Option<String>,
+    pub editorial_md: Option<String>,
+    pub strict_order: bool,
+    pub case_sensitive_cols: bool,
+    pub float_epsilon: f64,
+    pub time_limit_ms: u64,
+    pub forbidden_ast_keywords: Vec<String>,
+    pub tags: Vec<String>,
+    pub solution_sql: String,
+    pub check_query: Option<String>,
+    pub wrong_solutions: Vec<WrongSolutionDto>,
 }
 
 /// University classroom/course section DTO matching frontend contract.
@@ -250,25 +331,4 @@ pub struct SubmissionRecord {
     pub diff_payload: Option<ResultSetDiff>,
     pub submitter_ip: Option<String>,
     pub created_at: DateTime<Utc>,
-}
-
-/// Anti-cheating candidate pair report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlagiarismCluster {
-    pub problem_code: String,
-    pub similarity_score: f64,
-    pub match_type: String, // "EXACT_AST_MATCH" | "WINNOWING_FUZZY"
-    pub user_a: PlagiarismUserInfo,
-    pub user_b: PlagiarismUserInfo,
-    pub time_delta_sec: i64,
-    pub shared_ip: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlagiarismUserInfo {
-    pub id: i64,
-    pub username: String,
-    pub student_code: Option<String>,
-    pub submitted_at: DateTime<Utc>,
-    pub ip: Option<String>,
 }

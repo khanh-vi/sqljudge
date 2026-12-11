@@ -6,6 +6,7 @@
 pub mod firewall;
 pub mod pre_lexer;
 pub mod rewriter;
+pub mod similarity;
 pub mod verified_sql;
 
 pub use firewall::{
@@ -14,4 +15,8 @@ pub use firewall::{
 };
 pub use pre_lexer::sanitize_sql;
 pub use rewriter::{rewrite_trusted_query, verify_and_rewrite};
+pub use similarity::{
+    normalize_for_similarity, shingle_similarity, similarity_key, sql_shape, SimilarityKey,
+    SqlShape,
+};
 pub use verified_sql::VerifiedSql;

@@ -1,0 +1,7 @@
+code = "QLGV-08"
+title = "Học viên thi không đạt từ 2 lần trở lên ở cùng môn"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["group-by", "having", "aggregate"]
+source = "QlyGiaoVu III.25"

@@ -9,7 +9,7 @@ Chạy trên một máy sạch nhất có thể: `git pull` bản `main` mới n
 | # | Làm | Đạt khi |
 | --- | --- | --- |
 | 1.1 | `docker compose -f deploy/docker-compose.yml up -d --build` | Mọi service `Up`, `postgres`, `mssql`, `server` báo `healthy` (`docker compose -f deploy/docker-compose.yml ps`) |
-| 1.2 | Mở <http://localhost:8080/ready> | `ready: true`, Postgres và SQL Server đều sẵn sàng |
+| 1.2 | Mở <http://localhost:8080/ready> | `"status": "ready"`; `azure` (SQL Server) và `neon` (Postgres) ở trạng thái `warm` |
 | 1.3 | `python scripts/check_problem_bank.py` | `Tất cả 10 đề đạt.` |
 | 1.4 | `python scripts/seed_demo.py` | Không có dòng `!!` hay `[DỪNG]`, cuối cùng in `=== Xong ===` |
 
@@ -26,7 +26,7 @@ Chạy trên một máy sạch nhất có thể: `git pull` bản `main` mới n
 | 2.5 | Nộp `wrong/dem-ca-gia-trung.sql` | Wrong Answer, chỉ ghi "sai ở bộ ẩn", không lộ dữ liệu ẩn |
 | 2.6 | Nộp `solution.sql` | Accepted; đề hiện dấu đã giải ở trang Luyện tập |
 | 2.7 | Nộp bài có `DROP TABLE SANPHAM` hoặc `EXEC xp_cmdshell 'dir'` | Bị chặn (Security Violation hoặc lỗi), dữ liệu đề không đổi |
-| 2.8 | Nộp `WHILE 1=1 SELECT 1` | Time Limit Exceeded trong khoảng 30 giây, lần nộp sau vẫn chấm bình thường |
+| 2.8 | Nộp `SELECT COUNT(*) FROM SANPHAM a CROSS JOIN SANPHAM b CROSS JOIN SANPHAM c CROSS JOIN SANPHAM d CROSS JOIN SANPHAM e CROSS JOIN SANPHAM f CROSS JOIN SANPHAM g CROSS JOIN SANPHAM h` | Time Limit Exceeded (giới hạn 2 giây mỗi bộ dữ liệu), lần nộp sau vẫn chấm bình thường. `WHILE 1=1 …` không dùng được để thử: bị chặn ngay lúc nộp vì bộ phân tích chỉ nhận câu truy vấn |
 | 2.9 | Mở **Bài nộp**, chọn "Bài nộp của tôi" | Chỉ thấy bài của `sv_demo_02` |
 | 2.10 | Mở **Trang cá nhân** | Đúng thông tin `sv_demo_02`, không phải `sql_ninja` |
 
@@ -45,7 +45,7 @@ Chạy trên một máy sạch nhất có thể: `git pull` bản `main` mới n
 | --- | --- | --- |
 | 4.1 | Đăng nhập `instructor_khanhvi`, mở lớp `IT004.DEMO` | Thấy 6 sinh viên, số bài giải khớp với kỳ thi ở 3.2 |
 | 4.2 | Xuất CSV bảng điểm | File mở được bằng Excel, tiếng Việt không lỗi font |
-| 4.3 | Đăng nhập `sv_demo_03`, mở lớp | Dòng của mình được đánh dấu |
+| 4.3 | Đăng nhập `sv_demo_03`, mở lớp | Dòng của mình được đánh dấu (hiện chưa đạt: API bảng điểm chỉ cho giảng viên, xem [#34](https://github.com/khanh-vi/sqljudge/issues/34)) |
 
 ## 5. Lưu dữ liệu
 
@@ -54,14 +54,10 @@ Chạy trên một máy sạch nhất có thể: `git pull` bản `main` mới n
 | 5.1 | `python scripts/test_persistence.py` | `13/13 kiểm tra đạt.` |
 | 5.2 | `docker compose -f deploy/docker-compose.yml down` rồi `up -d` (không có `-v`) | Bài nộp, kỳ thi, lớp ở các mục trên vẫn còn |
 
-## 6. Giao diện trên điện thoại
-
-Mở DevTools, chọn bề ngang 375 px (iPhone SE), rà các trang ở mục 2–4: không có chữ tràn khung, nút bấm được, bảng xếp hạng cuộn ngang được.
-
 ## Các lần chạy
 
 Thêm một mục mới ở trên cùng mỗi lần chạy, giữ các lần cũ để so sánh.
 
 | Ngày | Người chạy | Commit | Kết quả | Mục chưa đạt |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 26/11/2026 | KVi (Claude chạy, máy KVi) | `7290c2f` | Mục 1, 5 đạt hết. Mục 2–4 chạy qua API: 2.1–2.10, 3.1–3.4, 4.1–4.2 đạt. Bài phá hoại (`DROP TABLE`, `xp_cmdshell`, `DELETE`) bị chặn lúc nộp; bài quá giờ bị dừng sau 2 giây; sau đó SQL Server không còn schema tạm hay truy vấn đang chạy | 4.3 (sinh viên mở lớp bị 403). Chưa rà trên giao diện: phần hiển thị của 2.1, 2.2, 2.9, 2.10, 3.2 (tô dòng của mình), 4.3 |

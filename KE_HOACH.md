@@ -11,41 +11,62 @@ Hai thay đổi so với kế hoạch ngày 07/11:
 - **Nền tảng mới.** Từ 07/11 đến 14/11, Huy viết lại dự án: server bằng Rust (`backend/`, `crates/`), giao diện bằng Next.js (`frontend/`). Bản Django chuyển vào `legacy/django`, vẫn chạy được và vẫn có trong CI.
 - **Chấm bằng SQL Server.** Môn học dạy trên SSMS nên sinh viên viết T-SQL (`TOP`, `GETDATE()`, `N'...'`). Bài nộp sẽ được chấm trên SQL Server thật (Azure SQL), không chấm trên SQLite hay MySQL nữa. Huy đã làm phần chạy bài trên SQL Server, mở cho sinh viên từ 23/11.
 
-Tình trạng ngày 26/11 ([repo](https://github.com/khanh-vi/sqljudge), việc chi tiết trên [bảng tiến độ](https://github.com/users/khanh-vi/projects/1)):
+Tình trạng ngày 11/12, sau mốc chốt tính năng 5/12 ([repo](https://github.com/khanh-vi/sqljudge), việc chi tiết trên [bảng tiến độ](https://github.com/users/khanh-vi/projects/1)). Cả 4 tính năng chính đã có trên `main`; phần còn lại là đưa bản mới lên mạng và kiểm tra trước demo.
 
-- **Chấm bài:** chấm theo dữ liệu của từng đề, đáp án tạo từ lời giải mẫu, sinh viên đã nộp và chạy thử T-SQL được. Có hàng đợi và nhóm kết nối để chấm nhiều bài cùng lúc (mặc định 4). Còn thiếu:
-  - Chưa kiểm chứng trên Azure SQL thật (dừng bài quá giờ, dọn schema, cách ly, bài phá hoại), vì chưa có database Azure.
-  - Chưa ghi kết quả thử tải; `column_names = "match"` chưa hỗ trợ.
-- **Lưu dữ liệu:** tài khoản, đề, bài nộp, kỳ thi lưu trong Postgres; kiểm thử tắt/mở server đạt 13/13 ([kiem-thu-luu-du-lieu.md](docs/kiem-thu-luu-du-lieu.md)).
-- **Đề:** đủ 10 đề T-SQL của KVi (QLBH-01…05, QLGV-01…05), mỗi môi trường có 3 bộ ẩn.
-- **Giao diện:** có đăng nhập, đăng ký; Luyện tập, Làm bài, Bài nộp, Kỳ thi nối với server thật. `docker compose` mặc định chạy chế độ `live`. Có dữ liệu demo (`scripts/seed_demo.py`).
-- **Lớp học:** server mới có xem danh sách lớp, bảng điểm, xuất CSV. Chưa có tạo lớp, vào lớp bằng mã, bài tập, nộp muộn; chưa có trang soạn đề.
-- **Kỳ thi:** có API tạo kỳ thi, tham gia, bảng xếp hạng tính từ bài nộp thật. Chưa chạy trọn ICPC/IOI có đóng băng, chưa thử 100 thí sinh.
-- **Triển khai:** chưa có bản trên mạng. Database Azure chưa tạo được (subscription bị khóa).
-- **GitHub:** chưa bật được branch protection vì repo private ở gói Free ([#42](https://github.com/khanh-vi/sqljudge/issues/42)).
+- **Chấm bài:** chấm T-SQL trên SQL Server theo dữ liệu của từng đề, đáp án tạo từ lời giải mẫu, chấm nhiều bài cùng lúc. Đã kiểm chứng trên Azure SQL thật: dừng bài quá giờ, dọn schema, cách ly, chặn bài phá hoại ([#26](https://github.com/khanh-vi/sqljudge/issues/26)). Hỗ trợ `column_names = "match"` ([#28](https://github.com/khanh-vi/sqljudge/issues/28)). Có script thử tải `scripts/load_test_sandbox.ps1` ([#27](https://github.com/khanh-vi/sqljudge/issues/27)), kết quả chưa ghi vào `docs/`.
+- **Lưu dữ liệu:** tài khoản, đề, bài nộp, kỳ thi, lớp học lưu trong Postgres. Kiểm thử tắt/mở server đạt 20/20 trên máy và trên Render ([kiem-thu-luu-du-lieu.md](docs/kiem-thu-luu-du-lieu.md)); lần trên Render chạy ở bản fork của Trí, chưa chạy lại trên bản nhóm.
+- **Đề:** 20 đề T-SQL trong `problem-bank/`: 10 đề của KVi (QLBH-01…05, QLGV-01…05) và 10 đề của Thịnh (QLBH-06…10, QLGV-06…10, [#36](https://github.com/khanh-vi/sqljudge/issues/36)), mỗi môi trường có 3 bộ ẩn, `check_problem_bank.py` báo cả 20 đề đạt. 3 đề mẫu tiếng Anh (`Employees`) ẩn khỏi trang Luyện tập, vẫn mở được bằng đường dẫn.
+- **Giao diện:** đăng nhập, đăng ký; Luyện tập (đánh dấu đề đã giải/đã thử, tiến độ, nhóm đề theo bộ QLBH/QLGV, 8 chủ đề thống nhất), Làm bài, Bài nộp, Kỳ thi, Lớp học, trang cá nhân (tiến độ thật theo độ khó và chủ đề) đều nối với server thật. Có dữ liệu demo (`scripts/seed_demo.py`).
+- **Lớp học:** tạo lớp, vào lớp bằng mã, bài tập có hạn nộp và nộp muộn, bảng điểm tính trên số bài được giao, xuất CSV; trang soạn đề và testcase cho giáo viên, kiểm tra lời giải mẫu trước khi lưu ([#33](https://github.com/khanh-vi/sqljudge/issues/33), [#34](https://github.com/khanh-vi/sqljudge/issues/34), [#35](https://github.com/khanh-vi/sqljudge/issues/35)).
+- **Kỳ thi:** tạo kỳ thi, tham gia, bảng xếp hạng ICPC và IOI có đóng băng tính từ bài nộp thật. `scripts/test_contest.py` đạt 60/60 với 20 thí sinh ([kiem-thu-ky-thi.md](docs/kiem-thu-ky-thi.md)); còn chạy một lần đủ 100 thí sinh ([#32](https://github.com/khanh-vi/sqljudge/issues/32)).
+- **Bài làm giống nhau** (KVi, đã merge ở [#52](https://github.com/khanh-vi/sqljudge/pull/52)): trang `/contests/<slug>/plagiarism`, chỉ ban tổ chức thấy (nút cạnh "Bảng xếp hạng"). Đây là luồng thứ hai cho buổi demo: giảng viên rà soát bài sau kỳ thi.
+  - Chỉ xét bài **được điểm**: chép một câu sai không đem lại gì nên không tính. Hai bài được coi là một khi giống nhau sau khi bỏ khoảng trắng, chú thích, chữ hoa/thường, giá trị chuỗi và tên bí danh (kể cả tên cột đặt trong `WITH`).
+  - Mỗi ca có điểm cộng trừ hiện rõ cho giảng viên: giữ nguyên chú thích mà không ai khác viết (+2), đổi hướng đột ngột sang đúng bài của người đã đúng trước (+2), cách viết hiếm trong số người giải đúng (+1/+2), câu lệnh dài (+1/+2), cùng IP hoặc từng nộp chung một câu sai (+1); trùng lời giải mẫu (−2), lời giải phổ biến (−3), câu lệnh rất ngắn (−2). Từ 4 điểm là nghi vấn cao, từ 2 điểm là cần xem.
+  - Trang gồm danh sách ca, sổ điểm, diễn biến các lần nộp (ai nộp, đúng/sai, giống bài trùng bao nhiêu phần trăm, cách nhau bao lâu) và hai câu lệnh đặt cạnh nhau. Giảng viên đánh dấu "Cần gặp sinh viên" hoặc "Không vấn đề".
+  - Dữ liệu demo: `python scripts/seed_demo.py --copy-case --skip-class` tạo một ca chép bài thật ở đề QLGV-05 (nộp qua API, chấm trên SQL Server). Trên máy, kỳ thi `it004-thuc-hanh-demo` có đúng 1 ca nghi vấn cao, 5 ca trùng lời giải mẫu xếp thấp.
+  - Giới hạn: kết luận của giảng viên mới lưu trên trình duyệt; chưa bắt được bài chép có sửa logic (đổi thứ tự cột, thêm điều kiện) vì chỉ so khớp sau khi chuẩn hoá.
+- **Ôn thi lý thuyết** (KVi, nhánh `onthi/thu-vien`, sắp mở PR): trang `/on-thi` cho sinh viên ôn đại số quan hệ và phụ thuộc hàm.
+  - **Đã xong:**
+    - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
+    - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
+    - Trang `/on-thi`:
+      - phần đại số quan hệ có sân tập, 7 đề và nộp bài chấm thật trên SQL Server;
+      - phần phụ thuộc hàm có 4 dạng bài, tự nhập đề và xem lời giải từng bước.
+    - 7 đề đại số quan hệ trên QLGV (`qlgv-ds01` … `qlgv-ds07`, tag `dai-so-quan-he`). Trang Làm bài của các đề này có link sang `/on-thi`.
+  - **Đã kiểm tra trên máy:**
+    - `check_problem_bank.py` đạt cả 7 đề.
+    - Nộp 28 trường hợp bằng `sv_demo_01`, kết quả đều đúng như dự kiến, gồm: không dùng phép gán, chuỗi 63 phép gán, phép chia, outer join, các phép sai cố ý.
+    - Bài quá 64 KB bị giao diện chặn trước khi gửi.
+    - `npm test` và typecheck đạt.
+- **Triển khai:** giao diện <https://sqljudge-98ne.vercel.app> (Vercel, tài khoản KVi, chỉ deploy nhánh `main`; chỉ giữ một project Vercel). Server <https://sqljudge.onrender.com> (Render, tài khoản Huy), `/ready` báo Neon và Azure SQL đều sẵn sàng. **Ngày 11/12 server trên Render vẫn chạy code trước 7/12** (13 đề, chưa có API lớp học), tức chưa có các PR #47–#50; cần deploy lại `main` trước demo.
+- **GitHub:** không bật branch protection (repo private ở gói Free không hỗ trợ, [#42](https://github.com/khanh-vi/sqljudge/issues/42)). Nhóm giữ quy ước: mọi thay đổi vào `main` qua PR.
 
+Việc còn lại trước demo 14/12:
 
-- **Đã xong:**
-  - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
-  - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
-  - Trang `/on-thi`:
-    - phần đại số quan hệ có sân tập, 7 đề và nộp bài chấm thật trên SQL Server;
-    - phần phụ thuộc hàm có 4 dạng bài, tự nhập đề và xem lời giải từng bước.
-  - 7 đề đại số quan hệ trên QLGV (`qlgv-ds01` … `qlgv-ds07`, tag `dai-so-quan-he`). Trang Làm bài của các đề này có link sang `/on-thi`.
-- **Đã kiểm tra trên máy:**
-  - `check_problem_bank.py` đạt cả 7 đề.
-  - Nộp 28 trường hợp bằng `sv_demo_01`, kết quả đều đúng như dự kiến, gồm: không dùng phép gán, chuỗi 63 phép gán, phép chia, outer join, các phép sai cố ý.
-  - Bài quá 64 KB bị giao diện chặn trước khi gửi.
-  - `npm test` và typecheck đạt.
-- **Còn lại:** xem các dòng "Ôn thi" trong bảng [Việc còn lại sau 11/12](#việc-còn-lại-sau-1112).
+| Người | Việc | Issue |
+| --- | --- | --- |
+| KVi | Mở PR Ôn thi (`onthi/thu-vien`, đã merge `main` vào) | |
+| Huy | Review PR Ôn thi; deploy `main` mới nhất lên Render và tìm lý do Render không tự deploy khi merge; sau deploy phải thấy 27 đề | [#53](https://github.com/khanh-vi/sqljudge/issues/53) |
+| Huy | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai, chạy lại `check_problem_bank.py` cho mọi đề QLGV | [#54](https://github.com/khanh-vi/sqljudge/issues/54) |
+| Huy | Kiểm chứng hạn mức miễn phí Azure SQL (metric "Free amount remaining") | |
+| Trí | Kiểm tra bản nhóm trên mạng sau khi deploy: đăng nhập, nộp T-SQL, `test_persistence.py` trên `sqljudge.onrender.com`; sửa [trien-khai.md](docs/trien-khai.md) ghi đúng bản nhóm | [#31](https://github.com/khanh-vi/sqljudge/issues/31) |
+| Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
+| Trí | Lưu kết quả và bộ đề cố định cho phần phụ thuộc hàm (cần API); làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
+| Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
+| KVi | Sau khi Render chạy bản mới: chạy `seed_demo.py --copy-case` lên bản trên mạng để có ca nghi vấn cao khi demo | |
+| KVi | Sau khi deploy: thử lại `/on-thi` trên bản trên mạng (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | |
+| KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
+| KVi | Thêm luồng "giảng viên rà soát bài giống nhau" và luồng Ôn thi vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
+| KVi | Chạy danh sách kiểm tra trên bản trên mạng, dùng làm trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
+| Cả nhóm | Chốt có làm vẽ sơ đồ ER hay không (mặc định chưa làm đợt này) | |
 
 ## Phân công
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
 | --- | --- | --- | --- | --- |
-| KVi | Tích hợp, demo + ôn tập | Môi trường chạy trên máy bằng một lệnh (`docker compose up`: Postgres, SQL Server, server, giao diện) kèm hướng dẫn "Chạy trên máy"; dữ liệu demo (tài khoản mẫu, đề, một lớp học, một kỳ thi có sẵn bài nộp); trang đăng nhập / đăng ký; nối trang Luyện tập và Làm bài với server thật; danh sách kiểm tra từ đầu đến cuối chạy trước mỗi mốc, kịch bản demo 14/12; cùng Huy chốt định dạng đề T-SQL và viết thành tài liệu; viết 10 đề T-SQL (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE) có test bẫy lỗi và duyệt 10 đề của Thịnh; review mọi PR bằng cách kéo nhánh về chạy thử; giữ bảng tiến độ trên GitHub; tổng hợp báo cáo | Người mới clone repo làm theo hướng dẫn chạy được trong một lệnh; lời giải mẫu của mọi đề chạy đúng trên SSMS và trên hệ thống; danh sách kiểm tra chạy trọn trên máy; rà giao diện trên điện thoại | `deploy/docker-compose.yml`, `scripts/` (dữ liệu demo), `frontend/src/services/data-provider.ts`, trang đăng nhập và `frontend/src/app/(portal)/problems/`, `docs/`, `.github/` |
-| Huy | Chấm bài SQL Server | Chấm theo dữ liệu của từng đề thay cho bảng `Employees` viết cứng; cho phép chạy lời giải mẫu để tạo đáp án (trang soạn đề của Thịnh cần, xong trước 25/11); chấm nhiều bài cùng lúc (thay giới hạn 1 bài bằng vài kết nối song song); kiểm chứng dừng bài quá giờ, dọn schema tạm và cách ly giữa các bài trên Azure; mở chấm T-SQL cho sinh viên sau khi kiểm chứng xong; chạy được cả với SQL Server trong Docker trên máy (cùng code với Azure, chỉ khác chuỗi kết nối) để demo không phụ thuộc Azure | Test với Azure SQL thật: đúng, sai, lỗi cú pháp, quá giờ, bài phá hoại (`xp_cmdshell`, `WHILE 1=1`, đụng bảng ngoài schema); thử nhiều bài nộp cùng lúc | `crates/fulgor-judge/src/sandbox/mssql.rs`, `crates/fulgor-ast/`, `backend/sqljudge-server/src/main.rs` (vòng lặp chấm), `backend/sqljudge-server/src/fixtures.rs` |
-| Trí | Kỳ thi + lưu dữ liệu | Nền lưu dữ liệu xuống Postgres (Neon) trước 21/11: kết nối, chạy migration, lưu tài khoản, đề, bài nộp (phần chung cả nhóm dùng); sau 21/11 chuyển dữ liệu kỳ thi sang database; API tạo kỳ thi; bảng xếp hạng tính từ bài nộp thật, đóng băng; nối các trang kỳ thi và bảng xếp hạng trên giao diện với server thật; triển khai bản demo trên mạng (Vercel, Render, Azure); kiểm tra hạn mức miễn phí của Azure SQL | Tắt rồi mở server, dữ liệu vẫn còn; bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `backend/sqljudge-server/src/state.rs` (thay bằng tầng database), `migrations/`, `backend/sqljudge-server/src/routes/contests.rs`, `frontend/src/app/(portal)/contests/`, `deploy/Dockerfile.server` |
+| KVi | Tích hợp, demo + ôn tập | Môi trường chạy trên máy bằng một lệnh (`docker compose up`: Postgres, SQL Server, server, giao diện) kèm hướng dẫn "Chạy trên máy"; dữ liệu demo (tài khoản mẫu, đề, một lớp học, một kỳ thi có sẵn bài nộp); trang đăng nhập / đăng ký; nối trang Luyện tập và Làm bài với server thật; danh sách kiểm tra từ đầu đến cuối chạy trước mỗi mốc và trước buổi demo 14/12; cùng Huy chốt định dạng đề T-SQL và viết thành tài liệu; viết 10 đề T-SQL (SELECT, JOIN, GROUP BY, truy vấn con, INSERT/UPDATE/DELETE) có test bẫy lỗi và duyệt 10 đề của Thịnh; review mọi PR bằng cách kéo nhánh về chạy thử; giữ bảng tiến độ trên GitHub; tổng hợp báo cáo | Người mới clone repo làm theo hướng dẫn chạy được trong một lệnh; lời giải mẫu của mọi đề chạy đúng trên SSMS và trên hệ thống; danh sách kiểm tra chạy trọn trên máy | `deploy/docker-compose.yml`, `scripts/` (dữ liệu demo), `frontend/src/services/data-provider.ts`, trang đăng nhập và `frontend/src/app/(portal)/problems/`, `docs/`, `.github/` |
+| Huy | Chấm bài SQL Server | Chấm theo dữ liệu của từng đề thay cho bảng `Employees` viết cứng; cho phép chạy lời giải mẫu để tạo đáp án (trang soạn đề của Thịnh cần, xong trước 25/11); chấm nhiều bài cùng lúc (thay giới hạn 1 bài bằng vài kết nối song song); kiểm chứng dừng bài quá giờ, dọn schema tạm và cách ly giữa các bài trên Azure; mở chấm T-SQL cho sinh viên sau khi kiểm chứng xong; chạy được cả với SQL Server trong Docker trên máy (cùng code với Azure, chỉ khác chuỗi kết nối) để demo không phụ thuộc Azure; giữ service Render và Azure SQL: tạo database sandbox, đặt chuỗi kết nối, kiểm tra hạn mức miễn phí | Test với Azure SQL thật: đúng, sai, lỗi cú pháp, quá giờ, bài phá hoại (`xp_cmdshell`, `WHILE 1=1`, đụng bảng ngoài schema); thử nhiều bài nộp cùng lúc | `crates/fulgor-judge/src/sandbox/mssql.rs`, `crates/fulgor-ast/`, `backend/sqljudge-server/src/main.rs` (vòng lặp chấm), `backend/sqljudge-server/src/fixtures.rs` |
+| Trí | Kỳ thi + lưu dữ liệu | Nền lưu dữ liệu xuống Postgres (Neon) trước 21/11: kết nối, chạy migration, lưu tài khoản, đề, bài nộp (phần chung cả nhóm dùng); sau 21/11 chuyển dữ liệu kỳ thi sang database; API tạo kỳ thi; bảng xếp hạng tính từ bài nộp thật, đóng băng; nối các trang kỳ thi và bảng xếp hạng trên giao diện với server thật; kiểm tra bản demo trên mạng sau mỗi lần merge (đăng nhập, nộp bài, kiểm thử lưu dữ liệu, kỳ thi, bảng xếp hạng) | Tắt rồi mở server, dữ liệu vẫn còn; bảng xếp hạng với khoảng 100 thí sinh; chạy trọn một kỳ thi ICPC và một kỳ thi IOI có đóng băng | `backend/sqljudge-server/src/state.rs` (thay bằng tầng database), `migrations/`, `backend/sqljudge-server/src/routes/contests.rs`, `frontend/src/app/(portal)/contests/`, `deploy/Dockerfile.server` |
 | Thịnh | Lớp học | API lớp học và bài tập; tự chuyển dữ liệu lớp học sang database; bảng điểm và xuất CSV từ bài nộp thật; nối các trang lớp học và bảng điểm trên giao diện với server thật; trang soạn đề và testcase cho giáo viên (cả API lẫn giao diện); viết 10 đề T-SQL bằng chính trang soạn đề này | Test bảng điểm, nộp muộn, xuất CSV; chạy trọn luồng từ tạo lớp đến xuất điểm; 10 đề nhập qua trang soạn đề chấm đúng | `backend/sqljudge-server/src/routes/` (thêm `classes.rs`), `frontend/src/app/(portal)/classes/`, trang soạn đề mới trong `frontend/src/app/(portal)/problems/` |
 
 Nếu Trí hoặc Thịnh chưa quen Rust: PR đầu tiên làm cùng Huy (Huy hướng dẫn và review, không viết thay), các PR sau tự làm theo mẫu đó.
@@ -55,29 +76,19 @@ Chỗ có thể đụng nhau:
 - **Tầng lưu dữ liệu của Trí** là nền cho mọi người. Trước 21/11 Trí chỉ làm phần chung (kết nối, migration, tài khoản, đề, bài nộp) và merge sớm nhất có thể. Sau đó mỗi người tự chuyển dữ liệu của tính năng mình sang database: Trí làm kỳ thi, Thịnh làm lớp học. Trong lúc chờ, Thịnh viết API lớp học trên kho dữ liệu trong RAM hiện có.
 - **Trang soạn đề cần bộ chấm:** để tạo đáp án, trang soạn đề phải chạy lời giải mẫu trên SQL Server. Huy làm phần này trước 25/11 để Thịnh không bị chờ.
 - **Định dạng đề** do KVi và Huy chốt trước 18/11. KVi và Thịnh viết đề, Huy dùng cho bộ chấm, Thịnh dùng cho trang soạn đề, nên không ai tự đổi định dạng mà không báo nhóm. Nếu trang soạn đề chưa xong trước 1/12, Thịnh viết 10 đề thẳng theo định dạng file như KVi để không trễ mốc 5/12.
-- **Chạy trên máy và chạy trên mạng:** KVi giữ `deploy/docker-compose.yml` (chạy trên máy, dùng SQL Server trong Docker). Trí giữ cấu hình triển khai trên mạng (Render, Vercel, Azure). Ai thêm biến môi trường mới thì cập nhật cả hai nơi và báo nhóm.
+- **Chạy trên máy và chạy trên mạng:** KVi giữ `deploy/docker-compose.yml` (chạy trên máy, dùng SQL Server trong Docker). Bản trên mạng chia theo tài khoản, vì gói miễn phí của Render và Vercel không thêm thành viên được:
+  - Render và Vercel đều tự deploy lại khi merge vào `main` của `khanh-vi/sqljudge`, nên không ai cần fork repo hay bấm deploy tay. Đưa code lên mạng = merge PR.
+  - **Huy** giữ service Render và Azure SQL (tài khoản Huy): biến môi trường, chuỗi kết nối, xem log, restart, hạn mức miễn phí. Ai cần xem Azure thì Huy mời với vai trò *Reader*.
+  - **KVi** giữ project Vercel (tài khoản KVi, chủ repo): `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_API_MODE`, redeploy.
+  - **Trí** kiểm tra bản trên mạng sau mỗi lần merge; cần đổi cấu hình thì nhắn Huy (Render, Azure) hoặc KVi (Vercel).
+  - Không ai tạo thêm service Render thứ hai dùng chung database Neon và Azure (hai server sẽ cùng chạy migration và cùng lấy bài để chấm). Muốn chuyển service sang tài khoản khác thì tạm dừng service cũ trước, rồi đổi `NEXT_PUBLIC_API_URL` trên Vercel và `CORS_ALLOWED_ORIGINS` trên service mới.
+  - Ai thêm biến môi trường mới thì cập nhật cả `deploy/.env.example` lẫn Render, và báo nhóm.
 - **Mỗi người tự nối giao diện của tính năng mình với server thật:** KVi làm đăng nhập, Luyện tập, Làm bài; Trí làm kỳ thi và bảng xếp hạng; Thịnh làm lớp học và bảng điểm. `frontend/src/services/data-provider.ts` là file chung, ai thêm API mới thì thêm hàm tương ứng vào file này trong cùng PR.
 - **`frontend/src/app/globals.css`** do KVi giữ phần style chung. Style riêng của tính năng thêm vào một khối có chú thích tên tính năng.
-
-## Việc còn lại sau 11/12
-
-| # | Việc | Người | Ghi chú |
-| --- | --- | --- | --- |
-| 1 | Merge `main` vào `onthi/thu-vien` rồi mở PR | KVi | PR #52 đã merge; khi merge `main` vào nhánh này sẽ conflict ở cuối `globals.css`, xử lý bằng cách giữ cả hai khối CSS |
-| 2 | Review PR Ôn thi, deploy `main` mới lên Render và Vercel ([#53](https://github.com/khanh-vi/sqljudge/issues/53)) | Huy | Render vẫn chạy bản `main` cũ |
-| 3 | Thử lại `/on-thi` trên bản online (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | KVi | Sau khi deploy |
-| 4 | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai ([#54](https://github.com/khanh-vi/sqljudge/issues/54)) | Huy | Ảnh hưởng mọi đề QLGV, chạy lại `check_problem_bank.py` |
-| 5 | Thêm đề đại số quan hệ (QLGV, QLBH) ([#55](https://github.com/khanh-vi/sqljudge/issues/55)) | Thịnh | Theo [dinh-dang-de.md](docs/dinh-dang-de.md), thêm tag `dai-so-quan-he` |
-| 6 | Bộ đề phụ thuộc hàm cố định và lưu điểm ôn thi, cần API ([#56](https://github.com/khanh-vi/sqljudge/issues/56)); làm sau [#31](https://github.com/khanh-vi/sqljudge/issues/31), [#32](https://github.com/khanh-vi/sqljudge/issues/32) | Trí | Hiện phụ thuộc hàm chấm ngay trên trình duyệt, không lưu |
-| 7 | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock) | KVi | Chế độ mock hiện chưa có đề nào |
-| 8 | Thêm luồng Ôn thi vào danh sách kiểm tra (#39) và kịch bản demo 14/12 | KVi | |
-| 9 | Chốt có làm vẽ sơ đồ ER hay không | Cả nhóm | Mặc định chưa làm đợt này |
-| 10 | Việc tồn: chạy seed `--copy-case` trên bản online; xoá project Vercel cũ `sqljudge` | KVi, Trí | |
 
 ## Đã cắt khỏi đợt này
 
 - Chấm MySQL và PostgreSQL. Giao diện đã ẩn hai lựa chọn này vì bộ chấm hiện chỉ chạy chúng bằng SQLite.
-- Phát hiện bài làm giống nhau (hiện chỉ trả dữ liệu mẫu).
 - Đổi và quên mật khẩu.
 - Sơ đồ CSDL kéo thả. Giao diện vẫn có sơ đồ bảng với khoá chính và khoá ngoại.
 
@@ -98,12 +109,13 @@ Chỗ có thể đụng nhau:
 | 21/11 – 28/11 | Thịnh | Trang soạn đề (API và giao diện), chuyển dữ liệu lớp học sang database |
 | 21/11 – 5/12 | KVi | 10 đề T-SQL, duyệt đề của Thịnh, dữ liệu demo |
 | **28/11** | Cả nhóm | **Kiểm tra: chấm SQL Server đã mở cho sinh viên chưa** |
-| 28/11 – 5/12 | Trí | Triển khai bản demo, thử tải bảng xếp hạng |
+| 28/11 – 5/12 | Trí | Kiểm tra bản demo trên mạng, chạy trọn kỳ thi ICPC/IOI có đóng băng, thử tải bảng xếp hạng |
 | 28/11 – 5/12 | Huy | Thử nhiều bài nộp cùng lúc, sửa lỗi bộ chấm |
+| 1/12 – 5/12 | Huy | Tạo database Azure SQL (hoặc chốt demo bằng SQL Server trong Docker), nối vào Render, kiểm tra hạn mức miễn phí |
 | 28/11 – 5/12 | Thịnh | Bảng điểm, CSV, nối các trang lớp học; 10 đề T-SQL nhập qua trang soạn đề |
 | **5/12** | Cả nhóm | **Chốt tính năng** |
 | 6/12 – 12/12 | Cả nhóm | Kiểm thử, sửa lỗi, viết báo cáo |
-| 6/12 – 12/12 | KVi | Kịch bản demo 14/12, chạy thử demo trên máy |
+| 6/12 – 12/12 | KVi | Chạy thử demo trên máy theo [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) |
 | **14/12** | Cả nhóm | **Demo cuối đợt** |
 
 Trước mỗi mốc (21/11, 28/11, 5/12), KVi chạy danh sách kiểm tra từ đầu đến cuối trên máy mình. Việc nào chưa chạy được thì chưa tính là xong.
@@ -126,9 +138,9 @@ Mọi thay đổi vào `main` đều qua PR có người review, không ai push 
 - **Review:** KVi review mọi PR và kéo nhánh về chạy thử trên máy trước khi merge. Huy review thêm các PR đụng vào `crates/` hoặc luồng chấm bài. Thêm một thành viên khác review chéo để ai cũng hiểu code của người khác.
 - **Test:** tính năng mới kèm test. CI phải xanh mới được merge (Rust: `cargo fmt`, `cargo clippy`, `cargo test`; giao diện: typecheck, build, `npm test`). Test cần Azure SQL thật thì để chạy tay, không chạy trong CI.
 - **Thay đổi lớn:** đổi công nghệ, đổi cấu trúc thư mục hay đổi định dạng dữ liệu phải bàn với cả nhóm trước khi làm.
-- **Bí mật:** chuỗi kết nối Azure, mật khẩu admin, `JWT_SECRET` chỉ đặt trong biến môi trường của Render, không commit vào repo.
-- **Giữ GitHub gọn gàng:** bật branch protection cho `main` ngay trong tuần này (bắt buộc 1 review + CI xanh). Mỗi việc trong bảng phân công tạo thành một GitHub Issue gán cho người phụ trách. KVi giữ bảng tiến độ (GitHub Project) với các cột Đang làm / Chờ review / Xong.
+- **Bí mật:** chuỗi kết nối Azure và Neon, mật khẩu admin, `JWT_SECRET` chỉ đặt trong biến môi trường của Render và `.env` trên máy, không commit vào repo. Gửi `.env` cho nhau chỉ qua tin nhắn riêng, không gửi vào nhóm chat. Biến `NEXT_PUBLIC_*` trên Vercel lộ ra trình duyệt nên không đặt bí mật ở đó.
+- **Giữ GitHub gọn gàng:** repo private ở gói Free nên không bật được branch protection. Không ai push thẳng hay `push --force` lên `main`; chỉ merge PR khi CI xanh và đã có người review. Mỗi việc trong bảng phân công tạo thành một GitHub Issue gán cho người phụ trách. KVi giữ bảng tiến độ (GitHub Project) với các cột Đang làm / Chờ review / Xong.
 
 Còn chưa chốt:
 
-- [ ] Hạn mức miễn phí của Azure SQL có đủ cho số lượt nộp của cả lớp không. Trí đã ước tính trong [azure-sql.md](docs/azure-sql.md), còn chờ kiểm chứng khi tạo được database.
+- [ ] Hạn mức miễn phí của Azure SQL có đủ cho số lượt nộp của cả lớp không. Trí đã ước tính trong [azure-sql.md](docs/azure-sql.md). Database đã tạo và đang chạy cho bản trên mạng; còn chờ Huy đối chiếu với mức dùng thật trên Azure Portal.

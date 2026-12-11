@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { Check, FileText, Trophy } from 'lucide-react';
+import { Check, Copy, FileText, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { isContestJoinedLocally, markContestJoinedLocally } from '@/services/auth-role';
 import {
@@ -103,6 +103,9 @@ export default function ContestDetailPage() {
           )}
           {(status !== 'upcoming' || organizer) && (
             <Link className="btn" href={`/contests/${contest.slug}/standings`}><Trophy />Bảng xếp hạng</Link>
+          )}
+          {organizer && (
+            <Link className="btn" href={`/contests/${contest.slug}/plagiarism`}><Copy />Bài làm giống nhau</Link>
           )}
         </div>
         {joinError && <div className="msg msg-error" style={{ marginTop: '.8rem' }}>{joinError}</div>}

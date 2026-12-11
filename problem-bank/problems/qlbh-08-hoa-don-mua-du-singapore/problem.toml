@@ -1,0 +1,7 @@
+code = "QLBH-08"
+title = "Hóa đơn mua tất cả sản phẩm Singapore"
+environment = "qlbh"
+difficulty = "hard"
+mode = "query"
+tags = ["division", "not-exists", "subquery"]
+source = "QlyBanHang III.18"

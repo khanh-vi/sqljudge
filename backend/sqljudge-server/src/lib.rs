@@ -8,11 +8,14 @@ pub mod diff_builder;
 pub mod errors;
 pub mod fixtures;
 pub mod models;
+pub mod plagiarism;
 pub mod problem_bank;
 pub mod routes;
 pub mod sandbox_gate;
+pub mod scoring;
 pub mod security;
 pub mod state;
+pub mod tags;
 pub mod warmup;
 
 use axum::{
@@ -147,10 +150,22 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::contests::stream_contest_standings),
         )
         // Classrooms & Gradebooks
-        .route("/api/v1/classes", get(routes::contests::list_classes))
+        .route(
+            "/api/v1/classes",
+            get(routes::classes::list_classes).post(routes::classes::create_class),
+        )
+        .route("/api/v1/classes/join", post(routes::classes::join_class))
+        .route(
+            "/api/v1/classes/:code",
+            get(routes::classes::get_class_detail),
+        )
+        .route(
+            "/api/v1/classes/:code/assignments",
+            post(routes::classes::create_assignment),
+        )
         .route(
             "/api/v1/classes/:code/grades",
-            get(routes::contests::get_class_grades),
+            get(routes::classes::get_class_grades),
         )
         // Subadmin Portal
         .route(
@@ -159,12 +174,33 @@ pub fn create_app(state: AppState) -> Router {
         )
         .route(
             "/api/v1/subadmin/classes/:id/gradebook/export",
-            get(routes::contests::export_class_gradebook),
+            get(routes::classes::export_class_gradebook),
         )
         // Problem Bank, Schemas & Workspace
         .route(
+            "/api/v1/environments",
+            get(routes::problem_editor::list_environments),
+        )
+        .route(
             "/api/v1/environments/:slug/schema",
             get(routes::problems::get_environment_schema),
+        )
+        .route(
+            "/api/v1/subadmin/environments",
+            post(routes::problem_editor::save_environment),
+        )
+        .route(
+            "/api/v1/subadmin/problems/verify",
+            post(routes::problem_editor::verify_problem_draft),
+        )
+        .route(
+            "/api/v1/subadmin/problems",
+            post(routes::problem_editor::create_problem),
+        )
+        .route(
+            "/api/v1/subadmin/problems/:slug",
+            get(routes::problem_editor::get_problem_for_editor)
+                .put(routes::problem_editor::update_problem),
         )
         .route("/api/v1/problems", get(routes::problems::list_problems))
         .route("/api/v1/problems/:slug", get(routes::problems::get_problem))

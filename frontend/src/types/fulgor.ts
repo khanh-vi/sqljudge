@@ -163,7 +163,14 @@ export interface Problem {
   tags: Tag[];
   accepted_count: number;
   submission_count: number;
+  /** Tên môi trường dữ liệu ("Quản lý bán hàng"); trang Luyện tập gộp đề theo môi trường. */
+  environment_name?: string;
+  /** Chỉ có khi đã đăng nhập: người xem đã có bài Accepted cho đề này. */
   is_solved?: boolean;
+  /** Chỉ có khi đã đăng nhập: người xem đã nộp đề này ít nhất một lần. */
+  is_attempted?: boolean;
+  /** True when the problem comes from `problem-bank/` and is read-only from the web editor. */
+  is_bank?: boolean;
   /** Loại SQL đề có dữ liệu chấm. Không có (dữ liệu mẫu, server cũ) thì coi như làm được mọi loại. */
   supported_dialects?: SqlDialect[];
 }
@@ -213,6 +220,71 @@ export interface ProblemStanding {
   is_first_to_solve?: boolean; // First Blood (VNOI green star)
 }
 
+export type PlagiarismLevel = 'high' | 'medium' | 'low';
+
+export type EvidenceKind =
+  | 'rare' | 'common' | 'reference' | 'long' | 'short' | 'comment' | 'verbatim' | 'jump' | 'ip' | 'wrong_together';
+
+/** One reason for (or against) suspicion, with the points it adds to the case score. */
+export interface PlagiarismEvidence {
+  kind: EvidenceKind;
+  weight: number;
+  text: string;
+  quotes?: string[];
+}
+
+export interface PlagiarismAttempt {
+  submission_id: number;
+  submitted_at: string;
+  verdict: SubmissionVerdict;
+  /** Same query as the case. */
+  in_case: boolean;
+  /** Token similarity to the case query, 0..1. */
+  similarity: number;
+}
+
+export interface PlagiarismMember {
+  user_id: number;
+  username: string;
+  student_code?: string | null;
+  submission_id: number;
+  submitted_at: string;
+  ip?: string | null;
+  source_code: string;
+  /** Got this answer accepted before anyone else in the case. */
+  first: boolean;
+  /** Earlier attempts looked nothing like this answer. */
+  changed_approach: boolean;
+  attempts: PlagiarismAttempt[];
+}
+
+/** Accepted answers to one problem that are the same query once spacing, comments, case and aliases are ignored. */
+export interface PlagiarismCase {
+  id: string;
+  problem_code: string;
+  problem_title: string;
+  level: PlagiarismLevel;
+  score: number;
+  solvers: number;
+  forms: number;
+  token_count: number;
+  subqueries: number;
+  common_solution: boolean;
+  matches_reference: boolean;
+  evidence: PlagiarismEvidence[];
+  members: PlagiarismMember[];
+  window_start: string;
+  window_end: string;
+}
+
+export interface PlagiarismReport {
+  contest_slug: string;
+  contest_title: string;
+  participants: number;
+  accepted_checked: number;
+  cases: PlagiarismCase[];
+}
+
 export interface ContestStanding {
   rank: number;
   user_id: number;
@@ -238,6 +310,28 @@ export interface StudentGrade {
   last_submission_at?: string;
 }
 
+export interface AssignmentProblem {
+  problem_id: number;
+  code: string;
+  slug: string;
+  title: string;
+  difficulty: string;
+  points: number;
+  is_solved?: boolean;
+  is_late_solved?: boolean;
+}
+
+export interface ClassroomAssignment {
+  id: number;
+  title: string;
+  description_md?: string;
+  deadline: string;
+  problem_count: number;
+  allow_late?: boolean;
+  late_penalty_pct?: number;
+  problems?: AssignmentProblem[];
+}
+
 export interface Classroom {
   id: number;
   code: string; // e.g. IT004.O21.1
@@ -246,12 +340,28 @@ export interface Classroom {
   instructor_name: string;
   student_count: number;
   problem_count: number;
-  assignments: {
-    id: number;
-    title: string;
-    deadline: string;
-    problem_count: number;
-  }[];
+  assignments: ClassroomAssignment[];
+}
+
+export interface CreateClassInput {
+  code: string;
+  name: string;
+  semester: string;
+}
+
+export interface JoinClassResult {
+  success: boolean;
+  message: string;
+  classroom?: Classroom;
+}
+
+export interface CreateAssignmentInput {
+  title: string;
+  description_md?: string;
+  deadline: string;
+  allow_late: boolean;
+  late_penalty_pct: number;
+  problem_ids: number[];
 }
 
 // ---------------------------------------------------------------------------
@@ -302,13 +412,21 @@ export interface UserProfile {
   submission_count: number;
   role: UserRole;
   join_date: string;
+  /** Solved problems per difficulty; `*_total` is how many problems of that difficulty exist
+   *  on the practice page (absent in mock data). */
   solved_breakdown: {
     easy: number;
     medium: number;
     hard: number;
+    easy_total?: number;
+    medium_total?: number;
+    hard_total?: number;
   };
+  /** One entry per topic of the tag catalog, in catalog order. */
   skill_competencies: {
+    slug?: string;
     skill: string;
+    color_hex?: string;
     solved: number;
     total: number;
     percentage: number;
@@ -323,6 +441,114 @@ export interface RoleAuditEntry {
   new_role: UserRole;
   reason?: string;
   created_at: string;
+}
+
+export interface DatasetSummary {
+  id: number;
+  dataset_name: string;
+  is_public: boolean;
+  weight_score: number;
+}
+
+export interface EnvironmentSummary {
+  id: number;
+  slug: string;
+  name: string;
+  description_md?: string;
+  allowed_tables: string[];
+  is_bank?: boolean;
+  is_custom?: boolean;
+  dataset_count: number;
+  datasets: DatasetSummary[];
+}
+
+export interface HiddenPatchInput {
+  name: string;
+  sql: string;
+}
+
+export interface SaveEnvironmentInput {
+  slug: string;
+  name: string;
+  description_md?: string;
+  schema_sql: string;
+  data_sql: string;
+  constraints_sql?: string;
+  hidden_patches: HiddenPatchInput[];
+}
+
+export interface WrongSolutionItem {
+  name: string;
+  sql_code: string;
+}
+
+export interface ProblemDraftInput {
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+  statement_md: string;
+  hint_md?: string;
+  editorial_md?: string;
+  strict_order: boolean;
+  float_epsilon: number;
+  time_limit_ms: number;
+  forbidden_ast_keywords: string[];
+  tags: string[];
+  solution_sql: string;
+  check_query?: string;
+  wrong_solutions: WrongSolutionItem[];
+}
+
+export interface ProblemEditorDetail {
+  id: number;
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  is_bank?: boolean;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+  statement_md: string;
+  hint_md?: string;
+  editorial_md?: string;
+  strict_order: boolean;
+  case_sensitive_cols: boolean;
+  float_epsilon: number;
+  time_limit_ms: number;
+  forbidden_ast_keywords: string[];
+  tags: string[];
+  solution_sql: string;
+  check_query?: string;
+  wrong_solutions: WrongSolutionItem[];
+}
+
+export interface DatasetVerifyResult {
+  dataset_id: number;
+  dataset_name: string;
+  is_public: boolean;
+  row_count: number;
+  columns: string[];
+  preview: string[][];
+  execution_time_ms: number;
+}
+
+export interface WrongVerifyResult {
+  name: string;
+  caught: boolean;
+  verdict: string;
+  caught_on?: string;
+  error?: string;
+}
+
+export interface ProblemVerifyResult {
+  valid: boolean;
+  sandbox_executed: boolean;
+  warnings: string[];
+  datasets: DatasetVerifyResult[];
+  wrong_results: WrongVerifyResult[];
 }
 
 export interface CreateContestInput {

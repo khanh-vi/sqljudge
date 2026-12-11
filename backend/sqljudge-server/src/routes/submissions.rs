@@ -39,6 +39,10 @@ pub struct SubmitSolutionResponse {
 #[derive(Debug, Deserialize)]
 pub struct ListSubmissionsQuery {
     pub limit: Option<usize>,
+    /// `true`: only the signed-in viewer's submissions (empty list for anonymous visitors).
+    pub mine: Option<bool>,
+    /// Only submissions by this username (case-insensitive), e.g. for a profile page.
+    pub user: Option<String>,
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
@@ -112,6 +116,7 @@ pub async fn submit_solution(
     }
 
     // 2. Contest Access Gate Enforcement (if submitted inside a contest)
+    let mut contest_dialects: Option<Vec<Dialect>> = None;
     if let Some(cid) = payload.contest_id {
         let contest_opt = if let Some(ref db) = state.db {
             db.get_contest_by_id(cid).await.unwrap_or(None)
@@ -120,7 +125,18 @@ pub async fn submit_solution(
             contests.values().find(|c| c.id == cid).cloned()
         };
 
-        if let Some(contest) = contest_opt {
+        let Some(contest) = contest_opt else {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "CONTEST_NOT_FOUND",
+                    "message": "Contest not found."
+                })),
+            ));
+        };
+
+        {
             let now = Utc::now();
             let is_admin_or_owner = auth_user.role.is_admin()
                 || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
@@ -171,6 +187,24 @@ pub async fn submit_solution(
                     ));
                 }
             }
+
+            let contest_problems =
+                crate::routes::contests::load_contest_problem_dtos(&state, contest.id).await;
+            if !contest_problems
+                .iter()
+                .any(|p| p.problem_id == payload.problem_id)
+            {
+                state.rate_limiter.release_judging(auth_user.id);
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error_code": "PROBLEM_NOT_IN_CONTEST",
+                        "message": "This problem is not part of the contest.",
+                        "contest_slug": contest.slug
+                    })),
+                ));
+            }
+            contest_dialects = Some(contest.allowed_dialects.clone());
         }
     }
 
@@ -182,6 +216,20 @@ pub async fn submit_solution(
             Json(serde_json::json!({ "error_code": "INVALID_DIALECT", "message": e.to_string() })),
         )
     })?;
+
+    if let Some(allowed) = contest_dialects.as_ref() {
+        if !allowed.is_empty() && !allowed.contains(&dialect) {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error_code": "DIALECT_NOT_ALLOWED_IN_CONTEST",
+                    "message": "This SQL dialect is not allowed in the contest.",
+                    "allowed_dialects": allowed
+                })),
+            ));
+        }
+    }
 
     if dialect == Dialect::Mysql {
         state.rate_limiter.release_judging(auth_user.id);
@@ -431,17 +479,37 @@ pub async fn list_submissions(
     Query(query): Query<ListSubmissionsQuery>,
 ) -> Result<Json<Vec<SubmissionRecord>>, (StatusCode, Json<serde_json::Value>)> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let only_user = if query.mine.unwrap_or(false) {
+        match viewer.as_ref() {
+            Some(user) => Some(user.id),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else {
+        None
+    };
+    let only_username = query
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
 
     let list = if let Some(ref db) = state.db {
-        db.list_submissions(limit as i64).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?
+        db.list_submissions(limit as i64, only_user, only_username)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                )
+            })?
     } else {
         let subs = crate::state::read_lock(&state.submissions);
-        let mut cloned = subs.clone();
+        let mut cloned: Vec<SubmissionRecord> = subs
+            .iter()
+            .filter(|s| only_user.is_none_or(|id| s.user_id == id))
+            .filter(|s| only_username.is_none_or(|u| s.username.eq_ignore_ascii_case(u)))
+            .cloned()
+            .collect();
         cloned.sort_by_key(|s| std::cmp::Reverse(s.created_at));
         cloned.truncate(limit);
         cloned

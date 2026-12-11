@@ -1,0 +1,6 @@
+-- Sai do quên kiểm tra SUM(TRIGIA) > 500000, chỉ lọc COUNT >= 2 (lọt KH02 có tổng 280.000 và KH08 có tổng 365.000).
+SELECT kh.MAKH, kh.HOTEN, SUM(hd.TRIGIA) AS TONG_TRIGIA
+FROM KHACHHANG kh
+JOIN HOADON hd ON hd.MAKH = kh.MAKH
+GROUP BY kh.MAKH, kh.HOTEN
+HAVING COUNT(hd.SOHD) >= 2;

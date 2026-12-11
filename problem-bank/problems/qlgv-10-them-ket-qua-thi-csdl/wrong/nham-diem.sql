@@ -1,0 +1,3 @@
+-- Nhập sai điểm (8.0 thay vì 8.5).
+INSERT INTO KETQUATHI (MAHV, MAMH, LANTHI, NGTHI, DIEM, KQUA)
+VALUES ('K1106', 'CSDL', 1, '20/07/2006', 8.0, 'Dat');

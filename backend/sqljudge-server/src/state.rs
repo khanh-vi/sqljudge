@@ -14,9 +14,9 @@ use tokio::sync::broadcast;
 use crate::auth::hash_password;
 use crate::db::Database;
 use crate::models::{
-    ClassroomAssignmentDto, ClassroomDto, ContestRecord, ContestStandingRecord, EnvironmentRecord,
-    ProblemDatasetRecord, ProblemRecord, ProblemScoreboardCell, RoleAuditLog, SubmissionRecord,
-    TagDto, UserRecord,
+    AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
+    ContestStandingRecord, EnvironmentRecord, ProblemDatasetRecord, ProblemRecord,
+    ProblemScoreboardCell, RoleAuditLog, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
 };
 use crate::sandbox_gate::SandboxGate;
 use crate::security::RateLimiter;
@@ -85,7 +85,11 @@ pub struct AppState {
     pub contest_participants: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub contest_standings: Arc<RwLock<HashMap<String, Vec<ContestStandingRecord>>>>,
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
+    pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
+    pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
+    pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
+    pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
 }
 
@@ -129,7 +133,11 @@ impl AppState {
             contest_participants: Arc::new(RwLock::new(HashSet::new())),
             contest_standings: Arc::new(RwLock::new(HashMap::new())),
             problems: Arc::new(RwLock::new(HashMap::new())),
+            problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
+            bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
+            class_members: Arc::new(RwLock::new(HashSet::new())),
+            class_instructors: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
         };
 
@@ -137,6 +145,11 @@ impl AppState {
             state.seed_initial_data();
         }
         state
+    }
+
+    pub fn invalidate_problem_reference_cache(&self, problem_id: i64) {
+        let mut cache = write_lock(&self.reference_cache);
+        cache.retain(|k, _| k.problem_id != problem_id);
     }
 
     pub async fn load_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {
@@ -155,6 +168,31 @@ impl AppState {
         Ok(problems.values().find(|p| p.id == id).cloned())
     }
 
+    /// Environment IDs that own at least one dataset loaded from `problem-bank/`.
+    pub async fn bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+        if let Some(ref db) = self.db {
+            return db.list_bank_environment_ids().await;
+        }
+        Ok(read_lock(&self.datasets)
+            .iter()
+            .filter(|d| {
+                d.schema_namespace
+                    .starts_with(crate::problem_bank::BANK_NAMESPACE_PREFIX)
+            })
+            .map(|d| d.environment_id)
+            .collect())
+    }
+
+    /// True if `slug` matches a problem loaded from `problem-bank/`.
+    pub fn is_bank_problem_slug(&self, slug: &str) -> bool {
+        read_lock(&self.bank_problem_slugs).contains(slug)
+    }
+
+    /// True once `problem-bank/` has been installed (it has at least one problem).
+    pub fn has_problem_bank(&self) -> bool {
+        !read_lock(&self.bank_problem_slugs).is_empty()
+    }
+
     pub async fn load_datasets_for_problem(
         &self,
         environment_id: i64,
@@ -171,6 +209,47 @@ impl AppState {
             .filter(|d| d.environment_id == environment_id && d.dialect == dialect)
             .cloned()
             .collect())
+    }
+
+    /// Problems shown on the practice page, sorted by id. Once `problem-bank/` is loaded the
+    /// built-in sample problems are left out; they stay reachable by slug.
+    pub async fn visible_problems(&self) -> Result<Vec<ProblemRecord>, String> {
+        let mut records = if let Some(ref db) = self.db {
+            db.list_problems().await?
+        } else {
+            read_lock(&self.problems).values().cloned().collect()
+        };
+        if self.has_problem_bank() {
+            records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
+        }
+        records.sort_by_key(|p| p.id);
+        Ok(records)
+    }
+
+    /// `slug -> name` of every environment.
+    pub async fn environment_names(&self) -> Result<HashMap<String, String>, String> {
+        if let Some(ref db) = self.db {
+            return db.environment_names().await;
+        }
+        Ok(read_lock(&self.environments)
+            .values()
+            .map(|e| (e.slug.clone(), e.name.clone()))
+            .collect())
+    }
+
+    /// `problem_id -> solved` for every problem the user has submitted to.
+    pub async fn user_problem_status(&self, user_id: i64) -> Result<HashMap<i64, bool>, String> {
+        if let Some(ref db) = self.db {
+            return db.user_problem_status(user_id).await;
+        }
+        let mut map: HashMap<i64, bool> = HashMap::new();
+        for s in read_lock(&self.submissions)
+            .iter()
+            .filter(|s| s.user_id == user_id)
+        {
+            *map.entry(s.problem_id).or_insert(false) |= s.verdict == Verdict::Accepted;
+        }
+        Ok(map)
     }
 
     /// Dialects with at least one dataset, per environment, in a stable display order.
@@ -290,14 +369,9 @@ impl AppState {
         spec
     }
 
-    pub async fn record_contest_standing_in_memory(
-        &self,
-        contest_id: i64,
-        user_id: i64,
-        problem_id: i64,
-        verdict: Verdict,
-        submitted_at: DateTime<Utc>,
-    ) {
+    /// Rebuilds one contestant's standing row from all of their contest
+    /// submissions (in-memory mode). See [`crate::scoring`] for the rules.
+    pub async fn record_contest_standing_in_memory(&self, contest_id: i64, user_id: i64) {
         let contest_opt = {
             let contests = read_lock(&self.contests);
             contests.values().find(|c| c.id == contest_id).cloned()
@@ -305,17 +379,47 @@ impl AppState {
         let Some(contest) = contest_opt else {
             return;
         };
-        let label_pts = {
+        let problems: HashMap<i64, crate::scoring::ScoringProblem> = {
             let cp = read_lock(&self.contest_problems);
-            cp.get(&contest_id).and_then(|list| {
-                list.iter()
-                    .find(|(pid, _, _, _, _)| *pid == problem_id)
-                    .map(|(_, lbl, _, _, pts)| (lbl.clone(), *pts))
-            })
+            cp.get(&contest_id)
+                .map(|list| {
+                    list.iter()
+                        .map(|(pid, lbl, _, _, pts)| {
+                            (
+                                *pid,
+                                crate::scoring::ScoringProblem {
+                                    label: lbl.clone(),
+                                    points: *pts,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
         };
-        let Some((label, points)) = label_pts else {
-            return;
+        let subs: Vec<crate::scoring::ScoredSubmission> = {
+            let all = read_lock(&self.submissions);
+            all.iter()
+                .filter(|s| s.contest_id == Some(contest_id) && s.user_id == user_id)
+                .map(|s| crate::scoring::ScoredSubmission {
+                    id: s.id,
+                    problem_id: s.problem_id,
+                    verdict: s.verdict,
+                    passed_test_count: i64::try_from(s.passed_test_count).unwrap_or(0),
+                    total_test_count: i64::try_from(s.total_test_count).unwrap_or(0),
+                    submitted_at: s.created_at,
+                })
+                .collect()
         };
+        let scoring_contest = crate::scoring::ScoringContest {
+            rule: contest.rule_type,
+            start_time: contest.start_time,
+            freeze_time: contest.freeze_time,
+            penalty_minutes: contest.penalty_minutes,
+        };
+        let breakdown = crate::scoring::build_breakdown(&scoring_contest, &problems, &subs);
+        let (total_score, total_penalty_sec) =
+            crate::scoring::totals(contest.rule_type, &breakdown, false);
 
         let user_opt = {
             let users = read_lock(&self.users);
@@ -326,80 +430,23 @@ impl AppState {
             None => (format!("user_{user_id}"), None, format!("User {user_id}")),
         };
 
-        let after_freeze = contest.freeze_time.is_some_and(|ft| submitted_at >= ft);
-        let elapsed_sec = (submitted_at - contest.start_time).num_seconds().max(0);
-
         let mut standings_map = write_lock(&self.contest_standings);
         let rows = standings_map.entry(contest.slug.clone()).or_default();
-
-        let pos = match rows.iter().position(|r| r.user_id == user_id) {
-            Some(i) => i,
-            None => {
-                rows.push(ContestStandingRecord {
-                    rank: rows.len() + 1,
-                    user_id,
-                    username,
-                    student_code,
-                    full_name,
-                    total_score: 0,
-                    total_penalty_sec: 0,
-                    problem_breakdown: HashMap::new(),
-                });
-                rows.len() - 1
-            }
+        let new_row = ContestStandingRecord {
+            rank: 0,
+            user_id,
+            username,
+            student_code,
+            full_name,
+            total_score,
+            total_penalty_sec,
+            problem_breakdown: breakdown,
         };
-
-        let row = &mut rows[pos];
-        let cell = row
-            .problem_breakdown
-            .entry(label)
-            .or_insert(ProblemScoreboardCell {
-                status: "unattempted".to_string(),
-                attempts: 0,
-                penalty_minutes: 0,
-                score: 0,
-                solved_time_sec: None,
-                is_first_to_solve: None,
-                frozen_attempts: None,
-                submitted_after_freeze: None,
-            });
-
-        if cell.status != "accepted" {
-            cell.attempts += 1;
-            if after_freeze {
-                cell.submitted_after_freeze = Some(true);
-                cell.frozen_attempts = Some(cell.frozen_attempts.unwrap_or(0) + 1);
-            }
-            if verdict == Verdict::Accepted {
-                cell.status = "accepted".to_string();
-                cell.score = points;
-                cell.solved_time_sec = Some(elapsed_sec);
-                cell.penalty_minutes =
-                    ((elapsed_sec / 60) as i32) + (cell.attempts - 1) * contest.penalty_minutes;
-            } else {
-                cell.status = "rejected".to_string();
-            }
+        match rows.iter().position(|r| r.user_id == user_id) {
+            Some(i) => rows[i] = new_row,
+            None => rows.push(new_row),
         }
-
-        let mut solved = 0i32;
-        let mut penalty_sec = 0i64;
-        for c in row.problem_breakdown.values() {
-            if c.status == "accepted" {
-                solved += 1;
-                penalty_sec += i64::from(c.penalty_minutes) * 60;
-            }
-        }
-        row.total_score = solved;
-        row.total_penalty_sec = penalty_sec;
-
-        rows.sort_by(|a, b| {
-            b.total_score
-                .cmp(&a.total_score)
-                .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
-        });
-        for (i, r) in rows.iter_mut().enumerate() {
-            r.rank = i + 1;
-        }
+        crate::scoring::sort_and_rank(rows);
     }
 
     fn seed_initial_data(&self) {
@@ -926,6 +973,7 @@ impl AppState {
                     is_first_to_solve: Some(true),
                     frozen_attempts: None,
                     submitted_after_freeze: Some(false),
+                    pre_freeze_score: None,
                 },
             );
             breakdown_1.insert(
@@ -939,6 +987,7 @@ impl AppState {
                     is_first_to_solve: None,
                     frozen_attempts: Some(1),
                     submitted_after_freeze: Some(true),
+                    pre_freeze_score: Some(0),
                 },
             );
 
@@ -969,10 +1018,52 @@ impl AppState {
                 assignments: vec![ClassroomAssignmentDto {
                     id: 1011,
                     title: "Lab 01 - SQL Query Foundations".to_string(),
+                    description_md: Some(
+                        "Hoan thanh cac cau truy van co ban va ket noi bang.".to_string(),
+                    ),
                     deadline: (now + chrono::Duration::days(7)).to_rfc3339(),
                     problem_count: 3,
+                    allow_late: true,
+                    late_penalty_pct: 20,
+                    problems: vec![
+                        AssignmentProblemDto {
+                            problem_id: 1,
+                            code: "QLGV00".to_string(),
+                            slug: "engineering-staff-roster".to_string(),
+                            title: "Engineering Staff Roster".to_string(),
+                            difficulty: "easy".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                        AssignmentProblemDto {
+                            problem_id: 2,
+                            code: "QLGV01".to_string(),
+                            slug: "student-highest-gpa-by-class".to_string(),
+                            title: "Top GPA Student Per Class".to_string(),
+                            difficulty: "medium".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                        AssignmentProblemDto {
+                            problem_id: 3,
+                            code: "QLGV02".to_string(),
+                            slug: "high-gpa-students".to_string(),
+                            title: "Honors Roll Students (GPA >= 8.0)".to_string(),
+                            difficulty: "easy".to_string(),
+                            points: 100,
+                            is_solved: false,
+                            is_late_solved: false,
+                        },
+                    ],
                 }],
             });
+            let mut members = write_lock(&self.class_members);
+            members.insert((101, 3));
+            members.insert((101, 4));
+            let mut instructors = write_lock(&self.class_instructors);
+            instructors.insert(101, 2);
         }
     }
 }
