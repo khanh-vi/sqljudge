@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 
-use crate::auth::hash_password;
+use crate::auth::{hash_password, AuthUser};
 use crate::db::Database;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
@@ -217,13 +217,86 @@ impl AppState {
         let mut records = if let Some(ref db) = self.db {
             db.list_problems().await?
         } else {
-            read_lock(&self.problems).values().cloned().collect()
+            read_lock(&self.problems)
+                .values()
+                .filter(|p| p.is_visible)
+                .cloned()
+                .collect()
         };
         if self.has_problem_bank() {
             records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
         }
         records.sort_by_key(|p| p.id);
         Ok(records)
+    }
+
+    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a running contest/class).
+    pub async fn can_access_problem(
+        &self,
+        problem: &ProblemRecord,
+        viewer: Option<&AuthUser>,
+        explicit_contest_id: Option<i64>,
+    ) -> Result<bool, String> {
+        if problem.is_visible {
+            return Ok(true);
+        }
+        let Some(user) = viewer else {
+            return Ok(false);
+        };
+        if user.role.is_admin() || problem.created_by == Some(user.id) {
+            return Ok(true);
+        }
+        if explicit_contest_id.is_some() {
+            return Ok(true);
+        }
+        let now = Utc::now();
+        if let Some(ref db) = self.db {
+            return db
+                .user_has_assigned_access_to_problem(user.id, problem.id, now)
+                .await;
+        }
+
+        let running_contests: Vec<i64> = {
+            let contests = read_lock(&self.contests);
+            let participants = read_lock(&self.contest_participants);
+            contests
+                .values()
+                .filter(|c| {
+                    c.start_time <= now
+                        && now < c.end_time
+                        && (c.created_by == user.id || participants.contains(&(c.id, user.id)))
+                })
+                .map(|c| c.id)
+                .collect()
+        };
+        if !running_contests.is_empty() {
+            let cp = read_lock(&self.contest_problems);
+            for cid in running_contests {
+                if cp
+                    .get(&cid)
+                    .is_some_and(|list| list.iter().any(|(pid, _, _, _, _)| *pid == problem.id))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let classes = read_lock(&self.classes);
+        let members = read_lock(&self.class_members);
+        let instructors = read_lock(&self.class_instructors);
+        for cls in classes.iter() {
+            let in_class =
+                members.contains(&(cls.id, user.id)) || instructors.get(&cls.id) == Some(&user.id);
+            if in_class
+                && cls
+                    .assignments
+                    .iter()
+                    .any(|a| a.problems.iter().any(|p| p.problem_id == problem.id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `slug -> name` of every environment.
@@ -759,6 +832,8 @@ impl AppState {
                     total_points: 100,
                     accepted_count: 15,
                     submission_count: 22,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![TagDto {
                         id: 1,
                         slug: "select-basics".to_string(),
@@ -819,6 +894,8 @@ impl AppState {
                     total_points: 100,
                     accepted_count: 28,
                     submission_count: 45,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![
                         TagDto {
                             id: 2,
@@ -891,6 +968,8 @@ impl AppState {
                     total_points: 100,
                     accepted_count: 41,
                     submission_count: 58,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![TagDto {
                         id: 3,
                         slug: "join".to_string(),

@@ -25,6 +25,7 @@ import {
   UserRole,
   RoleAuditEntry,
   CreateContestInput,
+  EditableProblemSummary,
   EnvironmentSummary,
   SaveEnvironmentInput,
   ProblemDraftInput,
@@ -142,6 +143,8 @@ export interface DataProvider {
 
   saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary>;
 
+  getEditableProblems(): Promise<EditableProblemSummary[]>;
+
   getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null>;
 
   verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult>;
@@ -149,6 +152,11 @@ export interface DataProvider {
   createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail>;
 
   updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail>;
+
+  setProblemVisibility(
+    slug: string,
+    isVisible: boolean
+  ): Promise<{ slug: string; is_visible: boolean }>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -682,6 +690,7 @@ export class MockDataProvider implements DataProvider {
       float_epsilon: number;
       solution_sql: string;
       check_query?: string;
+      is_visible?: boolean;
       wrong_solutions: ProblemEditorDetail['wrong_solutions'];
     }
   > = {};
@@ -713,6 +722,22 @@ export class MockDataProvider implements DataProvider {
     return next;
   }
 
+  async getEditableProblems(): Promise<EditableProblemSummary[]> {
+    await sleep(30);
+    return mockProblems.map((p) => ({
+      id: p.id,
+      code: p.code,
+      slug: p.slug,
+      title: p.title,
+      environment_slug: p.environment_slug,
+      is_bank: Boolean(p.is_bank),
+      is_visible: this.mockEditorMeta[p.slug]?.is_visible ?? true,
+      created_by: 2,
+      difficulty: p.difficulty,
+      mode: p.mode,
+    }));
+  }
+
   async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
     await sleep(40);
     const p = mockProblems.find((x) => x.slug === slug);
@@ -725,6 +750,8 @@ export class MockDataProvider implements DataProvider {
       title: p.title,
       environment_slug: p.environment_slug,
       is_bank: Boolean(p.is_bank),
+      is_visible: meta?.is_visible ?? true,
+      created_by: 2,
       difficulty: p.difficulty,
       mode: p.mode,
       statement_md: p.statement_md,
@@ -758,12 +785,14 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  private async upsertMockProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
+  private async upsertMockProblem(input: ProblemDraftInput, isCreate: boolean): Promise<ProblemEditorDetail> {
     const id = mockProblems.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const prevMeta = this.mockEditorMeta[input.slug];
     this.mockEditorMeta[input.slug] = {
       float_epsilon: input.float_epsilon,
       solution_sql: input.solution_sql,
       check_query: input.check_query,
+      is_visible: input.is_visible ?? (isCreate ? false : (prevMeta?.is_visible ?? false)),
       wrong_solutions: input.wrong_solutions,
     };
     const p: Problem = {
@@ -799,12 +828,31 @@ export class MockDataProvider implements DataProvider {
     if (mockProblems.some((x) => x.slug === input.slug)) {
       throw new Error(`Problem slug '${input.slug}' already exists.`);
     }
-    return this.upsertMockProblem(input);
+    return this.upsertMockProblem(input, true);
   }
 
   async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
     await sleep(60);
-    return this.upsertMockProblem({ ...input, slug });
+    return this.upsertMockProblem({ ...input, slug }, false);
+  }
+
+  async setProblemVisibility(
+    slug: string,
+    isVisible: boolean
+  ): Promise<{ slug: string; is_visible: boolean }> {
+    await sleep(40);
+    if (!mockProblems.some((x) => x.slug === slug)) {
+      throw new Error(`Không tìm thấy đề '${slug}'.`);
+    }
+    this.mockEditorMeta[slug] = {
+      ...(this.mockEditorMeta[slug] ?? {
+        float_epsilon: 1e-6,
+        solution_sql: 'SELECT 1;',
+        wrong_solutions: [],
+      }),
+      is_visible: isVisible,
+    };
+    return { slug, is_visible: isVisible };
   }
 }
 
@@ -1278,6 +1326,14 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
+  async getEditableProblems(): Promise<EditableProblemSummary[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề của giáo viên');
+    return res.json();
+  }
+
   async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
     const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
       headers: this.authHeaders(),
@@ -1314,6 +1370,22 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to update problem');
+    return res.json();
+  }
+
+  async setProblemVisibility(
+    slug: string,
+    isVisible: boolean
+  ): Promise<{ slug: string; is_visible: boolean }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}/visibility`,
+      {
+        method: 'PATCH',
+        headers: this.authHeaders(true),
+        body: JSON.stringify({ is_visible: isVisible }),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không đổi được trạng thái hiển thị đề');
     return res.json();
   }
 }

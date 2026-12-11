@@ -7,7 +7,7 @@ use axum::{
 };
 use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{
-    ColumnNameMode, DatasetSpec, ProblemMode, ProblemSpec, ReferenceOutput, Verdict,
+    ColumnNameMode, DatasetSpec, ProblemMode, ProblemSpec, ReferenceOutput, UserRole, Verdict,
 };
 use fulgor_judge::{execute_sandbox, generate_reference, DatasetScripts, Namespace};
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,33 @@ pub struct ProblemDraftRequest {
     pub check_query: Option<String>,
     #[serde(default)]
     pub wrong_solutions: Vec<WrongSolutionDto>,
+    #[serde(default)]
+    pub is_visible: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VisibilityRequest {
+    pub is_visible: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VisibilityResponse {
+    pub slug: String,
+    pub is_visible: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EditableProblemSummaryDto {
+    pub id: i64,
+    pub code: String,
+    pub slug: String,
+    pub title: String,
+    pub environment_slug: String,
+    pub is_bank: bool,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
+    pub difficulty: String,
+    pub mode: ProblemMode,
 }
 
 const fn default_float_epsilon() -> f64 {
@@ -164,6 +191,7 @@ struct ValidatedDraft {
     solution_sql: String,
     check_query: Option<String>,
     wrong_solutions: Vec<WrongSolutionDto>,
+    is_visible: Option<bool>,
 }
 
 fn validate_draft(
@@ -331,6 +359,7 @@ fn validate_draft(
         solution_sql,
         check_query,
         wrong_solutions,
+        is_visible: payload.is_visible,
     })
 }
 
@@ -565,6 +594,49 @@ pub async fn save_environment(
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
+/// GET /api/v1/subadmin/problems — list teacher-owned problems (or all problems for admins) including drafts.
+pub async fn list_editable_problems(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+) -> Result<Json<Vec<EditableProblemSummaryDto>>, ApiError> {
+    let is_admin = subadmin.0.role.is_admin();
+    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
+    let records = if let Some(ref db) = state.db {
+        db.list_editable_problems(subadmin.0.id, is_admin)
+            .await
+            .map_err(db_err)?
+    } else {
+        let mut list: Vec<ProblemRecord> = read_lock(&state.problems)
+            .values()
+            .filter(|p| is_admin || p.created_by == Some(subadmin.0.id))
+            .cloned()
+            .collect();
+        list.sort_by_key(|p| p.id);
+        list
+    };
+
+    let list = records
+        .into_iter()
+        .map(|p| {
+            let is_bank =
+                state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
+            EditableProblemSummaryDto {
+                id: p.id,
+                code: p.code,
+                slug: p.slug,
+                title: p.title,
+                environment_slug: p.environment_slug,
+                is_bank,
+                is_visible: p.is_visible,
+                created_by: p.created_by,
+                difficulty: p.difficulty,
+                mode: p.mode,
+            }
+        })
+        .collect();
+    Ok(Json(list))
+}
+
 /// GET /api/v1/subadmin/problems/:slug — fetch full problem definition (solution + wrong samples) for teacher editing.
 pub async fn get_problem_for_editor(
     State(state): State<AppState>,
@@ -621,6 +693,8 @@ pub async fn get_problem_for_editor(
         title: p.title.clone(),
         environment_slug: p.environment_slug.clone(),
         is_bank,
+        is_visible: p.is_visible,
+        created_by: p.created_by,
         difficulty: p.difficulty.clone(),
         mode: p.mode,
         statement_md: p.statement_md.clone(),
@@ -635,6 +709,7 @@ pub async fn get_problem_for_editor(
         solution_sql,
         check_query,
         wrong_solutions,
+        is_visible: payload.is_visible,
     }))
 }
 
@@ -961,6 +1036,7 @@ async fn save_problem_inner(
                 draft.check_query.as_deref(),
                 &draft.wrong_solutions,
                 subadmin_id,
+                draft.is_visible,
                 is_bank_slug,
                 allow_overwrite,
             )
@@ -1022,6 +1098,11 @@ async fn save_problem_inner(
         || problems.values().map(|p| p.id).max().unwrap_or(0) + 1,
         |p| p.id,
     );
+    let existing = problems.get(&draft.slug);
+    let is_visible = draft
+        .is_visible
+        .unwrap_or_else(|| existing.is_some_and(|p| p.is_visible));
+    let created_by = existing.and_then(|p| p.created_by).or(Some(subadmin_id));
 
     let tags: Vec<TagDto> = draft
         .tags
@@ -1074,6 +1155,8 @@ async fn save_problem_inner(
         total_points: 100,
         accepted_count: problems.get(&draft.slug).map_or(0, |p| p.accepted_count),
         submission_count: problems.get(&draft.slug).map_or(0, |p| p.submission_count),
+        is_visible,
+        created_by,
         tags,
         starter_queries: HashMap::new(),
     };
@@ -1093,6 +1176,8 @@ async fn save_problem_inner(
         title: draft.title,
         environment_slug: draft.environment_slug,
         is_bank: false,
+        is_visible,
+        created_by,
         difficulty: draft.difficulty,
         mode: draft.mode,
         statement_md: draft.statement_md,
@@ -1129,4 +1214,92 @@ pub async fn update_problem(
 ) -> Result<Json<ProblemEditorDto>, ApiError> {
     let dto = save_problem_inner(&state, subadmin.0.id, payload, Some(&slug)).await?;
     Ok(Json(dto))
+}
+
+/// PATCH /api/v1/subadmin/problems/:slug/visibility — toggle draft vs public visibility for a teacher-authored problem.
+pub async fn set_problem_visibility(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+    Json(payload): Json<VisibilityRequest>,
+) -> Result<Json<VisibilityResponse>, ApiError> {
+    let is_bank_slug = state.is_bank_problem_slug(&slug);
+
+    if payload.is_visible && state.endpoints.mssql.is_some() {
+        let problem = state
+            .load_problem_by_slug(&slug)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::NOT_FOUND,
+                    "PROBLEM_NOT_FOUND",
+                    format!("Không tìm thấy đề '{slug}'."),
+                )
+            })?;
+        let datasets = state
+            .load_datasets_for_problem(problem.environment_id, BANK_DIALECT)
+            .await
+            .map_err(db_err)?;
+        if !datasets.is_empty() {
+            let spec = problem.to_problem_spec();
+            verify_solution_on_datasets(&state, &spec, &datasets).await?;
+        }
+    }
+
+    let updated = if let Some(ref db) = state.db {
+        match db
+            .set_problem_visibility(
+                &slug,
+                payload.is_visible,
+                subadmin.0.id,
+                subadmin.0.role,
+                is_bank_slug,
+            )
+            .await
+            .map_err(db_err)?
+        {
+            Ok(v) => v,
+            Err((status, err_code, message)) => {
+                return Err(api_error(
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                    err_code,
+                    message,
+                ));
+            }
+        }
+    } else {
+        let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
+        let mut problems = write_lock(&state.problems);
+        let p = problems.get_mut(&slug).ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "PROBLEM_NOT_FOUND",
+                format!("Không tìm thấy đề '{slug}'."),
+            )
+        })?;
+        if is_bank_slug || bank_envs.contains(&p.environment_id) {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "BANK_PROBLEM_PROTECTED",
+                format!(
+                    "Đề '{slug}' thuộc ngân hàng đề (problem-bank/), không thể ẩn hoặc sửa từ giao diện."
+                ),
+            ));
+        }
+        if !subadmin.0.role.is_admin() && p.created_by != Some(subadmin.0.id) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Chỉ người tạo đề hoặc quản trị viên mới được đổi trạng thái hiển thị đề này.",
+            ));
+        }
+        p.is_visible = payload.is_visible;
+        p.is_visible
+    };
+
+    Ok(Json(VisibilityResponse {
+        slug,
+        is_visible: updated,
+    }))
 }

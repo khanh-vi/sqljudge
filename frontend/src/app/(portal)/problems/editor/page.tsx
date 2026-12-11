@@ -6,6 +6,8 @@ import { useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   FileCode2,
   Lock,
   Play,
@@ -15,9 +17,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  EditableProblemSummary,
   EnvironmentSummary,
   HiddenPatchInput,
-  Problem,
   ProblemDifficulty,
   ProblemDraftInput,
   ProblemMode,
@@ -89,13 +91,14 @@ function ProblemEditorInner() {
 
   const [tab, setTab] = React.useState<'problem' | 'env'>('problem');
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([]);
-  const [problems, setProblems] = React.useState<Problem[]>([]);
+  const [problems, setProblems] = React.useState<EditableProblemSummary[]>([]);
   const [loadingInit, setLoadingInit] = React.useState(true);
   const [initError, setInitError] = React.useState<string | null>(null);
 
   // Problem editor state
   const [editingSlug, setEditingSlug] = React.useState<string | null>(null);
   const [editingIsBank, setEditingIsBank] = React.useState(false);
+  const [isVisible, setIsVisible] = React.useState(false);
   const [code, setCode] = React.useState('');
   const [slug, setSlug] = React.useState('');
   const [slugTouched, setSlugTouched] = React.useState(false);
@@ -119,6 +122,7 @@ function ProblemEditorInner() {
   const [verifying, setVerifying] = React.useState(false);
   const [verifyResult, setVerifyResult] = React.useState<ProblemVerifyResult | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [togglingVisibility, setTogglingVisibility] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode } | null>(null);
   const [showToml, setShowToml] = React.useState(false);
 
@@ -144,6 +148,7 @@ function ProblemEditorInner() {
       if (!targetSlug) {
         setEditingSlug(null);
         setEditingIsBank(false);
+        setIsVisible(false);
         setCode('');
         setSlug('');
         setSlugTouched(false);
@@ -175,6 +180,7 @@ function ProblemEditorInner() {
         }
         setEditingSlug(detail.slug);
         setEditingIsBank(Boolean(detail.is_bank));
+        setIsVisible(Boolean(detail.is_visible));
         setCode(detail.code);
         setSlug(detail.slug);
         setSlugTouched(true);
@@ -207,10 +213,15 @@ function ProblemEditorInner() {
   );
 
   React.useEffect(() => {
+    if (role === null) return;
+    if (!isOrganizer(role)) {
+      setLoadingInit(false);
+      return;
+    }
     let alive = true;
     setLoadingInit(true);
     setInitError(null);
-    Promise.all([provider.getEnvironments(), provider.getProblems()])
+    Promise.all([provider.getEnvironments(), provider.getEditableProblems()])
       .then(async ([envs, probs]) => {
         if (!alive) return;
         setEnvironments(envs);
@@ -237,7 +248,7 @@ function ProblemEditorInner() {
     return () => {
       alive = false;
     };
-  }, [provider, sessionUserId, initialSlug, loadProblemIntoForm]);
+  }, [provider, role, sessionUserId, initialSlug, loadProblemIntoForm]);
 
   React.useEffect(() => {
     if (editingSlug) return;
@@ -287,6 +298,7 @@ function ProblemEditorInner() {
     wrong_solutions: wrongSolutions
       .filter((w) => w.name.trim() && w.sql_code.trim())
       .map((w) => ({ name: w.name.trim(), sql_code: w.sql_code.trim() })),
+    is_visible: isVisible,
   });
 
   const handleVerify = async () => {
@@ -340,12 +352,14 @@ function ProblemEditorInner() {
         ? await provider.updateProblem(editingSlug, payload)
         : await provider.createProblem(payload);
       setEditingSlug(saved.slug);
-      setProblems(await provider.getProblems());
+      setIsVisible(Boolean(saved.is_visible));
+      setProblems(await provider.getEditableProblems());
       setStatusMsg({
         ok: true,
         text: (
           <>
-            Đã lưu đề <strong>{saved.code} – {saved.title}</strong>.{' '}
+            Đã lưu đề <strong>{saved.code} – {saved.title}</strong> (
+            {saved.is_visible ? 'Công khai' : 'Nháp'}){' · '}
             <Link href={`/problems/${encodeURIComponent(saved.slug)}`}>Mở trang làm bài →</Link>
           </>
         ),
@@ -357,6 +371,31 @@ function ProblemEditorInner() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleVisibility = async () => {
+    if (!editingSlug || editingIsBank) return;
+    setTogglingVisibility(true);
+    setStatusMsg(null);
+    try {
+      const next = !isVisible;
+      const res = await provider.setProblemVisibility(editingSlug, next);
+      setIsVisible(res.is_visible);
+      setProblems(await provider.getEditableProblems());
+      setStatusMsg({
+        ok: true,
+        text: res.is_visible
+          ? 'Đã công khai đề trên trang Luyện tập.'
+          : 'Đã chuyển đề về trạng thái Nháp (sinh viên không thấy ngoài trang Luyện tập).',
+      });
+    } catch (err) {
+      setStatusMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không cập nhật được trạng thái hiển thị.',
+      });
+    } finally {
+      setTogglingVisibility(false);
     }
   };
 
@@ -452,7 +491,7 @@ function ProblemEditorInner() {
                 <option value="">-- Tạo đề mới --</option>
                 {editableProblems.map((p) => (
                   <option key={p.id} value={p.slug}>
-                    {p.code} – {p.title}
+                    {p.code} – {p.title} [{p.is_visible ? 'Công khai' : 'Nháp'}]
                   </option>
                 ))}
               </select>
@@ -681,6 +720,17 @@ function ProblemEditorInner() {
                       Chấm đúng thứ tự dòng (<code>order = &quot;exact&quot;</code>)
                     </label>
                   </div>
+                  <div className="field field-check" style={{ alignSelf: 'center' }}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={isVisible}
+                        disabled={editingIsBank}
+                        onChange={(e) => setIsVisible(e.target.checked)}
+                      />
+                      Công khai ngay trên trang Luyện tập (tắt = lưu ở chế độ Nháp)
+                    </label>
+                  </div>
                   <div className="field">
                     <label htmlFor="p_eps">Sai số số thực (float_epsilon)</label>
                     <input
@@ -819,6 +869,21 @@ function ProblemEditorInner() {
               >
                 <Save /> {saving ? 'Đang lưu…' : editingSlug ? 'Cập nhật đề' : 'Lưu đề lên hệ thống'}
               </button>
+              {editingSlug && !editingIsBank && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleToggleVisibility}
+                  disabled={togglingVisibility}
+                >
+                  {isVisible ? <EyeOff /> : <Eye />}{' '}
+                  {togglingVisibility
+                    ? 'Đang cập nhật…'
+                    : isVisible
+                      ? 'Ẩn đề (chuyển về Nháp)'
+                      : 'Công khai đề'}
+                </button>
+              )}
               <button type="button" className="btn btn-ghost" onClick={() => setShowToml((v) => !v)}>
                 {showToml ? 'Ẩn problem.toml' : 'Xem problem.toml'}
               </button>

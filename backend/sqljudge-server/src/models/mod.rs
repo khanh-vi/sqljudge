@@ -163,6 +163,8 @@ pub struct ProblemRecord {
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub tags: Vec<TagDto>,
     pub starter_queries: HashMap<String, String>,
 }
@@ -267,6 +269,8 @@ pub struct ProblemEditorDto {
     pub title: String,
     pub environment_slug: String,
     pub is_bank: bool,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,

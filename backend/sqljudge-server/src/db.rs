@@ -1668,6 +1668,8 @@ impl Database {
             title: p.title,
             environment_slug: p.environment_slug,
             is_bank,
+            is_visible: p.is_visible,
+            created_by: p.created_by,
             difficulty: p.difficulty,
             mode: p.mode,
             statement_md: p.statement_md,
@@ -1706,6 +1708,7 @@ impl Database {
         check_query: Option<&str>,
         wrong_solutions: &[WrongSolutionDto],
         created_by: i64,
+        is_visible: Option<bool>,
         is_bank_slug: bool,
         allow_overwrite: bool,
     ) -> Result<Result<ProblemEditorDto, (u16, &'static str, String)>, String> {
@@ -1819,7 +1822,7 @@ impl Database {
                      $1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
                      $8, $9, $10, FALSE, $11,
                      $12, $13, $14, $15,
-                     TRUE, $16
+                     COALESCE($17, FALSE), $16
                  )
                  ON CONFLICT (slug) DO UPDATE SET
                      code = EXCLUDED.code,
@@ -1836,7 +1839,7 @@ impl Database {
                      forbidden_ast_keywords = EXCLUDED.forbidden_ast_keywords,
                      solution_queries = EXCLUDED.solution_queries,
                      verification_queries = EXCLUDED.verification_queries,
-                     is_visible = TRUE,
+                     is_visible = COALESCE($17, problems.is_visible),
                      updated_at = NOW()
                  RETURNING id",
                 &[
@@ -1856,6 +1859,7 @@ impl Database {
                     &solution_json,
                     &verification_json,
                     &created_by,
+                    &is_visible,
                 ],
             )
             .await
@@ -1922,6 +1926,64 @@ impl Database {
             .await?
             .ok_or_else(|| "Problem saved but failed to reload.".to_string())?;
         Ok(Ok(dto))
+    }
+
+    pub async fn set_problem_visibility(
+        &self,
+        slug: &str,
+        is_visible: bool,
+        actor_id: i64,
+        actor_role: UserRole,
+        is_bank_slug: bool,
+    ) -> Result<Result<bool, (u16, &'static str, String)>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT p.id, p.created_by,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = p.environment_id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS in_bank_env
+                 FROM problems p
+                 WHERE p.slug = $1",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup problem '{slug}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err((
+                404,
+                "PROBLEM_NOT_FOUND",
+                format!("Không tìm thấy đề '{slug}'."),
+            )));
+        };
+        let pid: i64 = r.get(0);
+        let owner_id: Option<i64> = r.get(1);
+        let in_bank_env: bool = r.get(2);
+        if is_bank_slug || in_bank_env {
+            return Ok(Err((
+                409,
+                "BANK_PROBLEM_PROTECTED",
+                format!("Đề '{slug}' thuộc ngân hàng đề (problem-bank/), không thể ẩn hoặc sửa từ giao diện."),
+            )));
+        }
+        if !actor_role.is_admin() && owner_id != Some(actor_id) {
+            return Ok(Err((
+                403,
+                "FORBIDDEN",
+                "Chỉ người tạo đề hoặc quản trị viên mới được đổi trạng thái hiển thị đề này."
+                    .to_string(),
+            )));
+        }
+        client
+            .execute(
+                "UPDATE problems SET is_visible = $2, updated_at = NOW() WHERE id = $1",
+                &[&pid, &is_visible],
+            )
+            .await
+            .map_err(|e| format!("Failed to update problem visibility: {e}"))?;
+        Ok(Ok(is_visible))
     }
 
     async fn fetch_tags_for_problems(
@@ -1999,9 +2061,85 @@ impl Database {
             total_points: r.get(22),
             accepted_count: r.get(23),
             submission_count: r.get(24),
+            is_visible: r.get(25),
+            created_by: r.get(26),
             tags,
             starter_queries,
         }
+    }
+
+    pub async fn user_has_assigned_access_to_problem(
+        &self,
+        user_id: i64,
+        problem_id: i64,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let client = self.client().await?;
+        let in_contest: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM contest_problems cp
+                     JOIN contests c ON c.id = cp.contest_id
+                     WHERE cp.problem_id = $2
+                       AND c.start_time <= $3
+                       AND $3 < c.end_time
+                       AND (
+                           c.created_by = $1
+                           OR EXISTS (
+                               SELECT 1 FROM contest_participants part
+                               WHERE part.contest_id = c.id AND part.user_id = $1
+                           )
+                       )
+                 )",
+                &[&user_id, &problem_id, &now],
+            )
+            .await
+            .map_err(|e| format!("Query contest access failed: {e}"))?
+            .get(0);
+        if in_contest {
+            return Ok(true);
+        }
+
+        let in_class: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
+                     JOIN classrooms cl ON cl.id = ca.class_id
+                     WHERE ap.problem_id = $2
+                       AND (
+                           cl.instructor_id = $1
+                           OR EXISTS (
+                               SELECT 1 FROM class_enrollments ce
+                               WHERE ce.class_id = cl.id AND ce.student_id = $1
+                           )
+                       )
+                 )",
+                &[&user_id, &problem_id],
+            )
+            .await
+            .map_err(|e| format!("Query class access failed: {e}"))?
+            .get(0);
+        Ok(in_class)
+    }
+
+    async fn hydrate_problems(
+        &self,
+        client: &deadpool_postgres::Client,
+        rows: Vec<Row>,
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+        let mut tags_map = self.fetch_tags_for_problems(client, &ids).await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let id: i64 = r.get(0);
+                let tags = tags_map.remove(&id).unwrap_or_default();
+                Self::row_to_problem(r, tags)
+            })
+            .collect())
     }
 
     /// Problems the user has submitted to, with whether any submission was Accepted
@@ -2031,7 +2169,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.is_visible = TRUE
@@ -2040,18 +2178,33 @@ impl Database {
             )
             .await
             .map_err(|e| format!("Query list_problems failed: {e}"))?;
+        self.hydrate_problems(&client, rows).await
+    }
 
-        let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
-        let mut tags_map = self.fetch_tags_for_problems(&client, &ids).await?;
-
-        Ok(rows
-            .iter()
-            .map(|r| {
-                let id: i64 = r.get(0);
-                let tags = tags_map.remove(&id).unwrap_or_default();
-                Self::row_to_problem(r, tags)
-            })
-            .collect())
+    pub async fn list_editable_problems(
+        &self,
+        actor_id: i64,
+        is_admin: bool,
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT p.id, p.code, p.slug, p.title, p.environment_id, e.slug,
+                        p.difficulty::text, p.mode::text, p.statement_md, p.hint_md, p.editorial_md,
+                        p.strict_order, p.case_sensitive_cols, p.trim_trailing_space,
+                        p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
+                        p.solution_queries, p.verification_queries, p.float_epsilon,
+                        p.time_limit_ms, p.max_rows_limit, p.total_points,
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
+                 FROM problems p
+                 JOIN db_environments e ON e.id = p.environment_id
+                 WHERE $1 OR p.created_by = $2
+                 ORDER BY p.id ASC",
+                &[&is_admin, &actor_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_editable_problems failed: {e}"))?;
+        self.hydrate_problems(&client, rows).await
     }
 
     pub async fn get_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {
@@ -2064,7 +2217,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.slug = $1",
@@ -2092,7 +2245,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.id = $1",

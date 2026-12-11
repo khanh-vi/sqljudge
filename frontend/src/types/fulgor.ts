@@ -482,6 +482,19 @@ export interface WrongSolutionItem {
   sql_code: string;
 }
 
+export interface EditableProblemSummary {
+  id: number;
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  is_bank?: boolean;
+  is_visible: boolean;
+  created_by?: number | null;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
+}
+
 export interface ProblemDraftInput {
   code: string;
   slug: string;
@@ -500,6 +513,7 @@ export interface ProblemDraftInput {
   solution_sql: string;
   check_query?: string;
   wrong_solutions: WrongSolutionItem[];
+  is_visible?: boolean;
 }
 
 export interface ProblemEditorDetail {
@@ -509,6 +523,8 @@ export interface ProblemEditorDetail {
   title: string;
   environment_slug: string;
   is_bank?: boolean;
+  is_visible?: boolean;
+  created_by?: number | null;
   difficulty: ProblemDifficulty;
   mode: ProblemMode;
   statement_md: string;

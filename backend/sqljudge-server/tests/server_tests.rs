@@ -1901,6 +1901,148 @@ async fn custom_environment_update_preserves_dataset_ids() {
     assert_eq!(updated_ids, created_ids);
 }
 
+#[tokio::test]
+async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "qlkh-draft-env",
+            "name": "Moi truong draft",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let draft_payload = serde_json::json!({
+        "code": "DRAFT-01",
+        "slug": "draft-01-secret",
+        "title": "De thi giua ky bi mat",
+        "environment_slug": "qlkh-draft-env",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "editorial_md": "SELECT MAKH FROM KHACHHANG;",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(draft_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["is_visible"], false);
+    let problem_id = created["id"].as_i64().unwrap();
+
+    // Student cannot see draft in list, detail, run, or submit
+    let (status, list_json) = send_json(&app, "GET", "/api/v1/problems", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret"));
+
+    let (status, _) =
+        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &student, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/problems/draft-01-secret/run",
+        &student,
+        Some(serde_json::json!({ "dialect": "sqlite", "source_code": "SELECT MAKH FROM KHACHHANG;" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/submissions",
+        &student,
+        Some(serde_json::json!({
+            "problem_id": problem_id,
+            "dialect": "sqlite",
+            "source_code": "SELECT MAKH FROM KHACHHANG;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Owner sees draft in editable list and sees editorial_md
+    let (status, editable_list) =
+        send_json(&app, "GET", "/api/v1/subadmin/problems", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(editable_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret" && p["is_visible"] == false));
+
+    let (status, teacher_detail) =
+        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        teacher_detail["editorial_md"],
+        "SELECT MAKH FROM KHACHHANG;"
+    );
+
+    // Publish via PATCH -> student sees problem, but editorial_md is redacted until solved
+    let (status, vis_res) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vis_res["is_visible"], true);
+
+    let (status, student_detail) =
+        send_json(&app, "GET", "/api/v1/problems/draft-01-secret", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(student_detail["editorial_md"].is_null());
+
+    // Hide again and PUT without is_visible -> remains false
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut update_no_vis = draft_payload;
+    update_no_vis["title"] = serde_json::json!("De thi giua ky (Updated)");
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/draft-01-secret",
+        &teacher,
+        Some(update_no_vis),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["is_visible"], false);
+}
+
 // ---------------------------------------------------------------------------
 // Contest validation and submission gate
 // ---------------------------------------------------------------------------

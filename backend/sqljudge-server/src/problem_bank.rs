@@ -1321,6 +1321,8 @@ pub fn install_in_memory(state: &AppState, bank: &ProblemBank) {
                 total_points: 100,
                 accepted_count: 0,
                 submission_count: 0,
+                is_visible: true,
+                created_by: None,
                 tags,
                 starter_queries: HashMap::new(),
             },
