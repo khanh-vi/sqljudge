@@ -321,26 +321,110 @@ async fn test_scoreboard_freeze_masking() {
 
 #[tokio::test]
 async fn test_subadmin_plagiarism_and_gradebook_export() {
-    let app = setup_test_app();
+    let state = setup_test_state();
+    let app = create_app(state.clone());
     let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let uri = "/api/v1/subadmin/contests/fulgor-national-sql-cup-2026/plagiarism";
 
-    // 1. Plagiarism report
-    let plag_res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri("/api/v1/subadmin/contests/fulgor-national-sql-cup-2026/plagiarism")
-                .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    // Student 3 gets an unusual answer accepted. Student 4 first tries something
+    // unrelated, then hands in student 3's answer with new aliases and layout but the
+    // same comment. The instructor solves it the usual way.
+    let record = |id: i64, user_id: i64, username: &str, sql: &str, verdict: &str, at: &str| {
+        serde_json::from_value::<sqljudge_server::models::SubmissionRecord>(serde_json::json!({
+            "id": id, "user_id": user_id, "username": username,
+            "problem_id": 1, "problem_code": "QLBH01", "problem_title": "Bai 1",
+            "contest_id": 101, "dialect": "mssql", "source_code": sql,
+            "ast_fingerprint": null, "verdict": verdict, "score": 100,
+            "passed_test_count": 1, "total_test_count": 1, "execution_time_ms": null,
+            "error_message": null, "diff_payload": null, "submitter_ip": "10.0.4.12",
+            "created_at": at
+        }))
+        .unwrap()
+    };
+    let original = "-- khach hang chua tung mua: dung not exists thay vi left join\n\
+        SELECT K.MAKH, K.HOTEN FROM KHACHHANG K WHERE NOT EXISTS \
+        (SELECT 1 FROM HOADON H WHERE H.MAKH = K.MAKH AND H.TRIGIA > 0)";
+    let copy = "-- khach hang chua tung mua: dung not exists thay vi left join\n\
+        select a.makh, a.hoten\nfrom khachhang a\nwhere not exists (select 1 from hoadon b \
+        where b.makh = a.makh and b.trigia > 0)";
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(
+            920_001,
+            3,
+            "student_baryuh",
+            original,
+            "Accepted",
+            "2026-12-01T08:00:00Z",
+        ));
+        subs.push(record(
+            920_002,
+            4,
+            "student_mai",
+            "SELECT COUNT(*) FROM HOADON GROUP BY MAKH",
+            "WrongAnswer",
+            "2026-12-01T08:03:00Z",
+        ));
+        subs.push(record(
+            920_003,
+            4,
+            "student_mai",
+            copy,
+            "Accepted",
+            "2026-12-01T08:09:00Z",
+        ));
+        subs.push(record(
+            920_004,
+            2,
+            "instructor_khanhvi",
+            "SELECT MAKH, HOTEN FROM KHACHHANG WHERE MAKH NOT IN (SELECT MAKH FROM HOADON)",
+            "Accepted",
+            "2026-12-01T08:05:00Z",
+        ));
+    }
 
-    assert_eq!(plag_res.status(), StatusCode::OK);
-    let bytes = plag_res.into_body().collect().await.unwrap().to_bytes();
-    let clusters: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert!(!clusters.as_array().unwrap().is_empty());
+    // 1. Members cannot see the report.
+    let (status, _) = send_json(&app, "GET", uri, &member_token, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, report) = send_json(&app, "GET", uri, &subadmin_token, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["participants"], 3);
+    assert_eq!(report["accepted_checked"], 3);
+    let cases = report["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 1, "{report}");
+    let c = &cases[0];
+    assert_eq!(c["solvers"], 3);
+    assert_eq!(c["forms"], 2);
+    let kinds: Vec<&str> = c["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        kinds.contains(&"comment") && kinds.contains(&"jump"),
+        "{kinds:?}"
+    );
+    assert_eq!(c["level"], "high");
+    let members = c["members"].as_array().unwrap();
+    assert_eq!(members[0]["username"], "student_baryuh");
+    assert_eq!(members[0]["student_code"], "22520001");
+    assert_eq!(members[0]["first"], true);
+    assert_eq!(members[1]["submission_id"], 920_003);
+    assert_eq!(members[1]["changed_approach"], true);
+    assert_eq!(members[1]["attempts"].as_array().unwrap().len(), 2);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/contests/no-such-contest/plagiarism",
+        &subadmin_token,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // 2. Gradebook CSV export with UTF-8 BOM
     let csv_res = app

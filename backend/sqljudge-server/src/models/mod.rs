@@ -332,24 +332,3 @@ pub struct SubmissionRecord {
     pub submitter_ip: Option<String>,
     pub created_at: DateTime<Utc>,
 }
-
-/// Anti-cheating candidate pair report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlagiarismCluster {
-    pub problem_code: String,
-    pub similarity_score: f64,
-    pub match_type: String, // "EXACT_AST_MATCH" | "WINNOWING_FUZZY"
-    pub user_a: PlagiarismUserInfo,
-    pub user_b: PlagiarismUserInfo,
-    pub time_delta_sec: i64,
-    pub shared_ip: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlagiarismUserInfo {
-    pub id: i64,
-    pub username: String,
-    pub student_code: Option<String>,
-    pub submitted_at: DateTime<Utc>,
-    pub ip: Option<String>,
-}

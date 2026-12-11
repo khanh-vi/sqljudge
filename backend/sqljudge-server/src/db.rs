@@ -13,9 +13,8 @@ use crate::auth::hash_password;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
     ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
-    PlagiarismCluster, PlagiarismUserInfo, ProblemDatasetRecord, ProblemEditorDto, ProblemRecord,
-    ProblemScoreboardCell, RoleAuditLog, StudentGradeDto, SubmissionRecord, TagDto, UserRecord,
-    WrongSolutionDto,
+    ProblemDatasetRecord, ProblemEditorDto, ProblemRecord, ProblemScoreboardCell, RoleAuditLog,
+    StudentGradeDto, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
 };
 use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
@@ -2693,62 +2692,32 @@ impl Database {
         Ok(())
     }
 
-    pub async fn get_plagiarism_clusters(
+    /// Every submission of one contest, oldest first, with each author's MSSV.
+    pub async fn list_contest_submissions(
         &self,
         contest_id: i64,
-    ) -> Result<Vec<PlagiarismCluster>, String> {
+    ) -> Result<Vec<(SubmissionRecord, Option<String>)>, String> {
         let client = self.client().await?;
         let rows = client
             .query(
-                "SELECT p.code,
-                        a.user_id, ua.username, ua.student_code, a.created_at, host(a.submitter_ip)::text,
-                        b.user_id, ub.username, ub.student_code, b.created_at, host(b.submitter_ip)::text,
-                        ABS(EXTRACT(EPOCH FROM (a.created_at - b.created_at)))::bigint AS delta_sec
-                 FROM submissions a
-                 JOIN submissions b ON a.contest_id = b.contest_id
-                                    AND a.problem_id = b.problem_id
-                                    AND a.ast_fingerprint IS NOT NULL
-                                    AND a.ast_fingerprint = b.ast_fingerprint
-                                    AND a.user_id < b.user_id
-                 JOIN problems p ON p.id = a.problem_id
-                 JOIN users ua ON ua.id = a.user_id
-                 JOIN users ub ON ub.id = b.user_id
-                 WHERE a.contest_id = $1
-                 ORDER BY a.created_at DESC
-                 LIMIT 50",
+                "SELECT s.id, s.user_id, u.username, s.problem_id, p.code, p.title,
+                        s.contest_id, s.dialect::text, s.source_code, s.ast_fingerprint,
+                        s.verdict::text, s.score, s.passed_test_count, s.total_test_count,
+                        s.execution_time_ms, s.error_message, s.diff_payload,
+                        host(s.submitter_ip)::text, s.created_at, u.student_code
+                 FROM submissions s
+                 JOIN users u ON u.id = s.user_id
+                 JOIN problems p ON p.id = s.problem_id
+                 WHERE s.contest_id = $1
+                 ORDER BY s.created_at ASC",
                 &[&contest_id],
             )
             .await
-            .map_err(|e| format!("Query get_plagiarism_clusters failed: {e}"))?;
+            .map_err(|e| format!("Query list_contest_submissions failed: {e}"))?;
 
         Ok(rows
-            .into_iter()
-            .map(|r| {
-                let ip_a: Option<String> = r.get(5);
-                let ip_b: Option<String> = r.get(10);
-                let shared_ip = ip_a.is_some() && ip_a == ip_b;
-                PlagiarismCluster {
-                    problem_code: r.get(0),
-                    similarity_score: 1.0,
-                    match_type: "EXACT_AST_MATCH".to_string(),
-                    user_a: PlagiarismUserInfo {
-                        id: r.get(1),
-                        username: r.get(2),
-                        student_code: r.get(3),
-                        submitted_at: r.get(4),
-                        ip: ip_a,
-                    },
-                    user_b: PlagiarismUserInfo {
-                        id: r.get(6),
-                        username: r.get(7),
-                        student_code: r.get(8),
-                        submitted_at: r.get(9),
-                        ip: ip_b,
-                    },
-                    time_delta_sec: r.get(11),
-                    shared_ip,
-                }
-            })
+            .iter()
+            .filter_map(|r| Self::row_to_submission(r).map(|s| (s, r.get::<_, Option<String>>(19))))
             .collect())
     }
 

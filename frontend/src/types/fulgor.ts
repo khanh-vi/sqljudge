@@ -220,6 +220,71 @@ export interface ProblemStanding {
   is_first_to_solve?: boolean; // First Blood (VNOI green star)
 }
 
+export type PlagiarismLevel = 'high' | 'medium' | 'low';
+
+export type EvidenceKind =
+  | 'rare' | 'common' | 'reference' | 'long' | 'short' | 'comment' | 'verbatim' | 'jump' | 'ip' | 'wrong_together';
+
+/** One reason for (or against) suspicion, with the points it adds to the case score. */
+export interface PlagiarismEvidence {
+  kind: EvidenceKind;
+  weight: number;
+  text: string;
+  quotes?: string[];
+}
+
+export interface PlagiarismAttempt {
+  submission_id: number;
+  submitted_at: string;
+  verdict: SubmissionVerdict;
+  /** Same query as the case. */
+  in_case: boolean;
+  /** Token similarity to the case query, 0..1. */
+  similarity: number;
+}
+
+export interface PlagiarismMember {
+  user_id: number;
+  username: string;
+  student_code?: string | null;
+  submission_id: number;
+  submitted_at: string;
+  ip?: string | null;
+  source_code: string;
+  /** Got this answer accepted before anyone else in the case. */
+  first: boolean;
+  /** Earlier attempts looked nothing like this answer. */
+  changed_approach: boolean;
+  attempts: PlagiarismAttempt[];
+}
+
+/** Accepted answers to one problem that are the same query once spacing, comments, case and aliases are ignored. */
+export interface PlagiarismCase {
+  id: string;
+  problem_code: string;
+  problem_title: string;
+  level: PlagiarismLevel;
+  score: number;
+  solvers: number;
+  forms: number;
+  token_count: number;
+  subqueries: number;
+  common_solution: boolean;
+  matches_reference: boolean;
+  evidence: PlagiarismEvidence[];
+  members: PlagiarismMember[];
+  window_start: string;
+  window_end: string;
+}
+
+export interface PlagiarismReport {
+  contest_slug: string;
+  contest_title: string;
+  participants: number;
+  accepted_checked: number;
+  cases: PlagiarismCase[];
+}
+
 export interface ContestStanding {
   rank: number;
   user_id: number;
