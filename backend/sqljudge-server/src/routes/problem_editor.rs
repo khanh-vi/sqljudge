@@ -664,6 +664,66 @@ fn build_temp_problem_spec(draft: &ValidatedDraft, allowed_tables: Vec<String>) 
     }
 }
 
+struct PreparedDatasetRef {
+    dataset: ProblemDatasetRecord,
+    scripts: DatasetScripts,
+    ref_out: ReferenceOutput,
+}
+
+async fn verify_solution_on_datasets(
+    state: &AppState,
+    spec: &ProblemSpec,
+    datasets: &[ProblemDatasetRecord],
+) -> Result<(Vec<DatasetVerifyResult>, Vec<PreparedDatasetRef>, Vec<String>), ApiError> {
+    let mut warnings = Vec::new();
+    let mut dataset_results = Vec::with_capacity(datasets.len());
+    let mut prepared_refs = Vec::with_capacity(datasets.len());
+
+    for ds in datasets {
+        let _permit = state
+            .sandbox_gate
+            .acquire(SandboxKind::DryRun, None)
+            .await
+            .map_err(|_| {
+                api_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "SANDBOX_BUSY",
+                    "Hàng đợi SQL Server đang bận, thử lại sau vài giây.",
+                )
+            })?;
+        let scripts = DatasetScripts::new(&ds.ddl_script, &ds.seed_script);
+        let ref_out = generate_reference(spec, BANK_DIALECT, &scripts, ds.id, &state.endpoints)
+            .await
+            .map_err(|e| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "SOLUTION_EXECUTION_FAILED",
+                    format!("Lời giải mẫu lỗi trên {}: {e}", ds.dataset_name),
+                )
+            })?;
+
+        if ds.is_public && ref_out.row_count == 0 {
+            warnings.push("Lời giải mẫu trả về 0 dòng trên Bộ công khai.".to_string());
+        }
+        dataset_results.push(DatasetVerifyResult {
+            dataset_id: ds.id,
+            dataset_name: ds.dataset_name.clone(),
+            is_public: ds.is_public,
+            row_count: ref_out.row_count,
+            columns: ref_out.columns.clone(),
+            preview: ref_out.preview.clone().unwrap_or_default(),
+            execution_time_ms: ref_out.execution_time_ms,
+        });
+        prepared_refs.push(PreparedDatasetRef {
+            dataset: ds.clone(),
+            scripts,
+            ref_out,
+        });
+    }
+
+    Ok((dataset_results, prepared_refs, warnings))
+}
+
 /// POST /api/v1/subadmin/problems/verify — validate draft, run solution.sql across datasets to preview expected answers, and verify wrong/*.sql traps.
 pub async fn verify_problem_draft(
     State(state): State<AppState>,
@@ -686,16 +746,14 @@ pub async fn verify_problem_draft(
         .await
         .map_err(db_err)?;
 
-    let mut warnings = Vec::new();
-    let mut dataset_results = Vec::new();
     let mut wrong_results = Vec::new();
 
     if datasets.is_empty() || state.endpoints.mssql.is_none() {
-        warnings.push(if datasets.is_empty() {
+        let warnings = vec![if datasets.is_empty() {
             "Môi trường chưa có bộ dữ liệu MSSQL nào nên chưa thể sinh đáp án tự động.".to_string()
         } else {
             "SQL Server sandbox chưa được cấu hình; mới kiểm tra cú pháp & AST.".to_string()
-        });
+        }];
 
         for w in &draft.wrong_solutions {
             let ast_err =
@@ -719,61 +777,22 @@ pub async fn verify_problem_draft(
             valid: true,
             sandbox_executed: false,
             warnings,
-            datasets: dataset_results,
+            datasets: Vec::new(),
             wrong_results,
         }));
     }
 
-    let mut prepared_refs: Vec<(&ProblemDatasetRecord, DatasetScripts, ReferenceOutput)> =
-        Vec::with_capacity(datasets.len());
-
-    for ds in &datasets {
-        let _permit = state
-            .sandbox_gate
-            .acquire(SandboxKind::DryRun, None)
-            .await
-            .map_err(|_| {
-                api_error(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "SANDBOX_BUSY",
-                    "Hàng đợi SQL Server đang bận, thử lại sau vài giây.",
-                )
-            })?;
-        let scripts = DatasetScripts::new(&ds.ddl_script, &ds.seed_script);
-        let ref_out = generate_reference(&spec, BANK_DIALECT, &scripts, ds.id, &state.endpoints)
-            .await
-            .map_err(|e| {
-                api_error(
-                    StatusCode::BAD_REQUEST,
-                    "SOLUTION_EXECUTION_FAILED",
-                    format!("Lời giải mẫu lỗi trên {}: {e}", ds.dataset_name),
-                )
-            })?;
-
-        if ds.is_public && ref_out.row_count == 0 {
-            warnings.push("Lời giải mẫu trả về 0 dòng trên Bộ công khai.".to_string());
-        }
-        dataset_results.push(DatasetVerifyResult {
-            dataset_id: ds.id,
-            dataset_name: ds.dataset_name.clone(),
-            is_public: ds.is_public,
-            row_count: ref_out.row_count,
-            columns: ref_out.columns.clone(),
-            preview: ref_out.preview.clone().unwrap_or_default(),
-            execution_time_ms: ref_out.execution_time_ms,
-        });
-        prepared_refs.push((ds, scripts, ref_out));
-    }
+    let (dataset_results, prepared_refs, mut warnings) =
+        verify_solution_on_datasets(&state, &spec, &datasets).await?;
 
     if prepared_refs.len() > 1 {
-        let pub_hashes = &prepared_refs[0].2.hashes;
         let pub_sorted = {
-            let mut h = pub_hashes.clone();
+            let mut h = prepared_refs[0].ref_out.hashes.clone();
             h.sort_unstable();
             h
         };
-        let all_identical = prepared_refs.iter().skip(1).all(|(_, _, ro)| {
-            let mut h = ro.hashes.clone();
+        let all_identical = prepared_refs.iter().skip(1).all(|prep| {
+            let mut h = prep.ref_out.hashes.clone();
             h.sort_unstable();
             h == pub_sorted
         });
@@ -789,7 +808,8 @@ pub async fn verify_problem_draft(
     for w in &draft.wrong_solutions {
         let mut matched_result: Option<WrongVerifyResult> = None;
 
-        for (ds, scripts, ref_out) in &prepared_refs {
+        for prep in &prepared_refs {
+            let ds = &prep.dataset;
             let ns = Namespace::new();
             let verified_sql =
                 match verify_and_rewrite(&w.sql_code, &spec, BANK_DIALECT, ns.as_str()) {
@@ -825,12 +845,12 @@ pub async fn verify_problem_draft(
                 schema_namespace: ns.as_str().to_string(),
                 is_public: ds.is_public,
                 weight_score: ds.weight_score,
-                ddl_script: scripts.ddl.render(&ns, BANK_DIALECT),
-                seed_script: scripts.seed.render(&ns, BANK_DIALECT),
-                expected_columns: ref_out.columns.clone(),
-                expected_row_count: ref_out.row_count,
-                expected_hashes: ref_out.hashes.clone(),
-                expected_preview: ref_out.preview.clone(),
+                ddl_script: prep.scripts.ddl.render(&ns, BANK_DIALECT),
+                seed_script: prep.scripts.seed.render(&ns, BANK_DIALECT),
+                expected_columns: prep.ref_out.columns.clone(),
+                expected_row_count: prep.ref_out.row_count,
+                expected_hashes: prep.ref_out.hashes.clone(),
+                expected_preview: prep.ref_out.preview.clone(),
             };
 
             match execute_sandbox(verified_sql, spec.clone(), ds_spec, &state.endpoints).await {
@@ -909,6 +929,16 @@ async fn save_problem_inner(
 
     let draft = validate_draft(payload, env.allowed_tables.clone(), true)?;
     let is_bank_slug = state.is_bank_problem_slug(&draft.slug);
+
+    // Run reference solution against all environment datasets when MSSQL sandbox is active (#68).
+    let datasets = state
+        .load_datasets_for_problem(env.id, BANK_DIALECT)
+        .await
+        .map_err(db_err)?;
+    if !datasets.is_empty() && state.endpoints.mssql.is_some() {
+        let spec = build_temp_problem_spec(&draft, env.allowed_tables.clone());
+        verify_solution_on_datasets(state, &spec, &datasets).await?;
+    }
 
     if let Some(ref db) = state.db {
         return match db
