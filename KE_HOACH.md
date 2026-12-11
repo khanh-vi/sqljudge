@@ -1,6 +1,6 @@
 # Kế hoạch nhóm SQL Judge
 
-Cập nhật: 26/11/2026 · Nhóm trưởng: KVi
+Cập nhật: 11/12/2026 · Nhóm trưởng: KVi
 
 ## Tổng quan
 
@@ -24,6 +24,22 @@ Tình trạng ngày 26/11 ([repo](https://github.com/khanh-vi/sqljudge), việc 
 - **Triển khai:** chưa có bản trên mạng. Database Azure chưa tạo được (subscription bị khóa).
 - **GitHub:** chưa bật được branch protection vì repo private ở gói Free ([#42](https://github.com/khanh-vi/sqljudge/issues/42)).
 
+Cập nhật 11/12 — **Ôn thi lý thuyết** (KVi, nhánh `onthi/thu-vien`, chưa mở PR; ghi chú cho người làm tiếp: [docs/context-on-thi.md](docs/context-on-thi.md)):
+
+- **Đã xong:**
+  - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
+  - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
+  - Trang `/on-thi`:
+    - phần đại số quan hệ có sân tập, 7 đề và nộp bài chấm thật trên SQL Server;
+    - phần phụ thuộc hàm có 4 dạng bài, tự nhập đề và xem lời giải từng bước.
+  - 7 đề đại số quan hệ trên QLGV (`qlgv-ds01` … `qlgv-ds07`, tag `dai-so-quan-he`). Trang Làm bài của các đề này có link sang `/on-thi`.
+- **Đã kiểm tra trên máy:**
+  - `check_problem_bank.py` đạt cả 7 đề.
+  - Nộp 28 trường hợp bằng `sv_demo_01`, kết quả đều đúng như dự kiến, gồm: không dùng phép gán, chuỗi 63 phép gán, phép chia, outer join, các phép sai cố ý.
+  - Bài quá 64 KB bị giao diện chặn trước khi gửi.
+  - `npm test` và typecheck đạt.
+- **Còn lại:** xem các dòng "Ôn thi" trong bảng [Việc còn lại sau 11/12](#việc-còn-lại-sau-1112).
+
 ## Phân công
 
 | Người | Tính năng chính | Việc cần làm | Kiểm thử | File / thư mục chính |
@@ -43,6 +59,21 @@ Chỗ có thể đụng nhau:
 - **Chạy trên máy và chạy trên mạng:** KVi giữ `deploy/docker-compose.yml` (chạy trên máy, dùng SQL Server trong Docker). Trí giữ cấu hình triển khai trên mạng (Render, Vercel, Azure). Ai thêm biến môi trường mới thì cập nhật cả hai nơi và báo nhóm.
 - **Mỗi người tự nối giao diện của tính năng mình với server thật:** KVi làm đăng nhập, Luyện tập, Làm bài; Trí làm kỳ thi và bảng xếp hạng; Thịnh làm lớp học và bảng điểm. `frontend/src/services/data-provider.ts` là file chung, ai thêm API mới thì thêm hàm tương ứng vào file này trong cùng PR.
 - **`frontend/src/app/globals.css`** do KVi giữ phần style chung. Style riêng của tính năng thêm vào một khối có chú thích tên tính năng.
+
+## Việc còn lại sau 11/12
+
+| # | Việc | Người | Ghi chú |
+| --- | --- | --- | --- |
+| 1 | Merge PR #52 (phát hiện bài giống nhau), sau đó mở PR cho `onthi/thu-vien` | KVi | Merge #52 trước để tránh conflict ở `globals.css` |
+| 2 | Review PR Ôn thi, deploy `main` mới lên Render và Vercel | Huy (review), KVi | Render vẫn chạy bản `main` cũ |
+| 3 | Thử lại `/on-thi` trên bản online (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | KVi | Sau khi deploy |
+| 4 | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai | Huy | Ảnh hưởng mọi đề QLGV, chạy lại `check_problem_bank.py` |
+| 5 | Thêm đề đại số quan hệ (QLGV, QLBH) | Thịnh | Theo [dinh-dang-de.md](docs/dinh-dang-de.md), thêm tag `dai-so-quan-he` |
+| 6 | Bộ đề phụ thuộc hàm cố định và lưu điểm ôn thi (cần API) | Trí | Hiện phụ thuộc hàm chấm ngay trên trình duyệt, không lưu |
+| 7 | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock) | KVi | Chế độ mock hiện chưa có đề nào |
+| 8 | Thêm luồng Ôn thi vào danh sách kiểm tra (#39) và kịch bản demo 14/12 | KVi | |
+| 9 | Chốt có làm vẽ sơ đồ ER hay không | Cả nhóm | Mặc định chưa làm đợt này |
+| 10 | Việc tồn: chạy seed `--copy-case` trên bản online; xoá project Vercel cũ `sqljudge` | KVi, Trí | |
 
 ## Đã cắt khỏi đợt này
 
