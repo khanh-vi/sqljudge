@@ -1,0 +1,7 @@
+code = "QLBH-DS06"
+title = "Số sản phẩm và giá cao nhất theo từng nước sản xuất"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "group-by"]
+source = "Ôn thi: hàm gom nhóm ℑ"

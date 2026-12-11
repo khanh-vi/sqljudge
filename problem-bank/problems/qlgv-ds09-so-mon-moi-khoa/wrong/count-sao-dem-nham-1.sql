@@ -1,0 +1,5 @@
+-- Dùng COUNT(*) sau LEFT JOIN nên khoa chưa có môn (TOAN ở bộ ẩn 2) bị đếm thành 1 thay vì 0.
+SELECT K.MAKHOA, K.TENKHOA, COUNT(*) AS SOMH
+FROM KHOA K
+LEFT JOIN MONHOC MH ON MH.MAKHOA = K.MAKHOA
+GROUP BY K.MAKHOA, K.TENKHOA

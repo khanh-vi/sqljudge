@@ -1,0 +1,7 @@
+code = "QLBH-DS05"
+title = "Khách hàng mua tất cả sản phẩm Singapore"
+environment = "qlbh"
+difficulty = "hard"
+mode = "query"
+tags = ["dai-so-quan-he", "division"]
+source = "Ôn thi: phép chia"

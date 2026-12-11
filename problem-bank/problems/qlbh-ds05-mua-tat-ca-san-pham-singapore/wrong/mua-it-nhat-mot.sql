@@ -1,0 +1,7 @@
+-- Chỉ kiểm tra mua ít nhất một sản phẩm Singapore thay vì tất cả (trả thêm KH03).
+SELECT DISTINCT KH.MAKH, KH.HOTEN
+FROM KHACHHANG KH
+JOIN HOADON HD ON HD.MAKH = KH.MAKH
+JOIN CTHD CT ON CT.SOHD = HD.SOHD
+JOIN SANPHAM SP ON SP.MASP = CT.MASP
+WHERE SP.NUOCSX = 'Singapore'
