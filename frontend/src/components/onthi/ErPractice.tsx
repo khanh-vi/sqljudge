@@ -241,8 +241,8 @@ export function ErPractice() {
             Vẽ tự do
           </button>
           {ER_EXERCISES.map((e) => (
-            <button key={e.slug} type="button" className={`ra-pick${exercise?.slug === e.slug ? ' active' : ''}`} onClick={() => go(e.slug)} title={e.title}>
-              {e.code}
+            <button key={e.slug} type="button" className={`ra-pick${exercise?.slug === e.slug ? ' active' : ''}`} onClick={() => go(e.slug)} title={`${e.code} · ${e.title}`}>
+              {e.code.replace(/^ER/, '')}
             </button>
           ))}
         </div>

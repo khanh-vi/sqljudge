@@ -109,6 +109,57 @@ const noMulti = clone(ex2);
 noMulti.entities[0].attrs[2].multi = false;
 check('Quên đa trị: bị bắt', gradeEr(noMulti, ex2).checks.some((c) => !c.ok && c.message.includes('đa trị')));
 
+// --- bộ đề: mỗi đáp án đọc được, không lỗi, chấm với chính nó được 100%
+const keyOf = (code: string) => parseEr(ER_EXERCISES.find((e) => e.code === code)!.key);
+check('Mã và slug đề không trùng', new Set(ER_EXERCISES.map((e) => e.code)).size === ER_EXERCISES.length && new Set(ER_EXERCISES.map((e) => e.slug)).size === ER_EXERCISES.length);
+for (const ex of ER_EXERCISES) {
+  const m = parseEr(ex.key);
+  const g = gradeEr(m, m);
+  check(`${ex.code}: đáp án hợp lệ và tự chấm đủ điểm`, validateEr(m).length === 0 && g.passed === g.total, [validateEr(m), g.checks.filter((c) => !c.ok)]);
+  // mọi tên thực thể trong đáp án phải xuất hiện trong đề (đề ghi tên trong ngoặc)
+  const missing = m.entities.filter((e) => !ex.statement.includes(`(${e.name.split('|')[0]}`));
+  check(`${ex.code}: đề ghi tên mọi thực thể`, missing.length === 0, missing.map((e) => e.name));
+}
+
+/** Thay một đoạn trong đáp án rồi chấm, trả về các mục sai. */
+const wrongs = (code: string, from: string, to: string) => {
+  const src = ER_EXERCISES.find((e) => e.code === code)!.key;
+  if (!src.includes(from)) throw new Error(`${code}: không có "${from}"`);
+  return gradeEr(parseEr(src.replace(from, to)), keyOf(code)).checks.filter((c) => !c.ok).map((c) => c.message);
+};
+
+// ER03: vẽ chi tiết hoá đơn thành thực thể
+const w3 = wrongs('ER03', 'REL CTHD|CHITIET|GOM|CO: HOADON(1,n), SANPHAM(0,n); SL', 'ENTITY CTHD: SL\nREL R1: HOADON(1,n), CTHD(1,1)\nREL R2: SANPHAM(0,n), CTHD(1,1)');
+check('ER03: chi tiết hoá đơn vẽ thành thực thể bị bắt', w3.includes('Thực thể thừa: CTHD') && w3.some((m) => m.startsWith('Thiếu mối kết hợp CTHD')), w3);
+// ER03: quên khách vãng lai (bắt buộc có khách)
+const w3b = wrongs('ER03', 'REL MUA: HOADON(0,1)', 'REL MUA: HOADON(1,1)');
+check('ER03: quên khách vãng lai bị bắt đúng nhánh', w3b.length === 1 && w3b[0].includes('HOADON (1,1)'), w3b);
+// ER04: hai mối kết hợp giữa LOP và HOCVIEN, sinh viên đặt tên khác hẳn
+const w4 = wrongs('ER04', 'REL THUOC|GOM|THUOCLOP: HOCVIEN(1,1), LOP(1,n)\nREL LOPTRUONG|TRUONGLOP|LATRUONG: LOP(1,1), HOCVIEN(0,1)', 'REL QUANLY: LOP(1,1), HOCVIEN(0,1)\nREL SINHHOAT: HOCVIEN(1,1), LOP(1,n)');
+check('ER04: hai mối kết hợp cùng cặp, đặt tên khác vẫn ghép đúng', w4.length === 0, w4);
+// ER04: môn tiên quyết vẽ thành 1-n
+const w4b = wrongs('ER04', 'MONHOC(0,n), MONHOC(0,n)', 'MONHOC(0,1), MONHOC(0,n)');
+check('ER04: môn tiên quyết vẽ thành 1-n bị bắt', w4b.length === 1 && w4b[0].startsWith('Bản số trong DIEUKIEN'), w4b);
+// ER05: đảo bản số của tỉnh lỵ
+const w5 = wrongs('ER05', 'REL TINHLY|LATINHLY: TINH(1,1), THANHPHO(0,1)', 'REL TINHLY|LATINHLY: TINH(0,1), THANHPHO(1,1)');
+check('ER05: đảo bản số tỉnh lỵ bị bắt ở cả hai nhánh', w5.length === 1 && w5[0].includes('TINH (0,1)') && w5[0].includes('THANHPHO (1,1)'), w5);
+const t5 = tables(keyOf('ER05'));
+check('ER05: khoá ngoại 1-1 nằm ở nhánh bắt buộc', t5.includes('TINH(MATINH*, TENTINH, MATP→THANHPHO)') && t5.includes('HOCHIEU(SOHC*, NGCAP, NGHETHAN, CCCD→CONGDAN)'), t5);
+// ER06: tách mối kết hợp ba ngôi thành ba mối kết hợp hai ngôi
+const w6 = wrongs('ER06', 'REL GIANGDAY|PHANCONG|DAY: GIAOVIEN(0,n), MONHOC(0,n), LOP(1,n); HOCKY, NAM, TUNGAY, DENNGAY', 'REL D1: GIAOVIEN(0,n), MONHOC(0,n)\nREL D2: MONHOC(0,n), LOP(1,n)\nREL D3: GIAOVIEN(0,n), LOP(1,n); HOCKY, NAM, TUNGAY, DENNGAY');
+check('ER06: tách ba ngôi thành ba hai ngôi bị bắt', w6.some((m) => m.startsWith('Thiếu mối kết hợp GIANGDAY')) && w6.filter((m) => m.startsWith('Mối kết hợp thừa')).length === 3, w6);
+check('ER06: ba ngôi thành một quan hệ gồm khoá của ba thực thể', tables(keyOf('ER06')).some((t) => t.startsWith('GIANGDAY(MAGV*→GIAOVIEN, MAMH*→MONHOC, MALOP*→LOP')));
+// ER07: phòng vẽ thành thực thể mạnh có khoá SOPHONG
+const w7 = wrongs('ER07', 'WEAK ENTITY PHONG|PHONGBENH: SOPHONG*, LOAIPHONG', 'ENTITY PHONG|PHONGBENH: SOPHONG*, LOAIPHONG');
+check('ER07: phòng vẽ thành thực thể mạnh bị bắt', w7.includes('PHONG phải là thực thể yếu'), w7);
+check('ER07: giường có khoá gồm khoa, phòng, số giường', tables(keyOf('ER07')).includes('GIUONG(MAKHOA*→PHONG, SOPHONG*→PHONG, SOGIUONG*)'));
+// ER08: vẽ đặt phòng thành n-n giữa khách và phòng (cách sai hay gặp)
+const asRel = ER_EXERCISES.find((e) => e.code === 'ER08')!.key
+  .replace('ENTITY DATPHONG|PHIEUDAT|LANDAT: MADP*, NGDEN, NGDI, /SODEM\n', '')
+  .replace('REL DAT|CUA|DATBOI: DATPHONG(1,1), KHACH(0,n)\nREL CHO|DATCHO|GIU: DATPHONG(1,1), PHONG(0,n)', 'REL DATPHONG: KHACH(0,n), PHONG(0,n); MADP, NGDEN, NGDI');
+const g8 = gradeEr(parseEr(asRel), keyOf('ER08')).checks.filter((c) => !c.ok).map((c) => c.message);
+check('ER08: đặt phòng vẽ thành n-n bị bắt (thiếu thực thể, thừa mối kết hợp)', g8.includes('Thiếu thực thể DATPHONG') && g8.some((m) => m.startsWith('Mối kết hợp thừa: DATPHONG')), g8);
+
 if (failed) {
   console.log(`\n❌ Sơ đồ ER: ${failed} kiểm tra không đạt`);
   process.exit(1);
