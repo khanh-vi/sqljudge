@@ -2,16 +2,27 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { LogIn, ShieldCheck } from 'lucide-react';
 import {
   isLiveApiMode,
   loginWithApi,
   setAuthSession,
 } from '@/services/auth-session';
+import { safeNextPath } from '@/lib/text';
 
 export default function LoginPage() {
+  return (
+    <React.Suspense fallback={<div className="auth-shell" />}>
+      <LoginForm />
+    </React.Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
   const [username, setUsername] = React.useState('');
   const [password, setPassword] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
@@ -46,7 +57,7 @@ export default function LoginPage() {
           },
         });
       }
-      router.push('/problems');
+      router.push(nextPath);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đăng nhập thất bại.');

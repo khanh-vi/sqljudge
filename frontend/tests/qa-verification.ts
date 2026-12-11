@@ -16,6 +16,7 @@ import {
   trackExperimentEvent,
 } from '../src/services/ab-testing';
 import { UserRole } from '../src/types/fulgor';
+import { normalizeVietnamese, safeNextPath } from '../src/lib/text';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -328,8 +329,31 @@ async function runQaSuite() {
   const identicalB = new Set([101, 102, 103, 104, 105]);
   assert(computeJaccard(identicalA, identicalB) === 1.0, 'Identical token fingerprints yield 1.0 (100%) similarity');
 
+  // Test 13: Vietnamese Accent-Insensitive Search & Safe Redirect (#89)
+  console.log('\n--- Test Suite 13: Practice Search & Safe Redirect (#89) ---');
+  assert(
+    normalizeVietnamese('Liệt kê sản phẩm bán chạy nhất').includes(normalizeVietnamese('san pham')),
+    'normalizeVietnamese matches "san pham" against "sản phẩm"'
+  );
+  assert(
+    normalizeVietnamese('Đơn hàng đã giao ở Đà Nẵng').includes(normalizeVietnamese('don hang da giao o da nang')),
+    'normalizeVietnamese folds đ/Đ to d'
+  );
+  assert(
+    safeNextPath('/problems/qlbh-01?contest=midterm') === '/problems/qlbh-01?contest=midterm',
+    'safeNextPath allows internal problem path with query string'
+  );
+  assert(
+    safeNextPath('https://evil.example/phish') === '/problems',
+    'safeNextPath blocks external absolute URL'
+  );
+  assert(
+    safeNextPath('//evil.example/phish') === '/problems',
+    'safeNextPath blocks protocol-relative URL'
+  );
+
   console.log('\n======================================================');
-  console.log('🎉 ALL 12 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
+  console.log('🎉 ALL 13 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
   console.log('======================================================\n');
 }
 

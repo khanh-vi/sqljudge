@@ -10,7 +10,7 @@ type Cell = string | number | boolean | null;
 export type ResultState =
   | { kind: 'idle' }
   | { kind: 'running'; mode: 'run' | 'submit'; current?: number; total?: number }
-  | { kind: 'error'; message: string }
+  | { kind: 'error'; message: string; loginHref?: string }
   | { kind: 'run'; diff: ResultSetDiff }
   | {
       kind: 'submit';
@@ -159,7 +159,16 @@ export function ResultPanel({ state }: { state: ResultState }) {
     );
   }
   if (state.kind === 'error') {
-    return <div className="verdict-banner v-RE"><span className="title" style={{ fontSize: '1rem' }}>{state.message}</span></div>;
+    return (
+      <div className="verdict-banner v-RE" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '.6rem' }}>
+        <span className="title" style={{ fontSize: '1rem' }}>{state.message}</span>
+        {state.loginHref && (
+          <Link href={state.loginHref} className="btn btn-primary btn-sm">
+            Đăng nhập →
+          </Link>
+        )}
+      </div>
+    );
   }
   if (state.kind === 'run') {
     const ok = state.diff.diff_summary.status === 'AC';
