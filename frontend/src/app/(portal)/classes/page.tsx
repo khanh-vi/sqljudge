@@ -297,7 +297,11 @@ export default function ClassesPage() {
             <Link key={c.id} className="card class-card" style={tint(c.code)} href={`/classes/${encodeURIComponent(c.code)}`}>
               <div className="card-body">
                 <div className="meta" style={{ margin: 0 }}>
-                  {teacher ? <span className="badge badge-accent">Giáo viên</span> : <span className="badge">Học sinh</span>}
+                  {(c.is_instructor ?? teacher) ? (
+                    <span className="badge badge-accent">Giáo viên</span>
+                  ) : (
+                    <span className="badge">Học sinh</span>
+                  )}
                   <span className="badge">{c.semester}</span>
                 </div>
                 <h3>{c.name}</h3>

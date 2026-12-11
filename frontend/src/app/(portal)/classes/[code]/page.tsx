@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Check, Clock, Download, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react';
+import { Check, Clock, Download, LogOut, Pencil, Plus, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
 import type { Classroom, ClassroomAssignment, Problem, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
@@ -70,6 +70,9 @@ export default function ClassDetailPage() {
   const [deletingClass, setDeletingClass] = React.useState(false);
   const [editClassError, setEditClassError] = React.useState<string | null>(null);
 
+  // Xoá thành viên / Rời lớp (#88)
+  const [removingMemberKey, setRemovingMemberKey] = React.useState<string | null>(null);
+
   // Form giao / sửa bài tập (giáo viên / admin)
   const [showAssignForm, setShowAssignForm] = React.useState(false);
   const [editingAssignmentId, setEditingAssignmentId] = React.useState<number | null>(null);
@@ -130,8 +133,10 @@ export default function ClassDetailPage() {
     };
   }, [code, sessionUserId, reloadKey, provider]);
 
+  const isClassInstructor = state.cls ? (state.cls.is_instructor ?? teacher) : teacher;
+
   React.useEffect(() => {
-    if (!teacher || !showAssignForm || availableProblems !== null) return;
+    if (!isClassInstructor || !showAssignForm || availableProblems !== null) return;
     let alive = true;
     setLoadingProblems(true);
     provider
@@ -150,7 +155,7 @@ export default function ClassDetailPage() {
     return () => {
       alive = false;
     };
-  }, [teacher, showAssignForm, availableProblems, provider]);
+  }, [isClassInstructor, showAssignForm, availableProblems, provider]);
 
   const handleQuickJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -186,6 +191,52 @@ export default function ClassDetailPage() {
       });
     } finally {
       setRegeneratingCode(false);
+    }
+  };
+
+  const handleLeaveClass = async (cls: Classroom) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Bạn có chắc muốn rời khỏi lớp "${cls.code} – ${cls.name}"?`)
+    ) {
+      return;
+    }
+    setRemovingMemberKey('me');
+    setActionMsg(null);
+    try {
+      await provider.removeClassMember(cls.code, 'me');
+      router.push('/classes');
+    } catch (err) {
+      setActionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể rời khỏi lớp học.',
+      });
+      setRemovingMemberKey(null);
+    }
+  };
+
+  const handleRemoveMember = async (cls: Classroom, grade: StudentGrade) => {
+    if (grade.user_id === undefined) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Xoá sinh viên "${grade.full_name} (${grade.student_code})" khỏi lớp ${cls.code}?`)
+    ) {
+      return;
+    }
+    const key = String(grade.user_id);
+    setRemovingMemberKey(key);
+    setActionMsg(null);
+    try {
+      await provider.removeClassMember(cls.code, grade.user_id);
+      setActionMsg({ ok: true, text: `Đã xoá ${grade.full_name} khỏi lớp.` });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setActionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể xoá thành viên khỏi lớp.',
+      });
+    } finally {
+      setRemovingMemberKey(null);
     }
   };
 
@@ -469,14 +520,17 @@ export default function ClassDetailPage() {
     );
   }
 
+  const isInstructor = cls.is_instructor ?? teacher;
   const grades = [...rawGrades].sort((a, b) => a.student_code.localeCompare(b.student_code));
   const myCode = currentUser?.studentCode ?? currentUser?.username;
   const me =
     (myCode ? grades.find((g) => g.student_code === myCode) : undefined) ??
-    (!teacher && grades.length === 1 ? grades[0] : undefined);
+    (!isInstructor && grades.length === 1 ? grades[0] : undefined);
+  const detailColumns = grades[0]?.problem_details ?? [];
+  const hasDueAssignments = grades.some((g) => (g.due_total_problems ?? 0) > 0);
 
   return (
-    <div className={`container${teacher ? ' wide' : ''}`}>
+    <div className={`container${isInstructor ? ' wide' : ''}`}>
       <nav className="breadcrumb">
         <Link href="/classes">Lớp học</Link>
         <span className="sep">/</span>
@@ -489,7 +543,7 @@ export default function ClassDetailPage() {
             {cls.semester} · {cls.instructor_name}
           </p>
         </div>
-        {teacher && (
+        {isInstructor ? (
           <div className="page-actions" style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap' }}>
             <button
               type="button"
@@ -532,6 +586,19 @@ export default function ClassDetailPage() {
               </button>
             )}
           </div>
+        ) : (
+          <div className="page-actions" style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => handleLeaveClass(cls)}
+              disabled={removingMemberKey === 'me'}
+              style={{ color: 'var(--bad)' }}
+            >
+              <LogOut style={{ width: 15, height: 15 }} />{' '}
+              {removingMemberKey === 'me' ? 'Đang rời lớp…' : 'Rời lớp'}
+            </button>
+          </div>
         )}
       </div>
 
@@ -541,7 +608,7 @@ export default function ClassDetailPage() {
         </div>
       )}
 
-      {teacher && showEditClass && (
+      {isInstructor && showEditClass && (
         <div className="card" style={{ marginBottom: '1.4rem' }}>
           <div className="card-head">
             <h2>Chỉnh sửa thông tin lớp học</h2>
@@ -586,7 +653,7 @@ export default function ClassDetailPage() {
         </div>
       )}
 
-      {teacher && showAssignForm && (
+      {isInstructor && showAssignForm && (
         <div className="card" style={{ marginBottom: '1.4rem' }}>
           <div className="card-head">
             <h2>{editingAssignmentId !== null ? 'Chỉnh sửa bài tập' : 'Giao bài tập mới'}</h2>
@@ -751,7 +818,7 @@ export default function ClassDetailPage() {
                         ) : (
                           <span className="badge badge-bad">Đã đóng</span>
                         )}
-                        {teacher && (
+                        {isInstructor && (
                           <>
                             <button
                               type="button"
@@ -829,9 +896,14 @@ export default function ClassDetailPage() {
 
           <div className="table-card" style={{ marginTop: '1.4rem' }}>
             <div className="card-head">
-              <h2>Bảng điểm</h2>
+              <div>
+                <h2>Bảng điểm</h2>
+                <p className="muted small" style={{ margin: '.2rem 0 0' }}>
+                  Điểm hệ 10 tính trên toàn bộ bài tập đã giao; cột &ldquo;Điểm đến hạn&rdquo; chỉ tính các bài đã quá hạn nộp.
+                </p>
+              </div>
               <span className="muted small">
-                {teacher ? `${grades.length} học sinh` : me ? 'Kết quả của bạn' : `${grades.length} học sinh`}
+                {isInstructor ? `${grades.length} học sinh` : me ? 'Kết quả của bạn' : `${grades.length} học sinh`}
               </span>
             </div>
             {gradesError ? (
@@ -847,13 +919,16 @@ export default function ClassDetailPage() {
                       <th>MSSV</th>
                       <th className="num">Đã giải</th>
                       <th className="num">Điểm hệ 10</th>
+                      {hasDueAssignments && <th className="num">Điểm đến hạn</th>}
                       <th className="num hide-sm">Lần nộp</th>
                       <th className="hide-sm">Nộp gần nhất</th>
+                      {isInstructor && <th className="num">Thao tác</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {grades.map((g) => {
                       const isMine = me !== undefined && g.student_code === me.student_code;
+                      const isRemoving = g.user_id !== undefined && removingMemberKey === String(g.user_id);
                       return (
                         <tr
                           key={g.student_code}
@@ -879,14 +954,44 @@ export default function ClassDetailPage() {
                               {g.grade_10.toFixed(2)}
                             </strong>
                           </td>
+                          {hasDueAssignments && (
+                            <td className="num">
+                              {(g.due_total_problems ?? 0) > 0 ? (
+                                <strong className={(g.due_grade_10 ?? 0) >= 5 ? 'text-ok' : 'text-bad'}>
+                                  {(g.due_grade_10 ?? 0).toFixed(2)}
+                                </strong>
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                            </td>
+                          )}
                           <td className="num hide-sm">{g.submissions_count}</td>
                           <td className="hide-sm muted nowrap">{formatShort(g.last_submission_at)}</td>
+                          {isInstructor && (
+                            <td className="num">
+                              {g.user_id !== undefined && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => handleRemoveMember(cls, g)}
+                                  disabled={isRemoving}
+                                  style={{ color: 'var(--bad)' }}
+                                  title="Xoá sinh viên khỏi lớp"
+                                >
+                                  <UserMinus style={{ width: 14, height: 14 }} />{' '}
+                                  {isRemoving ? 'Đang xoá…' : 'Xoá'}
+                                </button>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
                     {grades.length === 0 && (
                       <tr className="empty-row">
-                        <td colSpan={6}>Lớp chưa có dữ liệu bảng điểm.</td>
+                        <td colSpan={6 + (hasDueAssignments ? 1 : 0) + (isInstructor ? 1 : 0)}>
+                          Lớp chưa có dữ liệu bảng điểm.
+                        </td>
                       </tr>
                     )}
                   </tbody>
@@ -894,6 +999,70 @@ export default function ClassDetailPage() {
               </div>
             )}
           </div>
+
+          {!gradesError && grades.length > 0 && detailColumns.length > 0 && (
+            <div className="table-card" style={{ marginTop: '1.4rem' }}>
+              <div className="card-head">
+                <div>
+                  <h2>Chi tiết tiến độ từng đề</h2>
+                  <p className="muted small" style={{ margin: '.2rem 0 0' }}>
+                    Trạng thái của từng sinh viên trên từng đề bài được giao (Đúng hạn / Muộn / Chưa giải).
+                  </p>
+                </div>
+                <span className="muted small">{detailColumns.length} mục</span>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Học sinh</th>
+                      {detailColumns.map((col) => (
+                        <th key={`${col.assignment_id}-${col.problem_id}`} className="num" title={col.assignment_title}>
+                          <div className="mono">{col.problem_code}</div>
+                          <div className="muted" style={{ fontSize: '.72rem', fontWeight: 400 }}>
+                            {col.assignment_title.length > 16
+                              ? `${col.assignment_title.slice(0, 16)}…`
+                              : col.assignment_title}
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grades.map((g) => (
+                      <tr key={`detail-${g.student_code}`}>
+                        <td>
+                          <div style={{ fontWeight: 500 }}>{g.full_name}</div>
+                          <div className="mono muted small">{g.student_code}</div>
+                        </td>
+                        {detailColumns.map((col) => {
+                          const cell = (g.problem_details ?? []).find(
+                            (d) => d.assignment_id === col.assignment_id && d.problem_id === col.problem_id
+                          );
+                          const status = cell?.status ?? 'unsolved';
+                          return (
+                            <td key={`${g.student_code}-${col.assignment_id}-${col.problem_id}`} className="num">
+                              {status === 'solved' ? (
+                                <span className="badge badge-ok" title={`${cell?.earned_points ?? 0}/${col.max_points}đ`}>
+                                  Đúng hạn
+                                </span>
+                              ) : status === 'late' ? (
+                                <span className="badge badge-accent" title={`${cell?.earned_points ?? 0}/${col.max_points}đ`}>
+                                  Muộn
+                                </span>
+                              ) : (
+                                <span className="muted small">Chưa</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
 
         <aside className="card side">
@@ -915,6 +1084,19 @@ export default function ClassDetailPage() {
                 <div className="progress">
                   <span style={{ width: `${Math.min(100, Math.max(0, me.grade_10 * 10))}%` }} />
                 </div>
+                <p className="muted small" style={{ margin: '.5rem 0 0' }}>
+                  Tính trên tất cả {me.total_problems} đề đã giao (kể cả bài chưa đến hạn).
+                  {(me.due_total_problems ?? 0) > 0 && (
+                    <>
+                      {' '}
+                      Điểm các bài đã đến hạn:{' '}
+                      <strong style={{ color: 'var(--text)' }}>
+                        {(me.due_grade_10 ?? 0).toFixed(2)}/10
+                      </strong>{' '}
+                      ({me.due_total_problems} đề).
+                    </>
+                  )}
+                </p>
                 <hr />
               </>
             )}

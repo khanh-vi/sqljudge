@@ -14,7 +14,8 @@ use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
     ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
     ProblemDatasetRecord, ProblemEditorDto, ProblemRecord, ProblemScoreboardCell, RoleAuditLog,
-    StudentGradeDto, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
+    StudentGradeDto, StudentProblemGradeDto, SubmissionRecord, TagDto, UserRecord,
+    WrongSolutionDto,
 };
 use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
@@ -22,8 +23,7 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
-const CLASS_INVITE_CODE_SQL: &str =
-    include_str!("../../../migrations/0006_class_invite_code.sql");
+const CLASS_INVITE_CODE_SQL: &str = include_str!("../../../migrations/0006_class_invite_code.sql");
 
 /// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
 #[must_use]
@@ -43,6 +43,15 @@ pub enum ClassAccessResult {
     NotFound,
     Forbidden,
     Allowed(ClassroomDto),
+}
+
+/// Access level when reading a classroom's gradebook (#88).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradebookAccess {
+    NotFound,
+    Forbidden,
+    Instructor,
+    Member,
 }
 
 /// Domain-level validation/permission errors for classroom mutations.
@@ -2977,7 +2986,8 @@ impl Database {
                 let cid: i64 = r.get(0);
                 let instructor_id: i64 = r.get(6);
                 let raw_invite: String = r.get(7);
-                let invite_code = if role.is_admin() || instructor_id == user_id {
+                let is_instructor = role.is_admin() || instructor_id == user_id;
+                let invite_code = if is_instructor {
                     Some(raw_invite)
                 } else {
                     None
@@ -2990,6 +3000,7 @@ impl Database {
                     name: r.get(2),
                     semester: r.get(3),
                     instructor_name: r.get(4),
+                    is_instructor,
                     invite_code,
                     student_count: i32::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                     problem_count,
@@ -3045,6 +3056,7 @@ impl Database {
             name: r.get(2),
             semester: r.get(3),
             instructor_name: r.get(4),
+            is_instructor: can_manage,
             invite_code: if can_manage { Some(raw_invite) } else { None },
             student_count: i32::try_from(r.get::<_, i64>(6)).unwrap_or(0),
             problem_count,
@@ -3115,6 +3127,7 @@ impl Database {
             name: row.get(2),
             semester: row.get(3),
             instructor_name,
+            is_instructor: true,
             invite_code: Some(row.get(4)),
             student_count: 0,
             problem_count: 0,
@@ -3445,8 +3458,7 @@ impl Database {
         let instructor_id: i64 = cr.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập."
-                    .to_string(),
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập.".to_string(),
             )));
         }
 
@@ -3593,8 +3605,7 @@ impl Database {
         let instructor_id: i64 = cr.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập."
-                    .to_string(),
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập.".to_string(),
             )));
         }
 
@@ -3611,6 +3622,85 @@ impl Database {
             ))));
         }
         Ok(Ok(()))
+    }
+
+    /// Removes a student from a classroom (instructor/Admin removes any member; member removes self) (#88).
+    pub async fn remove_class_member(
+        &self,
+        class_code: &str,
+        target_user_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for member removal: {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        let can_manage = actor_role.is_admin() || instructor_id == actor_id;
+        if !can_manage && target_user_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá thành viên khác."
+                    .to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_members WHERE class_id = $1 AND user_id = $2",
+                &[&class_id, &target_user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to remove member from class: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(
+                "Thành viên này không có trong lớp học.".to_string(),
+            )));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Determines whether the viewer is the class instructor/admin, an enrolled member, or unauthorized (#88).
+    pub async fn check_class_gradebook_viewer(
+        &self,
+        class_code_or_id: &str,
+        viewer_id: i64,
+        viewer_role: UserRole,
+    ) -> Result<GradebookAccess, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT c.instructor_id,
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                 FROM classes c
+                 WHERE (UPPER(c.code) = UPPER($1) OR c.id::text = $1)
+                   AND c.is_archived = FALSE",
+                &[&class_code_or_id, &viewer_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check class gradebook access: {e}"))?;
+        let Some(r) = row else {
+            return Ok(GradebookAccess::NotFound);
+        };
+        let instructor_id: i64 = r.get(0);
+        let is_member: bool = r.get(1);
+        if viewer_role.is_admin() || instructor_id == viewer_id {
+            Ok(GradebookAccess::Instructor)
+        } else if is_member {
+            Ok(GradebookAccess::Member)
+        } else {
+            Ok(GradebookAccess::Forbidden)
+        }
     }
 
     /// Ensures the class exists and the actor is either its instructor or an administrator.
@@ -3666,17 +3756,23 @@ impl Database {
 
         let assigned_rows = client
             .query(
-                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points, ca.created_at
+                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points,
+                        ca.created_at, ca.id, ca.title, p.code
                  FROM class_assignments ca
                  JOIN assignment_problems ap ON ap.assignment_id = ca.id
-                 WHERE ca.class_id = $1",
+                 JOIN problems p ON p.id = ap.problem_id
+                 WHERE ca.class_id = $1
+                 ORDER BY ca.deadline ASC, ca.id ASC, ap.sort_order ASC, p.id ASC",
                 &[&class_id],
             )
             .await
             .map_err(|e| format!("Query class assignment problems failed: {e}"))?;
 
         struct AssignedItem {
+            assignment_id: i64,
+            assignment_title: String,
             problem_id: i64,
+            problem_code: String,
             deadline: DateTime<Utc>,
             created_at: DateTime<Utc>,
             allow_late: bool,
@@ -3692,6 +3788,9 @@ impl Database {
                 late_penalty_pct: r.get(3),
                 points: r.get(4),
                 created_at: r.get(5),
+                assignment_id: r.get(6),
+                assignment_title: r.get(7),
+                problem_code: r.get(8),
             })
             .collect();
 
@@ -3701,6 +3800,7 @@ impl Database {
             .collect::<HashSet<_>>()
             .len();
         let total_i32 = i32::try_from(total_problems_distinct).unwrap_or(0);
+        let now = Utc::now();
 
         let member_rows = client
             .query(
@@ -3728,7 +3828,11 @@ impl Database {
             .collect();
 
         // Only consider non-contest submissions created on or after the earliest assignment creation (#87).
-        let mut user_problem_subs: HashMap<(i64, i64), Vec<(bool, DateTime<Utc>)>> = HashMap::new();
+        struct SubAttempt {
+            is_ac: bool,
+            created_at: DateTime<Utc>,
+        }
+        let mut user_problem_subs: HashMap<(i64, i64), Vec<SubAttempt>> = HashMap::new();
         if let Some(earliest_assignment_at) = assigned.iter().map(|a| a.created_at).min() {
             let sub_rows = client
                 .query(
@@ -3747,7 +3851,10 @@ impl Database {
                 user_problem_subs
                     .entry((r.get(0), r.get(1)))
                     .or_default()
-                    .push((r.get(2), r.get(3)));
+                    .push(SubAttempt {
+                        is_ac: r.get(2),
+                        created_at: r.get(3),
+                    });
             }
         }
 
@@ -3756,7 +3863,9 @@ impl Database {
             let uid: i64 = r.get(0);
             let joined_at: DateTime<Utc> = r.get(3);
             let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+            let mut best_due_by_problem: HashMap<i64, (f64, f64)> = HashMap::new();
             let mut earliest_cutoff_by_problem: HashMap<i64, DateTime<Utc>> = HashMap::new();
+            let mut problem_details = Vec::with_capacity(assigned.len());
 
             for item in &assigned {
                 let cutoff = item.created_at.max(joined_at);
@@ -3773,17 +3882,38 @@ impl Database {
                     .get(&(uid, item.problem_id))
                     .and_then(|list| {
                         list.iter()
-                            .filter(|(is_ac, ts)| *is_ac && *ts >= cutoff)
-                            .map(|(_, ts)| *ts)
+                            .filter(|s| s.is_ac && s.created_at >= cutoff)
+                            .map(|s| s.created_at)
                             .min()
                     });
-                let (earned, solved, _) = score_assignment_problem(
+                let (earned, solved, is_late) = score_assignment_problem(
                     first_ac,
                     item.deadline,
                     item.allow_late,
                     item.late_penalty_pct,
                     item.points,
                 );
+                let is_due = item.deadline <= now;
+                let status = if solved {
+                    if is_late {
+                        "late"
+                    } else {
+                        "solved"
+                    }
+                } else {
+                    "unsolved"
+                };
+                problem_details.push(StudentProblemGradeDto {
+                    assignment_id: item.assignment_id,
+                    assignment_title: item.assignment_title.clone(),
+                    problem_id: item.problem_id,
+                    problem_code: item.problem_code.clone(),
+                    status: status.to_string(),
+                    earned_points: (earned * 100.0).round() / 100.0,
+                    max_points: item.points,
+                    is_due,
+                });
+
                 let max_pts = f64::from(item.points.max(0));
                 let entry = best_by_problem
                     .entry(item.problem_id)
@@ -3796,6 +3926,18 @@ impl Database {
                 }
                 if solved {
                     entry.2 = true;
+                }
+
+                if is_due {
+                    let due_entry = best_due_by_problem
+                        .entry(item.problem_id)
+                        .or_insert((0.0, max_pts));
+                    if earned > due_entry.0 {
+                        due_entry.0 = earned;
+                    }
+                    if max_pts > due_entry.1 {
+                        due_entry.1 = max_pts;
+                    }
                 }
             }
 
@@ -3816,29 +3958,46 @@ impl Database {
                 0.0
             };
 
+            let due_total_problems = i32::try_from(best_due_by_problem.len()).unwrap_or(0);
+            let mut due_earned_sum = 0.0;
+            let mut due_possible_sum = 0.0;
+            for (earned, max_pts) in best_due_by_problem.values() {
+                due_earned_sum += earned;
+                due_possible_sum += max_pts;
+            }
+            let due_grade_10 = if due_possible_sum > 0.0 {
+                ((due_earned_sum / due_possible_sum) * 10.0 * 100.0).round() / 100.0
+            } else {
+                0.0
+            };
+
             let mut submissions_count_usize = 0usize;
             let mut last_sub: Option<DateTime<Utc>> = None;
             for (pid, cutoff) in &earliest_cutoff_by_problem {
                 if let Some(list) = user_problem_subs.get(&(uid, *pid)) {
-                    for (_, ts) in list.iter().filter(|(_, ts)| ts >= cutoff) {
+                    for attempt in list.iter().filter(|s| s.created_at >= *cutoff) {
                         submissions_count_usize += 1;
                         last_sub = Some(match last_sub {
-                            Some(prev) => prev.max(*ts),
-                            None => *ts,
+                            Some(prev) => prev.max(attempt.created_at),
+                            None => attempt.created_at,
                         });
                     }
                 }
             }
             let submissions_count = i32::try_from(submissions_count_usize).unwrap_or(0);
             out.push(StudentGradeDto {
+                user_id: uid,
                 student_code: r.get(1),
                 full_name: r.get(2),
                 class_code: canonical_code.clone(),
                 solved_problems: solved_count,
                 total_problems: total_i32,
                 grade_10,
+                due_grade_10,
+                due_total_problems,
                 submissions_count,
                 last_submission_at: last_sub.map(|t| t.to_rfc3339()),
+                problem_details,
             });
         }
 

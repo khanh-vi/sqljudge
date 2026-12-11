@@ -117,6 +117,11 @@ export interface DataProvider {
 
   joinClassroom(inviteCode: string): Promise<JoinClassResult>;
 
+  removeClassMember(
+    classCode: string,
+    memberId: number | 'me'
+  ): Promise<{ success: boolean; message: string }>;
+
   createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment>;
 
   updateAssignment(
@@ -515,6 +520,7 @@ export class MockDataProvider implements DataProvider {
       name: input.name.trim(),
       semester: input.semester.trim(),
       instructor_name: 'Giảng viên (Mock)',
+      is_instructor: true,
       invite_code: Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, 'X'),
       student_count: 0,
       problem_count: 0,
@@ -570,6 +576,29 @@ export class MockDataProvider implements DataProvider {
       message: `Đã tham gia lớp ${found.code}.`,
       classroom: found,
     };
+  }
+
+  async removeClassMember(
+    classCode: string,
+    memberId: number | 'me'
+  ): Promise<{ success: boolean; message: string }> {
+    await sleep(50);
+    const upper = classCode.trim().toUpperCase();
+    const cls = mockClassrooms.find((c) => c.code.toUpperCase() === upper);
+    if (!cls) {
+      throw new ApiHttpError(`Không tìm thấy lớp '${classCode}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    if (memberId !== 'me') {
+      const idx = mockStudentGrades.findIndex(
+        (g) => g.class_code.toUpperCase() === upper && g.user_id === memberId
+      );
+      if (idx !== -1) {
+        mockStudentGrades.splice(idx, 1);
+        cls.student_count = Math.max(0, cls.student_count - 1);
+      }
+      return { success: true, message: 'Đã xoá thành viên khỏi lớp học.' };
+    }
+    return { success: true, message: 'Đã rời khỏi lớp học.' };
   }
 
   async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
@@ -1292,6 +1321,21 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify({ code: inviteCode }),
     });
     if (!res.ok) throw await this.extractError(res, 'Không thể tham gia lớp học');
+    return res.json();
+  }
+
+  async removeClassMember(
+    classCode: string,
+    memberId: number | 'me'
+  ): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/members/${encodeURIComponent(String(memberId))}`,
+      {
+        method: 'DELETE',
+        headers: this.authHeaders(),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể xoá thành viên khỏi lớp');
     return res.json();
   }
 

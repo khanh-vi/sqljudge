@@ -60,6 +60,9 @@ pub struct SubmissionJob {
 /// Tuple representation `(problem_id, display_label, title, slug, points)` for contest problems.
 pub type ContestProblemEntry = (i64, String, String, String, i32);
 
+/// Map from `(class_id, user_id)` to enrollment timestamp for in-memory classroom grading.
+pub type ClassMemberJoinTimes = HashMap<(i64, i64), DateTime<Utc>>;
+
 /// Shared application state across Axum handlers.
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -89,7 +92,7 @@ pub struct AppState {
     pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
-    pub class_member_joined_at: Arc<RwLock<HashMap<(i64, i64), DateTime<Utc>>>>,
+    pub class_member_joined_at: Arc<RwLock<ClassMemberJoinTimes>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
     pub class_invite_codes: Arc<RwLock<HashMap<i64, String>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
@@ -1017,6 +1020,7 @@ impl AppState {
                 name: "Co So Du Lieu (Database Systems)".to_string(),
                 semester: "HK1-2026".to_string(),
                 instructor_name: "Dr. Khanh Vi".to_string(),
+                is_instructor: false,
                 invite_code: None,
                 student_count: 2,
                 problem_count: 3,

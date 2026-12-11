@@ -293,6 +293,8 @@ pub struct ClassroomDto {
     pub name: String,
     pub semester: String,
     pub instructor_name: String,
+    #[serde(default)]
+    pub is_instructor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_code: Option<String>,
     pub student_count: i32,
@@ -300,17 +302,39 @@ pub struct ClassroomDto {
     pub assignments: Vec<ClassroomAssignmentDto>,
 }
 
+/// Per-problem grade status for a student in a classroom (#88).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudentProblemGradeDto {
+    pub assignment_id: i64,
+    pub assignment_title: String,
+    pub problem_id: i64,
+    pub problem_code: String,
+    /// `"solved"` | `"late"` | `"unsolved"`
+    pub status: String,
+    pub earned_points: f64,
+    pub max_points: i32,
+    pub is_due: bool,
+}
+
 /// University student grade row matching frontend contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudentGradeDto {
+    #[serde(default)]
+    pub user_id: i64,
     pub student_code: String,
     pub full_name: String,
     pub class_code: String,
     pub solved_problems: i32,
     pub total_problems: i32,
     pub grade_10: f64,
+    #[serde(default)]
+    pub due_grade_10: f64,
+    #[serde(default)]
+    pub due_total_problems: i32,
     pub submissions_count: i32,
     pub last_submission_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problem_details: Vec<StudentProblemGradeDto>,
 }
 
 /// Submission database record.

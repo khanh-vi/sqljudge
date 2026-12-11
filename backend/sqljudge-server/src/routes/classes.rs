@@ -14,9 +14,13 @@ use std::collections::{HashMap, HashSet};
 use crate::auth::{AuthUser, SubadminUser};
 use crate::db::{
     generate_class_invite_code, score_assignment_problem, ClassAccessResult, ClassActionError,
+    GradebookAccess,
 };
 use crate::errors::{api_error, ApiError};
-use crate::models::{AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, StudentGradeDto};
+use crate::models::{
+    AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, StudentGradeDto,
+    StudentProblemGradeDto,
+};
 use crate::state::{read_lock, write_lock, AppState};
 
 #[derive(Debug, Deserialize)]
@@ -232,6 +236,7 @@ fn enrich_in_memory_classroom(
     let instructors = read_lock(&state.class_instructors);
     let invite_codes = read_lock(&state.class_invite_codes);
     let can_manage = viewer_role.is_admin() || instructors.get(&cls.id) == Some(&viewer_id);
+    cls.is_instructor = can_manage;
     cls.invite_code = if can_manage {
         invite_codes.get(&cls.id).cloned()
     } else {
@@ -246,7 +251,8 @@ fn enrich_in_memory_classroom(
         let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
-        let cutoff = assignment_submission_cutoff(assignment.created_at.as_deref(), viewer_joined_at);
+        let cutoff =
+            assignment_submission_cutoff(assignment.created_at.as_deref(), viewer_joined_at);
 
         for prob in &mut assignment.problems {
             distinct_pids.insert(prob.problem_id);
@@ -313,11 +319,14 @@ fn compute_in_memory_grades(
         ka.cmp(kb)
     });
 
+    let now = Utc::now();
     let mut out = Vec::with_capacity(member_users.len());
     for user in member_users {
         let member_joined_at = joined_at_map.get(&(cls.id, user.id)).copied();
         let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+        let mut best_due_by_problem: HashMap<i64, (f64, f64)> = HashMap::new();
         let mut earliest_cutoff_by_problem: HashMap<i64, Option<DateTime<Utc>>> = HashMap::new();
+        let mut problem_details = Vec::new();
 
         for assignment in &cls.assignments {
             let deadline = DateTime::parse_from_rfc3339(&assignment.deadline)
@@ -325,6 +334,7 @@ fn compute_in_memory_grades(
                 .unwrap_or_else(|_| Utc::now());
             let cutoff =
                 assignment_submission_cutoff(assignment.created_at.as_deref(), member_joined_at);
+            let is_due = deadline <= now;
 
             for prob in &assignment.problems {
                 earliest_cutoff_by_problem
@@ -348,13 +358,33 @@ fn compute_in_memory_grades(
                     })
                     .map(|s| s.created_at)
                     .min();
-                let (earned, solved, _) = score_assignment_problem(
+                let (earned, solved, is_late) = score_assignment_problem(
                     first_ac,
                     deadline,
                     assignment.allow_late,
                     assignment.late_penalty_pct,
                     prob.points,
                 );
+                let status = if solved {
+                    if is_late {
+                        "late"
+                    } else {
+                        "solved"
+                    }
+                } else {
+                    "unsolved"
+                };
+                problem_details.push(StudentProblemGradeDto {
+                    assignment_id: assignment.id,
+                    assignment_title: assignment.title.clone(),
+                    problem_id: prob.problem_id,
+                    problem_code: prob.code.clone(),
+                    status: status.to_string(),
+                    earned_points: (earned * 100.0).round() / 100.0,
+                    max_points: prob.points,
+                    is_due,
+                });
+
                 let max_pts = f64::from(prob.points.max(0));
                 let entry = best_by_problem
                     .entry(prob.problem_id)
@@ -367,6 +397,18 @@ fn compute_in_memory_grades(
                 }
                 if solved {
                     entry.2 = true;
+                }
+
+                if is_due {
+                    let due_entry = best_due_by_problem
+                        .entry(prob.problem_id)
+                        .or_insert((0.0, max_pts));
+                    if earned > due_entry.0 {
+                        due_entry.0 = earned;
+                    }
+                    if max_pts > due_entry.1 {
+                        due_entry.1 = max_pts;
+                    }
                 }
             }
         }
@@ -384,6 +426,19 @@ fn compute_in_memory_grades(
 
         let grade_10 = if possible_sum > 0.0 {
             ((earned_sum / possible_sum) * 10.0 * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+
+        let due_total_problems = i32::try_from(best_due_by_problem.len()).unwrap_or(0);
+        let mut due_earned_sum = 0.0;
+        let mut due_possible_sum = 0.0;
+        for (earned, max_pts) in best_due_by_problem.values() {
+            due_earned_sum += earned;
+            due_possible_sum += max_pts;
+        }
+        let due_grade_10 = if due_possible_sum > 0.0 {
+            ((due_earned_sum / due_possible_sum) * 10.0 * 100.0).round() / 100.0
         } else {
             0.0
         };
@@ -406,6 +461,7 @@ fn compute_in_memory_grades(
             .map(|t| t.to_rfc3339());
 
         out.push(StudentGradeDto {
+            user_id: user.id,
             student_code: user
                 .student_code
                 .clone()
@@ -415,8 +471,11 @@ fn compute_in_memory_grades(
             solved_problems: solved_count,
             total_problems,
             grade_10,
+            due_grade_10,
+            due_total_problems,
             submissions_count,
             last_submission_at,
+            problem_details,
         });
     }
 
@@ -518,7 +577,9 @@ pub async fn get_class_detail(
         ));
     }
 
-    Ok(Json(enrich_in_memory_classroom(&state, cls, user.id, user.role)))
+    Ok(Json(enrich_in_memory_classroom(
+        &state, cls, user.id, user.role,
+    )))
 }
 
 /// POST /api/v1/classes — create a new classroom (Subadmin/Admin only).
@@ -634,6 +695,7 @@ pub async fn create_class(
         name,
         semester,
         instructor_name,
+        is_instructor: false,
         invite_code: None,
         student_count: 0,
         problem_count: 0,
@@ -651,6 +713,7 @@ pub async fn create_class(
     drop(invite_codes);
 
     let mut dto = stored;
+    dto.is_instructor = subadmin.0.role.is_admin() || instructor_id == subadmin.0.id;
     dto.invite_code = Some(invite_code);
     Ok((StatusCode::CREATED, Json(dto)))
 }
@@ -668,7 +731,13 @@ pub async fn update_class(
 
     if let Some(ref db) = state.db {
         return match db
-            .update_class(&class_code, &name, &semester, subadmin.0.id, subadmin.0.role)
+            .update_class(
+                &class_code,
+                &name,
+                &semester,
+                subadmin.0.id,
+                subadmin.0.role,
+            )
             .await
             .map_err(db_err)?
         {
@@ -1166,43 +1235,121 @@ pub async fn delete_assignment(
     })))
 }
 
-/// GET /api/v1/classes/:code/grades — class gradebook (class instructor/Admin sees all; enrolled Member sees own row).
+/// DELETE /api/v1/classes/:code/members/:member_id — remove a member (instructor/Admin) or leave class (`me` / self) (#88).
+pub async fn remove_class_member(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((class_code, member_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let target_user_id = if member_id.eq_ignore_ascii_case("me") {
+        user.id
+    } else {
+        member_id.parse::<i64>().map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_MEMBER_ID",
+                "Mã thành viên không hợp lệ.",
+            )
+        })?
+    };
+
+    if let Some(ref db) = state.db {
+        return match db
+            .remove_class_member(&class_code, target_user_id, user.id, user.role)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(()) => Ok(Json(serde_json::json!({
+                "success": true,
+                "message": if target_user_id == user.id {
+                    "Đã rời khỏi lớp học."
+                } else {
+                    "Đã xoá thành viên khỏi lớp học."
+                }
+            }))),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let class_id = {
+        let classes = read_lock(&state.classes);
+        classes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+            .map(|c| c.id)
+    }
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        )
+    })?;
+
+    let instructors = read_lock(&state.class_instructors);
+    let can_manage = user.role.is_admin() || instructors.get(&class_id) == Some(&user.id);
+    drop(instructors);
+
+    if !can_manage && target_user_id != user.id {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá thành viên khác.",
+        ));
+    }
+
+    let removed = {
+        let mut members = write_lock(&state.class_members);
+        members.remove(&(class_id, target_user_id))
+    };
+    if !removed {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "MEMBER_NOT_FOUND",
+            "Thành viên này không có trong lớp học.",
+        ));
+    }
+    write_lock(&state.class_member_joined_at).remove(&(class_id, target_user_id));
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "message": if target_user_id == user.id {
+            "Đã rời khỏi lớp học."
+        } else {
+            "Đã xoá thành viên khỏi lớp học."
+        }
+    })))
+}
+
+/// GET /api/v1/classes/:code/grades — class gradebook (class instructor/Admin sees all; enrolled member sees own row) (#88).
 pub async fn get_class_grades(
     State(state): State<AppState>,
     user: AuthUser,
     Path(class_code): Path<String>,
 ) -> Result<Json<Vec<StudentGradeDto>>, ApiError> {
-    let viewer_filter = if user.role.is_subadmin_or_higher() {
-        require_gradebook_instructor(&state, &class_code, &user).await?;
-        None
-    } else {
-        Some(user.id)
-    };
-
     if let Some(ref db) = state.db {
-        if let Some(uid) = viewer_filter {
-            match db
-                .get_class_detail(&class_code, uid, user.role)
-                .await
-                .map_err(db_err)?
-            {
-                ClassAccessResult::NotFound => {
-                    return Err(api_error(
-                        StatusCode::NOT_FOUND,
-                        "CLASS_NOT_FOUND",
-                        format!("Không tìm thấy lớp '{class_code}'."),
-                    ));
-                }
-                ClassAccessResult::Forbidden => {
-                    return Err(api_error(
-                        StatusCode::FORBIDDEN,
-                        "CLASS_ACCESS_DENIED",
-                        "Bạn cần tham gia lớp này để xem bảng điểm của mình.",
-                    ));
-                }
-                ClassAccessResult::Allowed(_) => {}
+        let viewer_filter = match db
+            .check_class_gradebook_viewer(&class_code, user.id, user.role)
+            .await
+            .map_err(db_err)?
+        {
+            GradebookAccess::NotFound => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "CLASS_NOT_FOUND",
+                    format!("Không tìm thấy lớp '{class_code}'."),
+                ));
             }
-        }
+            GradebookAccess::Forbidden => {
+                return Err(api_error(
+                    StatusCode::FORBIDDEN,
+                    "CLASS_ACCESS_DENIED",
+                    "Bạn cần tham gia lớp này hoặc là giảng viên phụ trách để xem bảng điểm.",
+                ));
+            }
+            GradebookAccess::Instructor => None,
+            GradebookAccess::Member => Some(user.id),
+        };
 
         let grades = db
             .get_class_grades(&class_code, viewer_filter)
@@ -1218,27 +1365,38 @@ pub async fn get_class_grades(
         return Ok(Json(grades));
     }
 
-    if let Some(uid) = viewer_filter {
+    let class_id = {
         let classes = read_lock(&state.classes);
-        let Some(cls) = classes
+        classes
             .iter()
             .find(|c| c.code.eq_ignore_ascii_case(&class_code) || c.id.to_string() == class_code)
-        else {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "CLASS_NOT_FOUND",
-                format!("Không tìm thấy lớp '{class_code}'."),
-            ));
-        };
+            .map(|c| c.id)
+    }
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        )
+    })?;
+
+    let can_manage = {
+        let instructors = read_lock(&state.class_instructors);
+        user.role.is_admin() || instructors.get(&class_id) == Some(&user.id)
+    };
+    let viewer_filter = if can_manage {
+        None
+    } else {
         let members = read_lock(&state.class_members);
-        if !members.contains(&(cls.id, uid)) {
+        if !members.contains(&(class_id, user.id)) {
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "CLASS_ACCESS_DENIED",
-                "Bạn cần tham gia lớp này để xem bảng điểm của mình.",
+                "Bạn cần tham gia lớp này hoặc là giảng viên phụ trách để xem bảng điểm.",
             ));
         }
-    }
+        Some(user.id)
+    };
 
     let grades = compute_in_memory_grades(&state, &class_code, viewer_filter).ok_or_else(|| {
         api_error(
@@ -1273,15 +1431,41 @@ pub async fn export_class_gradebook(
         )
     })?;
 
+    let detail_columns: Vec<(i64, i64, String)> = grades
+        .first()
+        .map(|g| {
+            g.problem_details
+                .iter()
+                .map(|d| {
+                    (
+                        d.assignment_id,
+                        d.problem_id,
+                        format!("{} - {}", d.assignment_title, d.problem_code),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut csv_data = String::new();
     csv_data.push('\u{FEFF}');
     csv_data.push_str(
-        "STT,MSSV,Ho_Va_Ten,Lop_Hoc_Phan,So_Bai_Giai,Tong_So_Bai,Diem_He_10,So_Lan_Nop\r\n",
+        "STT,MSSV,Ho_Va_Ten,Lop_Hoc_Phan,So_Bai_Giai,Tong_So_Bai,Diem_He_10,Diem_Da_Den_Han,So_Lan_Nop",
     );
+    for (_, _, col_label) in &detail_columns {
+        csv_data.push(',');
+        csv_data.push_str(&csv_escape(col_label));
+    }
+    csv_data.push_str("\r\n");
 
     for (idx, g) in grades.iter().enumerate() {
+        let due_col = if g.due_total_problems > 0 {
+            format!("{:.2}", g.due_grade_10)
+        } else {
+            String::new()
+        };
         csv_data.push_str(&format!(
-            "{},{},{},{},{},{},{:.2},{}\r\n",
+            "{},{},{},{},{},{},{:.2},{},{}",
             idx + 1,
             csv_escape(&g.student_code),
             csv_escape(&g.full_name),
@@ -1289,8 +1473,24 @@ pub async fn export_class_gradebook(
             g.solved_problems,
             g.total_problems,
             g.grade_10,
+            due_col,
             g.submissions_count
         ));
+        for (aid, pid, _) in &detail_columns {
+            let status_label = g
+                .problem_details
+                .iter()
+                .find(|d| d.assignment_id == *aid && d.problem_id == *pid)
+                .map(|d| match d.status.as_str() {
+                    "solved" => "Dung han",
+                    "late" => "Nop muon",
+                    _ => "Chua giai",
+                })
+                .unwrap_or("Chua giai");
+            csv_data.push(',');
+            csv_data.push_str(status_label);
+        }
+        csv_data.push_str("\r\n");
     }
 
     let safe_label: String = grades

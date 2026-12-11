@@ -12,6 +12,7 @@ export const mockClassrooms: Classroom[] = [
     name: 'Cơ sở dữ liệu (Database Systems)',
     semester: 'HK1-2026',
     instructor_name: 'TS. Nguyễn Văn Hùng',
+    is_instructor: true,
     invite_code: 'IT004INV',
     student_count: 45,
     problem_count: 12,
@@ -28,6 +29,7 @@ export const mockClassrooms: Classroom[] = [
     name: 'Hệ quản trị Cơ sở dữ liệu (DBMS Administration & T-SQL)',
     semester: 'HK1-2026',
     instructor_name: 'ThS. Trần Thị Mai',
+    is_instructor: false,
     invite_code: 'IS201INV',
     student_count: 38,
     problem_count: 10,
@@ -40,6 +42,7 @@ export const mockClassrooms: Classroom[] = [
 
 export const mockStudentGrades: StudentGrade[] = [
   {
+    user_id: 201,
     student_code: '21520001',
     full_name: 'Trần Đại Nghĩa',
     class_code: 'IT004.O21.1',
@@ -50,6 +53,7 @@ export const mockStudentGrades: StudentGrade[] = [
     last_submission_at: '2026-11-06T15:20:00Z',
   },
   {
+    user_id: 202,
     student_code: '21520002',
     full_name: 'Nguyễn Thị Minh Khai',
     class_code: 'IT004.O21.1',
@@ -60,6 +64,7 @@ export const mockStudentGrades: StudentGrade[] = [
     last_submission_at: '2026-11-06T14:45:00Z',
   },
   {
+    user_id: 203,
     student_code: '21520003',
     full_name: 'Lê Tuấn Anh',
     class_code: 'IT004.O21.1',
@@ -70,6 +75,7 @@ export const mockStudentGrades: StudentGrade[] = [
     last_submission_at: '2026-11-05T19:30:00Z',
   },
   {
+    user_id: 204,
     student_code: '21520004',
     full_name: 'Võ Hoàng Yến',
     class_code: 'IT004.O21.1',
@@ -80,6 +86,7 @@ export const mockStudentGrades: StudentGrade[] = [
     last_submission_at: '2026-11-04T10:15:00Z',
   },
   {
+    user_id: 205,
     student_code: '21520005',
     full_name: 'Phạm Đức Long',
     class_code: 'IT004.O21.1',
@@ -90,6 +97,7 @@ export const mockStudentGrades: StudentGrade[] = [
     last_submission_at: '2026-11-06T11:00:00Z',
   },
   {
+    user_id: 206,
     student_code: '21520006',
     full_name: 'Đặng Thùy Trâm',
     class_code: 'IT004.O21.1',
