@@ -30,7 +30,11 @@ import {
   ProblemDraftInput,
   ProblemEditorDetail,
   ProblemVerifyResult,
+  ErProblemDraftInput,
+  ErProblemSummary,
+  ErProblemEditorDetail,
 } from '../types/fulgor';
+import { ER_EXERCISES } from '../lib/er-exercises';
 import { mockUsers } from '../fixtures/users.fixture';
 import { mockProblems } from '../fixtures/problems.fixture';
 import { environmentsMap, quanLyGiaoVuSchema } from '../fixtures/environments.fixture';
@@ -149,6 +153,14 @@ export interface DataProvider {
   createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail>;
 
   updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail>;
+
+  getErProblems(): Promise<ErProblemSummary[]>;
+
+  getErProblemForEditor(slug: string): Promise<ErProblemEditorDetail | null>;
+
+  createErProblem(input: ErProblemDraftInput): Promise<ErProblemEditorDetail>;
+
+  updateErProblem(slug: string, input: ErProblemDraftInput): Promise<ErProblemEditorDetail>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -806,6 +818,75 @@ export class MockDataProvider implements DataProvider {
     await sleep(60);
     return this.upsertMockProblem({ ...input, slug });
   }
+
+  private mockErProblems: ErProblemEditorDetail[] = ER_EXERCISES.map((ex, idx) => ({
+    slug: ex.slug,
+    code: ex.code,
+    title: ex.title,
+    difficulty: idx < 2 ? 'easy' : idx < 6 ? 'medium' : 'hard',
+    tags: ['er'],
+    statement_md: ex.statement,
+    key_text: ex.key,
+    is_bank: true,
+  }));
+
+  async getErProblems(): Promise<ErProblemSummary[]> {
+    await sleep(40);
+    return this.mockErProblems.map(({ key_text: _ignored, ...summary }) => {
+      void _ignored;
+      return summary;
+    });
+  }
+
+  async getErProblemForEditor(slug: string): Promise<ErProblemEditorDetail | null> {
+    await sleep(40);
+    const found = this.mockErProblems.find((p) => p.slug === slug);
+    return found ? { ...found, tags: [...found.tags] } : null;
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblemEditorDetail> {
+    await sleep(60);
+    if (this.mockErProblems.some((p) => p.slug === input.slug)) {
+      throw new ApiHttpError(`Slug đề ER '${input.slug}' đã tồn tại.`, 409, 'ER_PROBLEM_SLUG_EXISTS');
+    }
+    if (this.mockErProblems.some((p) => p.code.toUpperCase() === input.code.trim().toUpperCase())) {
+      throw new ApiHttpError(`Mã đề ER '${input.code}' đã tồn tại.`, 409, 'ER_PROBLEM_CODE_EXISTS');
+    }
+    const created: ErProblemEditorDetail = {
+      slug: input.slug.trim(),
+      code: input.code.trim(),
+      title: input.title.trim(),
+      difficulty: input.difficulty,
+      tags: [...input.tags],
+      statement_md: input.statement_md,
+      key_text: input.key_text,
+      is_bank: false,
+    };
+    this.mockErProblems.push(created);
+    return { ...created };
+  }
+
+  async updateErProblem(slug: string, input: ErProblemDraftInput): Promise<ErProblemEditorDetail> {
+    await sleep(60);
+    const idx = this.mockErProblems.findIndex((p) => p.slug === slug);
+    if (idx === -1) {
+      throw new ApiHttpError(`Không tìm thấy đề ER '${slug}'.`, 404, 'ER_PROBLEM_NOT_FOUND');
+    }
+    if (this.mockErProblems[idx].is_bank) {
+      throw new ApiHttpError(`Đề ER '${slug}' thuộc ngân hàng đề problem-bank/er/ (chỉ xem).`, 409, 'BANK_PROBLEM_PROTECTED');
+    }
+    const updated: ErProblemEditorDetail = {
+      ...this.mockErProblems[idx],
+      code: input.code.trim(),
+      title: input.title.trim(),
+      difficulty: input.difficulty,
+      tags: [...input.tags],
+      statement_md: input.statement_md,
+      key_text: input.key_text,
+    };
+    this.mockErProblems[idx] = updated;
+    return { ...updated };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,6 +1395,58 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to update problem');
+    return res.json();
+  }
+
+  async getErProblems(): Promise<ErProblemSummary[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/er-problems`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return [];
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải danh sách đề ER');
+    return res.json();
+  }
+
+  async getErProblemForEditor(slug: string): Promise<ErProblemEditorDetail | null> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems/${encodeURIComponent(slug)}`, {
+      headers: this.authHeaders(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải đề ER để sửa');
+    return res.json();
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (res.status === 404) {
+      throw new ApiHttpError(
+        'Server chưa bật API lưu đề ER (/api/v1/subadmin/er-problems). Cần hoàn tất phần server của #60 trước khi lưu trực tiếp lên server.',
+        404,
+        'ER_API_NOT_READY'
+      );
+    }
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo đề ER');
+    return res.json();
+  }
+
+  async updateErProblem(slug: string, input: ErProblemDraftInput): Promise<ErProblemEditorDetail> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (res.status === 404) {
+      throw new ApiHttpError(
+        'Server chưa bật API cập nhật đề ER (/api/v1/subadmin/er-problems/:slug). Cần hoàn tất phần server của #60.',
+        404,
+        'ER_API_NOT_READY'
+      );
+    }
+    if (!res.ok) throw await this.extractError(res, 'Không thể cập nhật đề ER');
     return res.json();
   }
 }

@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   Database,
+  Diamond,
   FileCode2,
   Lock,
   Play,
@@ -27,6 +28,7 @@ import type {
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
+import { ErProblemEditor } from '@/components/ErProblemEditor';
 
 const COMMON_TAGS = [
   'select',
@@ -87,7 +89,7 @@ function ProblemEditorInner() {
   const session = useAuthSession();
   const sessionUserId = session?.user.id ?? null;
 
-  const [tab, setTab] = React.useState<'problem' | 'env'>('problem');
+  const [tab, setTab] = React.useState<'problem' | 'er' | 'env'>('problem');
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([]);
   const [problems, setProblems] = React.useState<Problem[]>([]);
   const [loadingInit, setLoadingInit] = React.useState(true);
@@ -423,7 +425,14 @@ function ProblemEditorInner() {
             className={`btn ${tab === 'problem' ? 'btn-primary' : ''}`}
             onClick={() => setTab('problem')}
           >
-            <FileCode2 /> Soạn đề &amp; Testcase
+            <FileCode2 /> Soạn đề SQL
+          </button>
+          <button
+            type="button"
+            className={`btn ${tab === 'er' ? 'btn-primary' : ''}`}
+            onClick={() => setTab('er')}
+          >
+            <Diamond /> Sơ đồ ER
           </button>
           <button
             type="button"
@@ -437,6 +446,8 @@ function ProblemEditorInner() {
 
       {loadingInit && <Loading />}
       {initError && <div className="msg msg-error">{initError}</div>}
+
+      {!loadingInit && !initError && tab === 'er' && <ErProblemEditor />}
 
       {!loadingInit && !initError && tab === 'problem' && (
         <div className="form">

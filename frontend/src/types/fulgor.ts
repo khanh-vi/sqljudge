@@ -551,6 +551,30 @@ export interface ProblemVerifyResult {
   wrong_results: WrongVerifyResult[];
 }
 
+export interface ErProblemDraftInput {
+  code: string;
+  slug: string;
+  title: string;
+  difficulty: ProblemDifficulty;
+  tags: string[];
+  statement_md: string;
+  key_text: string;
+}
+
+export interface ErProblemSummary {
+  slug: string;
+  code: string;
+  title: string;
+  difficulty: ProblemDifficulty;
+  tags: string[];
+  statement_md: string;
+  is_bank?: boolean;
+}
+
+export interface ErProblemEditorDetail extends ErProblemSummary {
+  key_text: string;
+}
+
 export interface CreateContestInput {
   title: string;
   slug: string;

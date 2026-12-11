@@ -4,7 +4,10 @@
  * A/B testing experimentation engine, and AST validation rules.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { getDataProvider, MockDataProvider } from '../src/services/data-provider';
+import { parseEr, validateEr } from '../src/lib/er';
 import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture';
 import { mockProblems } from '../src/fixtures/problems.fixture';
 import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture';
@@ -328,8 +331,38 @@ async function runQaSuite() {
   const identicalB = new Set([101, 102, 103, 104, 105]);
   assert(computeJaccard(identicalA, identicalB) === 1.0, 'Identical token fingerprints yield 1.0 (100%) similarity');
 
+  // Test 13: ER Problem Bank Format & Editor CRUD (#60)
+  console.log('\n--- Test Suite 13: ER Problem Bank & Editor (#60) ---');
+  for (const erSlug of ['er01-qlgv-rut-gon', 'er02-cong-ty']) {
+    const keyPath = resolvePath(__dirname, '../../problem-bank/er', erSlug, 'key.er');
+    const keyRaw = readFileSync(keyPath, 'utf-8');
+    const model = parseEr(keyRaw);
+    const errs = validateEr(model).filter((i) => i.level === 'error');
+    assert(errs.length === 0, `problem-bank/er/${erSlug}/key.er parses and validates cleanly`);
+  }
+
+  const erList = await provider.getErProblems();
+  assert(erList.length >= 8, `Loaded ${erList.length} ER problems from MockDataProvider`);
+  const createdEr = await provider.createErProblem({
+    code: 'ER99',
+    slug: 'er99-test-library',
+    title: 'Thư viện kiểm thử',
+    difficulty: 'easy',
+    tags: ['er'],
+    statement_md: 'Vẽ sơ đồ ER cho SACH và DOCGIA.',
+    key_text: 'ENTITY SACH: MASACH*, TENSACH\nENTITY DOCGIA: MADG*, HOTEN\nREL MUON: SACH(0,n), DOCGIA(0,n)',
+  });
+  assert(createdEr.slug === 'er99-test-library', 'createErProblem persists custom ER problem');
+  const loadedEr = await provider.getErProblemForEditor('er99-test-library');
+  assert(loadedEr !== null && loadedEr.key_text.includes('ENTITY SACH'), 'getErProblemForEditor returns saved key_text');
+  const updatedEr = await provider.updateErProblem('er99-test-library', {
+    ...createdEr,
+    title: 'Thư viện kiểm thử (đã sửa)',
+  });
+  assert(updatedEr.title.includes('đã sửa'), 'updateErProblem updates title cleanly');
+
   console.log('\n======================================================');
-  console.log('🎉 ALL 12 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
+  console.log('🎉 ALL 13 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
   console.log('======================================================\n');
 }
 

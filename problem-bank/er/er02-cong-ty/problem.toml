@@ -1,0 +1,4 @@
+code = "ER02"
+title = "Công ty: thực thể yếu, đa trị, đệ quy"
+difficulty = "medium"
+tags = ["er", "weak-entity", "multivalued", "recursive"]
