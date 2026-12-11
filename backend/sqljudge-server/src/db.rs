@@ -23,6 +23,14 @@ const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 
+/// Contest scope filter when listing submissions (#58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionContestFilter {
+    All,
+    PracticeOnly,
+    Contest(i64),
+}
+
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
 pub enum ClassAccessResult {
@@ -2289,9 +2297,16 @@ impl Database {
         limit: i64,
         only_user: Option<i64>,
         only_username: Option<&str>,
+        only_problem_id: Option<i64>,
+        contest_filter: SubmissionContestFilter,
     ) -> Result<Vec<SubmissionRecord>, String> {
         let client = self.client().await?;
         let capped = limit.clamp(1, 200);
+        let (contest_mode, contest_id_param): (i32, Option<i64>) = match contest_filter {
+            SubmissionContestFilter::All => (0, None),
+            SubmissionContestFilter::PracticeOnly => (1, None),
+            SubmissionContestFilter::Contest(cid) => (2, Some(cid)),
+        };
         let rows = client
             .query(
                 "SELECT s.id, s.user_id, u.username, s.problem_id, p.code, p.title,
@@ -2304,9 +2319,22 @@ impl Database {
                  JOIN problems p ON p.id = s.problem_id
                  WHERE ($2::BIGINT IS NULL OR s.user_id = $2)
                    AND ($3::TEXT IS NULL OR LOWER(u.username) = LOWER($3))
+                   AND ($4::BIGINT IS NULL OR s.problem_id = $4)
+                   AND (
+                     $5::INT = 0
+                     OR ($5::INT = 1 AND s.contest_id IS NULL)
+                     OR ($5::INT = 2 AND s.contest_id = $6)
+                   )
                  ORDER BY s.created_at DESC
                  LIMIT $1",
-                &[&capped, &only_user, &only_username],
+                &[
+                    &capped,
+                    &only_user,
+                    &only_username,
+                    &only_problem_id,
+                    &contest_mode,
+                    &contest_id_param,
+                ],
             )
             .await
             .map_err(|e| format!("Query list_submissions failed: {e}"))?;

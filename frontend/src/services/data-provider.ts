@@ -119,8 +119,12 @@ export interface DataProvider {
   /**
    * Server lọc, không giới hạn trong 200 bài mới nhất của cả hệ thống.
    * `mine`: bài của người đang đăng nhập. `user`: bài của một tài khoản (trang cá nhân).
+   * `problem`: slug đề; `contest`: slug kỳ thi (bỏ trống cùng `problem` chỉ lấy bài luyện tập).
    */
-  getSubmissions(limit?: number, opts?: { mine?: boolean; user?: string }): Promise<Submission[]>;
+  getSubmissions(
+    limit?: number,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]>;
 
   getSubmissionById(id: number): Promise<Submission | null>;
 
@@ -236,8 +240,8 @@ export class MockDataProvider implements DataProvider {
 
     this.submissionsHistory.unshift({
       id: submissionId,
-      user_id: 1001,
-      username: 'sql_ninja',
+      user_id: getAuthSession()?.user.id ?? 1001,
+      username: getAuthSession()?.user.username ?? 'sql_ninja',
       problem_id: problemId,
       problem_code: prob.code,
       problem_title: prob.title,
@@ -587,12 +591,31 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
+  async getSubmissions(
+    limit = 20,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]> {
     await sleep(50);
-    const me = getAuthSession()?.user.username;
+    const me = getAuthSession()?.user.username ?? 'sql_ninja';
     const who = opts?.user?.toLowerCase();
-    const list = this.submissionsHistory.filter((s) =>
-      (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who));
+    const targetProblem = opts?.problem
+      ? mockProblems.find((p) => p.slug === opts.problem)
+      : undefined;
+    if (opts?.problem && !targetProblem) return [];
+    const targetContest = opts?.contest
+      ? mockContests.find((c) => c.slug === opts.contest)
+      : undefined;
+    if (opts?.contest && !targetContest) return [];
+
+    const list = this.submissionsHistory
+      .filter((s) => (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who))
+      .filter((s) => !targetProblem || s.problem_id === targetProblem.id)
+      .filter((s) => {
+        if (targetContest) return s.contest_id === targetContest.id;
+        if (targetProblem) return s.contest_id == null;
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
     return list.slice(0, limit);
   }
 
@@ -1188,10 +1211,16 @@ export class AxumApiDataProvider implements DataProvider {
     return { filename, blob: await res.blob() };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
-    const mine = opts?.mine ? '&mine=true' : '';
-    const user = opts?.user ? `&user=${encodeURIComponent(opts.user)}` : '';
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}${user}`, {
+  async getSubmissions(
+    limit = 20,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (opts?.mine) params.set('mine', 'true');
+    if (opts?.user) params.set('user', opts.user);
+    if (opts?.problem) params.set('problem', opts.problem);
+    if (opts?.contest) params.set('contest', opts.contest);
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?${params.toString()}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');

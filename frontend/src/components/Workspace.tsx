@@ -2,12 +2,24 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Clock, Code, Database, FileText, RefreshCw, Play, Send, Table } from 'lucide-react';
-import type { Contest, Problem, SchemaMetadata, SqlDialect, TableMetadata } from '@/types/fulgor';
+import { Clock, Code, Copy, Database, FileText, History, RefreshCw, Play, Send, Table, X } from 'lucide-react';
+import type { Contest, Problem, SchemaMetadata, SqlDialect, Submission, TableMetadata } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { useSqlValidator } from '@/workers/use-sql-validator';
-import { DEFAULT_DIALECT, DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useNow } from '@/lib/ui';
-import { Countdown, DialectBadge, DifficultyBadge, TagChip, tint } from '@/components/ui-kit';
+import {
+  DEFAULT_DIALECT,
+  DIALECTS,
+  DIALECT_LABEL,
+  MODE_LABEL,
+  VERDICT_CODE,
+  VERDICT_LABEL,
+  contestStatus,
+  formatDateTime,
+  formatTime,
+  useCurrentUser,
+  useNow,
+} from '@/lib/ui';
+import { Countdown, DialectBadge, DifficultyBadge, Loading, TagChip, tint } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
@@ -36,8 +48,10 @@ function createTableSql(t: TableMetadata): string {
 
 export function Workspace({ problem, schema, contest }: { problem: Problem; schema: SchemaMetadata | null; contest?: Contest | null }) {
   const provider = getDataProvider();
+  const currentUser = useCurrentUser();
+  const activeUsername = currentUser?.username ?? null;
   const now = useNow();
-  const [tab, setTab] = React.useState<'statement' | 'samples'>('statement');
+  const [tab, setTab] = React.useState<'statement' | 'samples' | 'submissions'>('statement');
   // Chỉ cho chọn loại SQL mà đề có dữ liệu chấm (đề T-SQL trong problem-bank chỉ có SQL Server).
   const dialects = React.useMemo(() => {
     const supported = problem.supported_dialects;
@@ -57,6 +71,17 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const [editorH, setEditorH] = useStoredSize('lam-bai-cao-editor');
   const busy = result.kind === 'running';
 
+  // Lịch sử bài đã nộp của người xem cho đề này (#58)
+  const [mySubmissions, setMySubmissions] = React.useState<Submission[]>([]);
+  const [loadingSubs, setLoadingSubs] = React.useState(false);
+  const [subsLoaded, setSubsLoaded] = React.useState(false);
+  const [subsError, setSubsError] = React.useState<string | null>(null);
+  const [subsReloadKey, setSubsReloadKey] = React.useState(0);
+  const [selectedSubId, setSelectedSubId] = React.useState<number | null>(null);
+  const [restoredNotice, setRestoredNotice] = React.useState<string | null>(null);
+  const userEditedRef = React.useRef(false);
+  const autoRestoredKeyRef = React.useRef<string | null>(null);
+
   const draftKey = `draft:${contest ? `c-${contest.slug}:` : ''}${problem.slug}:${dialect}`;
   const starter = problem.starter_queries[dialect] ?? '';
 
@@ -68,13 +93,96 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   }, []);
   React.useEffect(() => {
     if (!ready) return;
+    userEditedRef.current = false;
+    autoRestoredKeyRef.current = null;
+    setRestoredNotice(null);
     setCode(readStorage(draftKey) ?? starter);
     setCodeVersion((n) => n + 1);
   }, [ready, draftKey, starter]);
 
+  // Nạp lịch sử bài đã nộp cho đúng đề (và kỳ thi nếu có) từ server (#58).
+  React.useEffect(() => {
+    if (!activeUsername) {
+      setMySubmissions([]);
+      setSubsLoaded(true);
+      setLoadingSubs(false);
+      setSubsError(null);
+      return;
+    }
+    let alive = true;
+    setLoadingSubs(true);
+    setSubsError(null);
+    provider
+      .getSubmissions(50, {
+        mine: true,
+        problem: problem.slug,
+        contest: contest?.slug,
+      })
+      .then((list) => {
+        if (!alive) return;
+        setMySubmissions(list);
+        setSubsLoaded(true);
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setSubsError(err instanceof Error ? err.message : 'Không thể tải danh sách bài đã nộp.');
+        setSubsLoaded(true);
+      })
+      .finally(() => {
+        if (alive) setLoadingSubs(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [provider, problem.slug, contest?.slug, activeUsername, subsReloadKey]);
+
+  // Khi mở đề chưa có bản nháp trên máy: tự nạp bài Accepted gần nhất, hoặc bài nộp gần nhất (#58).
+  React.useEffect(() => {
+    if (!ready || !subsLoaded || userEditedRef.current) return;
+    if (autoRestoredKeyRef.current === draftKey) return;
+    if (readStorage(draftKey) !== null) {
+      autoRestoredKeyRef.current = draftKey;
+      return;
+    }
+    const withCode = mySubmissions.filter((s) => s.source_code && s.source_code.trim().length > 0);
+    if (withCode.length === 0) return;
+
+    const picked =
+      withCode.find((s) => s.verdict === 'Accepted' && s.dialect === dialect) ??
+      withCode.find((s) => s.verdict === 'Accepted') ??
+      withCode.find((s) => s.dialect === dialect) ??
+      withCode[0];
+
+    autoRestoredKeyRef.current = draftKey;
+    setCode(picked.source_code);
+    setCodeVersion((n) => n + 1);
+    const timeStr = formatTime(picked.created_at);
+    const label = VERDICT_LABEL[picked.verdict] ?? picked.verdict;
+    setRestoredNotice(
+      picked.verdict === 'Accepted'
+        ? `Đã nạp bài nộp đúng gần nhất lúc ${timeStr}.`
+        : `Đã nạp bài nộp lúc ${timeStr} (${label}).`
+    );
+  }, [ready, subsLoaded, mySubmissions, draftKey, dialect]);
+
   const updateCode = (v: string) => {
+    userEditedRef.current = true;
     setCode(v);
     writeStorage(draftKey, v);
+  };
+  const copySubmissionToEditor = (sub: Submission) => {
+    if (!sub.source_code) return;
+    if (
+      code.trim() &&
+      code !== sub.source_code &&
+      !window.confirm('Ghi đè nội dung hiện tại trong ô soạn bằng mã nguồn của bài nộp này?')
+    ) {
+      return;
+    }
+    updateCode(sub.source_code);
+    setCodeVersion((n) => n + 1);
+    const label = VERDICT_LABEL[sub.verdict] ?? sub.verdict;
+    setRestoredNotice(`Đã chép bài nộp #${sub.id} lúc ${formatTime(sub.created_at)} (${label}) vào ô soạn.`);
   };
   const changeDialect = (d: SqlDialect) => {
     setPreferredDialect(d);
@@ -135,6 +243,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           diff: ev.diff,
         });
         if (ok) setSolvedNow(true);
+        setSubsReloadKey((k) => k + 1);
         unsubscribeRef.current?.();
         unsubscribeRef.current = null;
       });
@@ -161,6 +270,9 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
             </button>
             <button type="button" role="tab" aria-selected={tab === 'samples'} className={`tab${tab === 'samples' ? ' active' : ''}`} onClick={() => setTab('samples')}>
               <Table />Dữ liệu mẫu
+            </button>
+            <button type="button" role="tab" aria-selected={tab === 'submissions'} className={`tab${tab === 'submissions' ? ' active' : ''}`} onClick={() => setTab('submissions')}>
+              <History />Bài đã nộp{mySubmissions.length > 0 ? ` (${mySubmissions.length})` : ''}
             </button>
           </div>
         </div>
@@ -246,7 +358,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
                 </>
               )}
             </>
-          ) : (
+          ) : tab === 'samples' ? (
             <>
               <p className="muted small">
                 Dữ liệu của test mẫu. Nút <strong>Chạy thử</strong> chạy câu SQL của bạn trên đúng dữ liệu này.
@@ -276,6 +388,111 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
               ))}
               {visibleTables.length === 0 && <p className="muted">Đề chưa có test mẫu.</p>}
             </>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '.75rem' }}>
+              <p className="muted small" style={{ margin: 0 }}>
+                {contest
+                  ? `Các lần nộp của bạn cho đề này trong kỳ thi "${contest.title}".`
+                  : 'Các lần nộp luyện tập của bạn cho đề này (mới nhất trước).'}
+              </p>
+              {!activeUsername ? (
+                <div className="msg" style={{ margin: 0 }}>
+                  Bạn cần <Link href="/login">đăng nhập</Link> để xem lại các bài đã nộp.
+                </div>
+              ) : loadingSubs ? (
+                <Loading text="Đang tải bài đã nộp…" />
+              ) : subsError ? (
+                <div className="msg msg-error" style={{ margin: 0 }}>{subsError}</div>
+              ) : mySubmissions.length === 0 ? (
+                <p className="muted small" style={{ margin: '.5rem 0' }}>
+                  Bạn chưa có bài nộp nào cho đề này.
+                </p>
+              ) : (
+                mySubmissions.map((s) => {
+                  const vCode = VERDICT_CODE[s.verdict] ?? 'RE';
+                  const vLabel = VERDICT_LABEL[s.verdict] ?? s.verdict;
+                  const isOpen = selectedSubId === s.id;
+                  return (
+                    <div
+                      key={s.id}
+                      style={{
+                        border: '1px solid var(--border)',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--surface-2)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSubId(isOpen ? null : s.id)}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '.6rem',
+                          flexWrap: 'wrap',
+                          padding: '.65rem .8rem',
+                          background: 'transparent',
+                          border: 0,
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '.45rem', flexWrap: 'wrap' }}>
+                          <span className={`verdict v-${vCode}`}>{vCode}</span>
+                          <strong style={{ fontSize: '.9rem' }}>{vLabel}</strong>
+                          <span className="muted small">
+                            {s.score} điểm · {s.passed_test_count}/{s.total_test_count} test
+                          </span>
+                        </span>
+                        <span className="muted small nowrap">
+                          {DIALECT_LABEL[s.dialect] ?? s.dialect} · {formatDateTime(s.created_at)}
+                        </span>
+                      </button>
+
+                      {isOpen && (
+                        <div style={{ borderTop: '1px solid var(--border)', padding: '.75rem .8rem', background: 'var(--surface)' }}>
+                          {s.source_code ? (
+                            <pre
+                              className="mono small"
+                              style={{
+                                margin: 0,
+                                padding: '.65rem .75rem',
+                                borderRadius: 'var(--radius-sm)',
+                                background: 'var(--surface-2)',
+                                overflowX: 'auto',
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                              }}
+                            >
+                              {s.source_code}
+                            </pre>
+                          ) : (
+                            <p className="muted small" style={{ margin: 0 }}>Không có mã nguồn cho bài nộp này.</p>
+                          )}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '.6rem', flexWrap: 'wrap', marginTop: '.65rem' }}>
+                            {s.source_code && (
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                onClick={() => copySubmissionToEditor(s)}
+                              >
+                                <Copy style={{ width: 13, height: 13 }} /> Chép vào ô soạn
+                              </button>
+                            )}
+                            <Link href={`/submissions/${s.id}`} className="small">
+                              Xem chi tiết bài nộp →
+                            </Link>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           )}
         </div>
       </section>
@@ -307,6 +524,33 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
             </button>
           )}
         </div>
+
+        {restoredNotice && (
+          <div
+            className="small"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '.5rem',
+              padding: '.4rem .85rem',
+              borderBottom: '1px solid var(--border)',
+              background: 'color-mix(in srgb, var(--accent) 10%, var(--surface))',
+              color: 'var(--text)',
+            }}
+          >
+            <span>{restoredNotice}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '.15rem .35rem', minHeight: 0, height: 'auto' }}
+              onClick={() => setRestoredNotice(null)}
+              aria-label="Đóng thông báo"
+            >
+              <X style={{ width: 13, height: 13 }} />
+            </button>
+          </div>
+        )}
 
         <div className="editor-wrap" style={editorH ? { flex: `0 0 ${editorH}px` } : undefined}>
           <div className="editor">

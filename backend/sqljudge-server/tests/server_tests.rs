@@ -2337,3 +2337,175 @@ async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(one["is_solved"], true);
 }
+
+#[tokio::test]
+async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let probs = list.as_array().unwrap();
+    let p1_id = probs[0]["id"].as_i64().unwrap();
+    let p1_slug = probs[0]["slug"].as_str().unwrap().to_string();
+    let p2_id = probs[1]["id"].as_i64().unwrap();
+
+    // Look up a seeded contest so we can verify contest vs practice isolation (#58)
+    let (contest_id, contest_slug) = {
+        let contests = sqljudge_server::state::read_lock(&state.contests);
+        let c = contests.values().next().unwrap();
+        (c.id, c.slug.clone())
+    };
+
+    let make_sub = |id: i64,
+                    user_id: i64,
+                    username: &str,
+                    problem_id: i64,
+                    contest: Option<i64>,
+                    verdict: fulgor_core::Verdict,
+                    sql: &str,
+                    offset_secs: i64| {
+        sqljudge_server::models::SubmissionRecord {
+            id,
+            user_id,
+            username: username.to_string(),
+            problem_id,
+            problem_code: format!("P{problem_id}"),
+            problem_title: format!("Problem {problem_id}"),
+            contest_id: contest,
+            dialect: Dialect::Sqlite,
+            source_code: sql.to_string(),
+            ast_fingerprint: None,
+            verdict,
+            score: if verdict == fulgor_core::Verdict::Accepted {
+                100
+            } else {
+                0
+            },
+            passed_test_count: usize::from(verdict == fulgor_core::Verdict::Accepted),
+            total_test_count: 1,
+            execution_time_ms: Some(5),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: chrono::Utc::now() + chrono::Duration::seconds(offset_secs),
+        }
+    };
+
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        // Student 3: two practice submissions on p1 (older AC, newer WA), one contest submission on p1, one practice on p2
+        subs.push(make_sub(
+            980_001,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_practice'",
+            10,
+        ));
+        subs.push(make_sub(
+            980_002,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::WrongAnswer,
+            "SELECT 'wa_practice'",
+            20,
+        ));
+        subs.push(make_sub(
+            980_003,
+            3,
+            "student_baryuh",
+            p1_id,
+            Some(contest_id),
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_contest'",
+            30,
+        ));
+        subs.push(make_sub(
+            980_004,
+            3,
+            "student_baryuh",
+            p2_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'other_problem'",
+            40,
+        ));
+        // Student 4: practice submission on p1 (source code must remain hidden from student 3)
+        subs.push(make_sub(
+            980_005,
+            4,
+            "student_mai",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'secret_mai'",
+            50,
+        ));
+    }
+
+    let student3 = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // 1. Practice workspace query: ?mine=true&problem=<p1_slug> -> only 2 practice submissions of student 3, newest first, with source_code
+    let (status, practice) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = practice.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 980_002);
+    assert_eq!(arr[0]["source_code"], "SELECT 'wa_practice'");
+    assert_eq!(arr[1]["id"], 980_001);
+    assert_eq!(arr[1]["source_code"], "SELECT 'ac_practice'");
+
+    // 2. Contest workspace query: ?mine=true&problem=<p1_slug>&contest=<contest_slug> -> only contest submission
+    let (status, in_contest) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}&contest={contest_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = in_contest.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_003);
+    assert_eq!(arr[0]["source_code"], "SELECT 'ac_contest'");
+
+    // 3. Viewing another user's submissions via problem filter redacts their source_code
+    let (status, other) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?user=student_mai&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = other.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_005);
+    assert_eq!(arr[0]["source_code"], "");
+
+    // 4. Unknown problem slug returns empty list
+    let (status, missing) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?mine=true&problem=does-not-exist",
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(missing, serde_json::json!([]));
+}

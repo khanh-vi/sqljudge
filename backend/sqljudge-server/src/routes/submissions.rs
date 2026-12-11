@@ -43,6 +43,13 @@ pub struct ListSubmissionsQuery {
     pub mine: Option<bool>,
     /// Only submissions by this username (case-insensitive), e.g. for a profile page.
     pub user: Option<String>,
+    /// Only submissions for this problem slug (e.g. `qlbh-01-san-pham-trung-quoc`).
+    pub problem: Option<String>,
+    /// Only submissions inside this contest slug. When omitted alongside `problem`,
+    /// defaults to practice submissions (`contest_id IS NULL`) unless `practice_only=false`.
+    pub contest: Option<String>,
+    /// Explicit toggle for practice-only (`contest_id IS NULL`) filtering.
+    pub practice_only: Option<bool>,
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
@@ -492,22 +499,86 @@ pub async fn list_submissions(
         .as_deref()
         .map(str::trim)
         .filter(|u| !u.is_empty());
+    let problem_slug = query
+        .problem
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let contest_slug = query
+        .contest
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+
+    let only_problem_id = if let Some(slug) = problem_slug {
+        let found = state.load_problem_by_slug(slug).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        match found {
+            Some(prob) => Some(prob.id),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else {
+        None
+    };
+
+    let contest_filter = if let Some(c_slug) = contest_slug {
+        let contest_id = if let Some(ref db) = state.db {
+            db.get_contest_by_slug(c_slug)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                    )
+                })?
+                .map(|c| c.id)
+        } else {
+            let contests = crate::state::read_lock(&state.contests);
+            contests.get(c_slug).map(|c| c.id)
+        };
+        match contest_id {
+            Some(cid) => crate::db::SubmissionContestFilter::Contest(cid),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else if query.practice_only == Some(true)
+        || (only_problem_id.is_some() && query.practice_only != Some(false))
+    {
+        crate::db::SubmissionContestFilter::PracticeOnly
+    } else {
+        crate::db::SubmissionContestFilter::All
+    };
 
     let list = if let Some(ref db) = state.db {
-        db.list_submissions(limit as i64, only_user, only_username)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-                )
-            })?
+        db.list_submissions(
+            limit as i64,
+            only_user,
+            only_username,
+            only_problem_id,
+            contest_filter,
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
     } else {
         let subs = crate::state::read_lock(&state.submissions);
         let mut cloned: Vec<SubmissionRecord> = subs
             .iter()
             .filter(|s| only_user.is_none_or(|id| s.user_id == id))
             .filter(|s| only_username.is_none_or(|u| s.username.eq_ignore_ascii_case(u)))
+            .filter(|s| only_problem_id.is_none_or(|pid| s.problem_id == pid))
+            .filter(|s| match contest_filter {
+                crate::db::SubmissionContestFilter::All => true,
+                crate::db::SubmissionContestFilter::PracticeOnly => s.contest_id.is_none(),
+                crate::db::SubmissionContestFilter::Contest(cid) => s.contest_id == Some(cid),
+            })
             .cloned()
             .collect();
         cloned.sort_by_key(|s| std::cmp::Reverse(s.created_at));
