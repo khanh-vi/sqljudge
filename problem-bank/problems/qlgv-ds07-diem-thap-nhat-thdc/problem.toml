@@ -1,0 +1,7 @@
+code = "QLGV-DS07"
+title = "Điểm thấp nhất môn THDC"
+environment = "qlgv"
+difficulty = "hard"
+mode = "query"
+tags = ["dai-so-quan-he", "group-by"]
+source = "Ôn thi: ℑ kết hợp phép chọn"

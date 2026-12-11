@@ -19,12 +19,25 @@ Tình trạng ngày 11/12, sau mốc chốt tính năng 5/12 ([repo](https://git
 - **Giao diện:** đăng nhập, đăng ký; Luyện tập (đánh dấu đề đã giải/đã thử, tiến độ, nhóm đề theo bộ QLBH/QLGV, 8 chủ đề thống nhất), Làm bài, Bài nộp, Kỳ thi, Lớp học, trang cá nhân (tiến độ thật theo độ khó và chủ đề) đều nối với server thật. Có dữ liệu demo (`scripts/seed_demo.py`).
 - **Lớp học:** tạo lớp, vào lớp bằng mã, bài tập có hạn nộp và nộp muộn, bảng điểm tính trên số bài được giao, xuất CSV; trang soạn đề và testcase cho giáo viên, kiểm tra lời giải mẫu trước khi lưu ([#33](https://github.com/khanh-vi/sqljudge/issues/33), [#34](https://github.com/khanh-vi/sqljudge/issues/34), [#35](https://github.com/khanh-vi/sqljudge/issues/35)).
 - **Kỳ thi:** tạo kỳ thi, tham gia, bảng xếp hạng ICPC và IOI có đóng băng tính từ bài nộp thật. `scripts/test_contest.py` đạt 60/60 với 20 thí sinh ([kiem-thu-ky-thi.md](docs/kiem-thu-ky-thi.md)); còn chạy một lần đủ 100 thí sinh ([#32](https://github.com/khanh-vi/sqljudge/issues/32)).
-- **Bài làm giống nhau** (KVi, ngày 11/12, chưa merge): trang `/contests/<slug>/plagiarism`, chỉ ban tổ chức thấy (nút cạnh "Bảng xếp hạng"). Đây là luồng thứ hai cho buổi demo: giảng viên rà soát bài sau kỳ thi.
+- **Bài làm giống nhau** (KVi, đã merge ở [#52](https://github.com/khanh-vi/sqljudge/pull/52)): trang `/contests/<slug>/plagiarism`, chỉ ban tổ chức thấy (nút cạnh "Bảng xếp hạng"). Đây là luồng thứ hai cho buổi demo: giảng viên rà soát bài sau kỳ thi.
   - Chỉ xét bài **được điểm**: chép một câu sai không đem lại gì nên không tính. Hai bài được coi là một khi giống nhau sau khi bỏ khoảng trắng, chú thích, chữ hoa/thường, giá trị chuỗi và tên bí danh (kể cả tên cột đặt trong `WITH`).
   - Mỗi ca có điểm cộng trừ hiện rõ cho giảng viên: giữ nguyên chú thích mà không ai khác viết (+2), đổi hướng đột ngột sang đúng bài của người đã đúng trước (+2), cách viết hiếm trong số người giải đúng (+1/+2), câu lệnh dài (+1/+2), cùng IP hoặc từng nộp chung một câu sai (+1); trùng lời giải mẫu (−2), lời giải phổ biến (−3), câu lệnh rất ngắn (−2). Từ 4 điểm là nghi vấn cao, từ 2 điểm là cần xem.
   - Trang gồm danh sách ca, sổ điểm, diễn biến các lần nộp (ai nộp, đúng/sai, giống bài trùng bao nhiêu phần trăm, cách nhau bao lâu) và hai câu lệnh đặt cạnh nhau. Giảng viên đánh dấu "Cần gặp sinh viên" hoặc "Không vấn đề".
   - Dữ liệu demo: `python scripts/seed_demo.py --copy-case --skip-class` tạo một ca chép bài thật ở đề QLGV-05 (nộp qua API, chấm trên SQL Server). Trên máy, kỳ thi `it004-thuc-hanh-demo` có đúng 1 ca nghi vấn cao, 5 ca trùng lời giải mẫu xếp thấp.
   - Giới hạn: kết luận của giảng viên mới lưu trên trình duyệt; chưa bắt được bài chép có sửa logic (đổi thứ tự cột, thêm điều kiện) vì chỉ so khớp sau khi chuẩn hoá.
+- **Ôn thi lý thuyết** (KVi, nhánh `onthi/thu-vien`, sắp mở PR): trang `/on-thi` cho sinh viên ôn đại số quan hệ và phụ thuộc hàm.
+  - **Đã xong:**
+    - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
+    - Thư viện phụ thuộc hàm: `frontend/src/lib/fd.ts`. Có bao đóng, khoá, dạng chuẩn, phủ tối thiểu, sinh đề theo số (seed) và chấm đáp án.
+    - Trang `/on-thi`:
+      - phần đại số quan hệ có sân tập, 7 đề và nộp bài chấm thật trên SQL Server;
+      - phần phụ thuộc hàm có 4 dạng bài, tự nhập đề và xem lời giải từng bước.
+    - 7 đề đại số quan hệ trên QLGV (`qlgv-ds01` … `qlgv-ds07`, tag `dai-so-quan-he`). Trang Làm bài của các đề này có link sang `/on-thi`.
+  - **Đã kiểm tra trên máy:**
+    - `check_problem_bank.py` đạt cả 7 đề.
+    - Nộp 28 trường hợp bằng `sv_demo_01`, kết quả đều đúng như dự kiến, gồm: không dùng phép gán, chuỗi 63 phép gán, phép chia, outer join, các phép sai cố ý.
+    - Bài quá 64 KB bị giao diện chặn trước khi gửi.
+    - `npm test` và typecheck đạt.
 - **Triển khai:** giao diện <https://sqljudge-98ne.vercel.app> (Vercel, tài khoản KVi, chỉ deploy nhánh `main`; chỉ giữ một project Vercel). Server <https://sqljudge.onrender.com> (Render, tài khoản Huy), `/ready` báo Neon và Azure SQL đều sẵn sàng. **Ngày 11/12 server trên Render vẫn chạy code trước 7/12** (13 đề, chưa có API lớp học), tức chưa có các PR #47–#50; cần deploy lại `main` trước demo.
 - **GitHub:** không bật branch protection (repo private ở gói Free không hỗ trợ, [#42](https://github.com/khanh-vi/sqljudge/issues/42)). Nhóm giữ quy ước: mọi thay đổi vào `main` qua PR.
 
@@ -32,15 +45,20 @@ Việc còn lại trước demo 14/12:
 
 | Người | Việc | Issue |
 | --- | --- | --- |
-| Huy | Deploy `main` mới nhất lên Render và tìm lý do Render không tự deploy khi merge; sau deploy phải thấy 20 đề | |
+| KVi | Mở PR Ôn thi (`onthi/thu-vien`, đã merge `main` vào) | |
+| Huy | Review PR Ôn thi; deploy `main` mới nhất lên Render và tìm lý do Render không tự deploy khi merge; sau deploy phải thấy 27 đề | [#53](https://github.com/khanh-vi/sqljudge/issues/53) |
+| Huy | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai, chạy lại `check_problem_bank.py` cho mọi đề QLGV | [#54](https://github.com/khanh-vi/sqljudge/issues/54) |
 | Huy | Kiểm chứng hạn mức miễn phí Azure SQL (metric "Free amount remaining") | |
 | Trí | Kiểm tra bản nhóm trên mạng sau khi deploy: đăng nhập, nộp T-SQL, `test_persistence.py` trên `sqljudge.onrender.com`; sửa [trien-khai.md](docs/trien-khai.md) ghi đúng bản nhóm | [#31](https://github.com/khanh-vi/sqljudge/issues/31) |
 | Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
-| KVi | Commit trang Bài làm giống nhau, mở PR, merge sau khi CI xanh | |
-| Huy | Review PR Bài làm giống nhau (có sửa `crates/fulgor-ast`: thêm `similarity.rs`) | |
+| Trí | Lưu kết quả và bộ đề cố định cho phần phụ thuộc hàm (cần API); làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
+| Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
 | KVi | Sau khi Render chạy bản mới: chạy `seed_demo.py --copy-case` lên bản trên mạng để có ca nghi vấn cao khi demo | |
-| KVi | Thêm luồng "giảng viên rà soát bài giống nhau" vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
+| KVi | Sau khi deploy: thử lại `/on-thi` trên bản trên mạng (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | |
+| KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
+| KVi | Thêm luồng "giảng viên rà soát bài giống nhau" và luồng Ôn thi vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
 | KVi | Chạy danh sách kiểm tra trên bản trên mạng, dùng làm trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
+| Cả nhóm | Chốt có làm vẽ sơ đồ ER hay không (mặc định chưa làm đợt này) | |
 
 ## Phân công
 

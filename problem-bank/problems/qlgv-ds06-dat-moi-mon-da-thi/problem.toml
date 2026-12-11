@@ -1,0 +1,7 @@
+code = "QLGV-DS06"
+title = "Thi đạt tất cả các môn đã tổ chức thi"
+environment = "qlgv"
+difficulty = "hard"
+mode = "query"
+tags = ["dai-so-quan-he", "division"]
+source = "Ôn thi: phép chia"

@@ -1,0 +1,7 @@
+code = "QLGV-DS05"
+title = "Số học viên dự thi mỗi môn"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "group-by"]
+source = "Ôn thi: hàm gom nhóm ℑ"

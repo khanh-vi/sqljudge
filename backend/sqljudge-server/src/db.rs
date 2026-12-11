@@ -179,6 +179,8 @@ pub(crate) fn tag_display_name(slug: &str) -> String {
         "window" => "Window Functions",
         "union" => "UNION",
         "division" => "Relational Division",
+        "except" => "EXCEPT",
+        "dai-so-quan-he" => "Đại số quan hệ",
         "insert" => "INSERT",
         "update" => "UPDATE",
         "delete" => "DELETE",

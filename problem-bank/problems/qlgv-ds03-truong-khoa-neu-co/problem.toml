@@ -1,0 +1,7 @@
+code = "QLGV-DS03"
+title = "Các khoa và trưởng khoa (nếu có)"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "join", "null"]
+source = "Ôn thi: phép kết ngoài"
