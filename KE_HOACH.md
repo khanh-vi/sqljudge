@@ -68,6 +68,11 @@ Việc còn lại trước demo 14/12:
 | Trí | Tạo kỳ thi: bỏ ô giả (bài giống nhau, hỏi đáp), mật khẩu có dấu cách, mã lớp phân biệt hoa thường, chặn kỳ thi đã qua, lỗi 500 khi quá dài | [#74](https://github.com/khanh-vi/sqljudge/issues/74) |
 | Thịnh, Trí | Lớp học: vào lớp bằng mã mời thay vì mã lớp đoán được; chỉ giáo viên của lớp mới gắn kỳ thi vào lớp đó | [#75](https://github.com/khanh-vi/sqljudge/issues/75) |
 | Thịnh | Lớp học: thêm sửa/xoá lớp và bài tập; học kỳ dài báo lỗi 500; chặn giao bài quá hạn | [#76](https://github.com/khanh-vi/sqljudge/issues/76) |
+| Trí | Ẩn bài nộp trong kỳ thi chưa kết thúc (hiện ai cũng xem được kết quả, kể cả chưa đăng nhập, nên đóng băng bảng xếp hạng vô tác dụng) | [#79](https://github.com/khanh-vi/sqljudge/issues/79) |
+| Trí | Kỳ thi đã kết thúc: nộp bài tính như luyện tập hoặc tắt nút nộp, đừng ghi "không tính điểm" rồi chặn 403 | [#80](https://github.com/khanh-vi/sqljudge/issues/80) |
+| Huy | Trang làm bài kẹt ở "Đang chấm": server subscribe trước khi đọc DB, giao diện hỏi lại kết quả khi SSE lỗi | [#81](https://github.com/khanh-vi/sqljudge/issues/81) |
+| Huy | Khởi động lại server thì chấm lại hoặc đánh dấu lỗi các bài còn `Pending`/`Judging` | [#82](https://github.com/khanh-vi/sqljudge/issues/82) |
+| Huy | Làm bài: Việt hoá thông báo lỗi, bỏ token khỏi URL luồng SSE, hiện điểm server trả về | [#83](https://github.com/khanh-vi/sqljudge/issues/83) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
 | Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
