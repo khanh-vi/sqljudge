@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Inbox, List, LogIn, LogOut, Moon, Plus, Settings, Sun, Trophy, User, UserPlus, Users, Award } from 'lucide-react';
+import { Inbox, List, LogIn, LogOut, Moon, Plus, Settings, Sun, Trophy, User, UserPlus, Users, Award, GraduationCap } from 'lucide-react';
 import type { UserRole } from '@/types/fulgor';
 import { setStoredUserRole } from '@/services/auth-role';
 import { clearAuthSession, isLiveApiMode } from '@/services/auth-session';
@@ -29,6 +29,7 @@ const NAV = [
   { href: '/problems', label: 'Luyện tập', icon: List, tone: 'emerald' },
   { href: '/contests', label: 'Kỳ thi', icon: Trophy, tone: 'amber' },
   { href: '/classes', label: 'Lớp học', icon: Users, tone: 'blue' },
+  { href: '/on-thi', label: 'Ôn thi', icon: GraduationCap, tone: 'violet' },
 ];
 
 const PREVIEW_ROLES: UserRole[] = ['member', 'subadmin', 'admin'];

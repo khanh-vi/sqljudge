@@ -185,6 +185,11 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           {tab === 'statement' ? (
             <>
               <Markdown source={problem.statement_md} />
+              {problem.tags.some((t) => t.slug === 'dai-so-quan-he') && (
+                <p className="small">
+                  <Link href={`/on-thi?de=${problem.slug}`}>Làm đề này bằng đại số quan hệ ở trang Ôn thi →</Link>
+                </p>
+              )}
               {problem.forbidden_ast_keywords.length > 0 && (
                 <p className="small muted">Không được dùng: {problem.forbidden_ast_keywords.map((k) => <code key={k} style={{ marginRight: '.3rem' }}>{k}</code>)}</p>
               )}
