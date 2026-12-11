@@ -29,6 +29,12 @@ pub struct CreateClassRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct UpdateClassRequest {
+    pub name: String,
+    pub semester: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct JoinClassRequest {
     #[serde(alias = "invite_code")]
     pub code: String,
@@ -113,7 +119,7 @@ async fn require_gradebook_instructor(
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{target}' not found."),
+            format!("Không tìm thấy lớp '{target}'."),
         ));
     };
     let class_id = cls.id;
@@ -124,10 +130,79 @@ async fn require_gradebook_instructor(
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
-            "Only the class instructor or an administrator can access this class gradebook.",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xem hoặc xuất bảng điểm lớp này.",
         ));
     }
     Ok(())
+}
+
+fn validate_class_name_and_semester(name: &str, semester: &str) -> Result<(), ApiError> {
+    if name.is_empty() || name.chars().count() > 255 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CLASS_NAME",
+            "Tên lớp phải từ 1 đến 255 ký tự.",
+        ));
+    }
+    if semester.is_empty() || semester.chars().count() > 30 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_CLASS_SEMESTER",
+            "Học kỳ phải từ 1 đến 30 ký tự.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_assignment_payload(
+    payload: &CreateAssignmentRequest,
+    require_future_deadline: bool,
+) -> Result<(String, Option<String>, DateTime<Utc>), ApiError> {
+    let title = payload.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 255 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ASSIGNMENT_INPUT",
+            "Tiêu đề bài tập phải từ 1 đến 255 ký tự.",
+        ));
+    }
+    if payload.problem_ids.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ASSIGNMENT_INPUT",
+            "Vui lòng chọn ít nhất 1 đề bài cho bài tập.",
+        ));
+    }
+    if !(0..=100).contains(&payload.late_penalty_pct) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_LATE_PENALTY",
+            "Tỷ lệ trừ điểm nộp muộn phải nằm trong khoảng 0 đến 100%.",
+        ));
+    }
+    let deadline = DateTime::parse_from_rfc3339(payload.deadline.trim())
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DEADLINE",
+                "Hạn nộp không đúng định dạng thời gian hợp lệ (RFC3339).",
+            )
+        })?;
+    if require_future_deadline && deadline <= Utc::now() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DEADLINE",
+            "Hạn nộp bài tập phải nằm ở thời điểm trong tương lai.",
+        ));
+    }
+    let desc = payload
+        .description_md
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((title, desc, deadline))
 }
 
 fn enrich_in_memory_classroom(
@@ -357,12 +432,12 @@ pub async fn get_class_detail(
             ClassAccessResult::NotFound => Err(api_error(
                 StatusCode::NOT_FOUND,
                 "CLASS_NOT_FOUND",
-                format!("Class '{code}' not found."),
+                format!("Không tìm thấy lớp '{code}'."),
             )),
             ClassAccessResult::Forbidden => Err(api_error(
                 StatusCode::FORBIDDEN,
                 "CLASS_ACCESS_DENIED",
-                "You must join this class to view its details.",
+                "Bạn cần tham gia lớp này để xem chi tiết.",
             )),
             ClassAccessResult::Allowed(dto) => Ok(Json(dto)),
         };
@@ -377,7 +452,7 @@ pub async fn get_class_detail(
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{code}' not found."),
+            format!("Không tìm thấy lớp '{code}'."),
         ));
     };
     drop(classes);
@@ -394,7 +469,7 @@ pub async fn get_class_detail(
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "CLASS_ACCESS_DENIED",
-            "You must join this class to view its details.",
+            "Bạn cần tham gia lớp này để xem chi tiết.",
         ));
     }
 
@@ -412,7 +487,7 @@ pub async fn create_class(
     let semester = payload.semester.trim().to_string();
 
     if code.is_empty()
-        || code.len() > 50
+        || code.chars().count() > 50
         || !code
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
@@ -420,16 +495,10 @@ pub async fn create_class(
         return Err(api_error(
             StatusCode::BAD_REQUEST,
             "INVALID_CLASS_CODE",
-            "Class code must be 1-50 characters using letters, digits, '.', '-', or '_'.",
+            "Mã lớp phải từ 1 đến 50 ký tự, chỉ gồm chữ cái không dấu, chữ số, dấu '.', '-' hoặc '_'.",
         ));
     }
-    if name.is_empty() || semester.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_CLASS_INPUT",
-            "Class name and semester are required.",
-        ));
-    }
+    validate_class_name_and_semester(&name, &semester)?;
 
     let requested_instructor = payload
         .instructor_username
@@ -443,7 +512,7 @@ pub async fn create_class(
                 return Err(api_error(
                     StatusCode::FORBIDDEN,
                     "FORBIDDEN",
-                    "Only admins can assign a different instructor.",
+                    "Chỉ quản trị viên mới được gán giảng viên khác cho lớp.",
                 ));
             }
             db.find_instructor_id_by_username(uname)
@@ -453,7 +522,7 @@ pub async fn create_class(
                     api_error(
                         StatusCode::BAD_REQUEST,
                         "INVALID_INSTRUCTOR",
-                        format!("Instructor '{uname}' not found or lacks instructor role."),
+                        format!("Không tìm thấy giảng viên '{uname}' hoặc tài khoản không có quyền giảng viên."),
                     )
                 })?
         } else {
@@ -475,7 +544,7 @@ pub async fn create_class(
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
-                "Only admins can assign a different instructor.",
+                "Chỉ quản trị viên mới được gán giảng viên khác cho lớp.",
             ));
         }
         let users = read_lock(&state.users);
@@ -489,7 +558,7 @@ pub async fn create_class(
                 api_error(
                     StatusCode::BAD_REQUEST,
                     "INVALID_INSTRUCTOR",
-                    format!("Instructor '{uname}' not found or lacks instructor role."),
+                    format!("Không tìm thấy giảng viên '{uname}' hoặc tài khoản không có quyền giảng viên."),
                 )
             })?
     } else {
@@ -501,7 +570,7 @@ pub async fn create_class(
         return Err(api_error(
             StatusCode::CONFLICT,
             "CLASS_CODE_EXISTS",
-            format!("Class code '{code}' already exists."),
+            format!("Mã lớp '{code}' đã tồn tại."),
         ));
     }
 
@@ -539,6 +608,118 @@ pub async fn create_class(
     let mut dto = stored;
     dto.invite_code = Some(invite_code);
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// PUT /api/v1/classes/:code — update classroom name and semester (class instructor or Admin only).
+pub async fn update_class(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(class_code): Path<String>,
+    Json(payload): Json<UpdateClassRequest>,
+) -> Result<Json<ClassroomDto>, ApiError> {
+    let name = payload.name.trim().to_string();
+    let semester = payload.semester.trim().to_string();
+    validate_class_name_and_semester(&name, &semester)?;
+
+    if let Some(ref db) = state.db {
+        return match db
+            .update_class(&class_code, &name, &semester, subadmin.0.id, subadmin.0.role)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(dto) => Ok(Json(dto)),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let mut classes = write_lock(&state.classes);
+    let Some(cls) = classes
+        .iter_mut()
+        .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        ));
+    };
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&cls.id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được chỉnh sửa lớp này.",
+        ));
+    }
+    drop(instructors);
+
+    cls.name = name;
+    cls.semester = semester;
+    let updated = cls.clone();
+    drop(classes);
+
+    Ok(Json(enrich_in_memory_classroom(
+        &state,
+        updated,
+        subadmin.0.id,
+        subadmin.0.role,
+    )))
+}
+
+/// DELETE /api/v1/classes/:code — archive/delete a classroom (class instructor or Admin only).
+pub async fn delete_class(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(class_code): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(ref db) = state.db {
+        return match db
+            .archive_class(&class_code, subadmin.0.id, subadmin.0.role)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(()) => Ok(Json(serde_json::json!({
+                "success": true,
+                "message": format!("Đã xoá lớp '{class_code}'.")
+            }))),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let mut classes = write_lock(&state.classes);
+    let Some(pos) = classes
+        .iter()
+        .position(|c| c.code.eq_ignore_ascii_case(&class_code))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        ));
+    };
+    let class_id = classes[pos].id;
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&class_id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá lớp này.",
+        ));
+    }
+    drop(instructors);
+
+    classes.remove(pos);
+    drop(classes);
+    write_lock(&state.class_members).retain(|(cid, _)| *cid != class_id);
+    write_lock(&state.class_instructors).remove(&class_id);
+    write_lock(&state.class_invite_codes).remove(&class_id);
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "message": format!("Đã xoá lớp '{class_code}'.")
+    })))
 }
 
 /// POST /api/v1/classes/:code/invite-code/regenerate — rotate the class invite code (instructor or Admin only).
@@ -665,44 +846,7 @@ pub async fn create_assignment(
     Path(class_code): Path<String>,
     Json(payload): Json<CreateAssignmentRequest>,
 ) -> Result<(StatusCode, Json<ClassroomAssignmentDto>), ApiError> {
-    let title = payload.title.trim();
-    if title.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ASSIGNMENT_INPUT",
-            "Assignment title is required.",
-        ));
-    }
-    if payload.problem_ids.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ASSIGNMENT_INPUT",
-            "Select at least one problem for the assignment.",
-        ));
-    }
-    if !(0..=100).contains(&payload.late_penalty_pct) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_LATE_PENALTY",
-            "late_penalty_pct must be between 0 and 100.",
-        ));
-    }
-
-    let deadline = DateTime::parse_from_rfc3339(payload.deadline.trim())
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|_| {
-            api_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_DEADLINE",
-                "deadline must be a valid RFC3339 timestamp.",
-            )
-        })?;
-
-    let desc = payload
-        .description_md
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let (title, desc, deadline) = validate_assignment_payload(&payload, true)?;
 
     if let Some(ref db) = state.db {
         return match db
@@ -710,8 +854,8 @@ pub async fn create_assignment(
                 &class_code,
                 subadmin.0.id,
                 subadmin.0.role,
-                title,
-                desc,
+                &title,
+                desc.as_deref(),
                 deadline,
                 payload.allow_late,
                 payload.late_penalty_pct,
@@ -733,7 +877,7 @@ pub async fn create_assignment(
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{class_code}' not found."),
+            format!("Không tìm thấy lớp '{class_code}'."),
         ));
     };
 
@@ -742,7 +886,7 @@ pub async fn create_assignment(
         return Err(api_error(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
-            "Only the class instructor or an administrator can create assignments.",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được giao bài tập.",
         ));
     }
     drop(instructors);
@@ -758,7 +902,7 @@ pub async fn create_assignment(
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "PROBLEM_NOT_FOUND",
-                format!("Problem ID {pid} does not exist."),
+                format!("Đề bài ID {pid} không tồn tại."),
             ));
         };
         attached.push(AssignmentProblemDto {
@@ -783,16 +927,192 @@ pub async fn create_assignment(
         + 1;
     let dto = ClassroomAssignmentDto {
         id: next_aid,
-        title: title.to_string(),
-        description_md: desc.map(str::to_string),
+        title,
+        description_md: desc,
         deadline: deadline.to_rfc3339(),
         problem_count: i32::try_from(attached.len()).unwrap_or(0),
         allow_late: payload.allow_late,
-        late_penalty_pct: payload.late_penalty_pct,
+        late_penalty_pct: if payload.allow_late {
+            payload.late_penalty_pct
+        } else {
+            0
+        },
         problems: attached,
     };
     cls.assignments.push(dto.clone());
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// PUT /api/v1/classes/:code/assignments/:assignment_id — update an assignment (instructor or Admin only).
+pub async fn update_assignment(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path((class_code, assignment_id)): Path<(String, i64)>,
+    Json(payload): Json<CreateAssignmentRequest>,
+) -> Result<Json<ClassroomAssignmentDto>, ApiError> {
+    let (title, desc, deadline) = validate_assignment_payload(&payload, false)?;
+
+    if let Some(ref db) = state.db {
+        return match db
+            .update_class_assignment(
+                &class_code,
+                assignment_id,
+                subadmin.0.id,
+                subadmin.0.role,
+                &title,
+                desc.as_deref(),
+                deadline,
+                payload.allow_late,
+                payload.late_penalty_pct,
+                &payload.problem_ids,
+            )
+            .await
+            .map_err(db_err)?
+        {
+            Ok(dto) => Ok(Json(dto)),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let mut classes = write_lock(&state.classes);
+    let Some(cls) = classes
+        .iter_mut()
+        .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        ));
+    };
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&cls.id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập.",
+        ));
+    }
+    drop(instructors);
+
+    let Some(existing_assignment) = cls.assignments.iter_mut().find(|a| a.id == assignment_id)
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "ASSIGNMENT_NOT_FOUND",
+            format!("Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."),
+        ));
+    };
+
+    let current_deadline = DateTime::parse_from_rfc3339(&existing_assignment.deadline)
+        .map(|d| d.with_timezone(&Utc))
+        .ok();
+    if current_deadline != Some(deadline) && deadline <= Utc::now() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DEADLINE",
+            "Hạn nộp mới của bài tập phải nằm ở thời điểm trong tương lai.",
+        ));
+    }
+
+    let problems_map = read_lock(&state.problems);
+    let mut attached = Vec::new();
+    let mut seen = HashSet::new();
+    for pid in &payload.problem_ids {
+        if !seen.insert(*pid) {
+            continue;
+        }
+        let Some(p) = problems_map.values().find(|rec| rec.id == *pid) else {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "PROBLEM_NOT_FOUND",
+                format!("Đề bài ID {pid} không tồn tại."),
+            ));
+        };
+        attached.push(AssignmentProblemDto {
+            problem_id: p.id,
+            code: p.code.clone(),
+            slug: p.slug.clone(),
+            title: p.title.clone(),
+            difficulty: p.difficulty.clone(),
+            points: 100,
+            is_solved: false,
+            is_late_solved: false,
+        });
+    }
+    drop(problems_map);
+
+    existing_assignment.title = title;
+    existing_assignment.description_md = desc;
+    existing_assignment.deadline = deadline.to_rfc3339();
+    existing_assignment.allow_late = payload.allow_late;
+    existing_assignment.late_penalty_pct = if payload.allow_late {
+        payload.late_penalty_pct
+    } else {
+        0
+    };
+    existing_assignment.problem_count = i32::try_from(attached.len()).unwrap_or(0);
+    existing_assignment.problems = attached;
+
+    Ok(Json(existing_assignment.clone()))
+}
+
+/// DELETE /api/v1/classes/:code/assignments/:assignment_id — delete an assignment (instructor or Admin only).
+pub async fn delete_assignment(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path((class_code, assignment_id)): Path<(String, i64)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Some(ref db) = state.db {
+        return match db
+            .delete_class_assignment(&class_code, assignment_id, subadmin.0.id, subadmin.0.role)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(()) => Ok(Json(serde_json::json!({
+                "success": true,
+                "message": "Đã xoá bài tập khỏi lớp."
+            }))),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let mut classes = write_lock(&state.classes);
+    let Some(cls) = classes
+        .iter_mut()
+        .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+    else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        ));
+    };
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&cls.id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập.",
+        ));
+    }
+    drop(instructors);
+
+    let before = cls.assignments.len();
+    cls.assignments.retain(|a| a.id != assignment_id);
+    if cls.assignments.len() == before {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "ASSIGNMENT_NOT_FOUND",
+            format!("Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."),
+        ));
+    }
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "message": "Đã xoá bài tập khỏi lớp."
+    })))
 }
 
 /// GET /api/v1/classes/:code/grades — class gradebook (class instructor/Admin sees all; enrolled Member sees own row).
@@ -819,14 +1139,14 @@ pub async fn get_class_grades(
                     return Err(api_error(
                         StatusCode::NOT_FOUND,
                         "CLASS_NOT_FOUND",
-                        format!("Class '{class_code}' not found."),
+                        format!("Không tìm thấy lớp '{class_code}'."),
                     ));
                 }
                 ClassAccessResult::Forbidden => {
                     return Err(api_error(
                         StatusCode::FORBIDDEN,
                         "CLASS_ACCESS_DENIED",
-                        "You must join this class to view your grades.",
+                        "Bạn cần tham gia lớp này để xem bảng điểm của mình.",
                     ));
                 }
                 ClassAccessResult::Allowed(_) => {}
@@ -841,7 +1161,7 @@ pub async fn get_class_grades(
                 api_error(
                     StatusCode::NOT_FOUND,
                     "CLASS_NOT_FOUND",
-                    format!("Class '{class_code}' not found."),
+                    format!("Không tìm thấy lớp '{class_code}'."),
                 )
             })?;
         return Ok(Json(grades));
@@ -856,7 +1176,7 @@ pub async fn get_class_grades(
             return Err(api_error(
                 StatusCode::NOT_FOUND,
                 "CLASS_NOT_FOUND",
-                format!("Class '{class_code}' not found."),
+                format!("Không tìm thấy lớp '{class_code}'."),
             ));
         };
         let members = read_lock(&state.class_members);
@@ -864,7 +1184,7 @@ pub async fn get_class_grades(
             return Err(api_error(
                 StatusCode::FORBIDDEN,
                 "CLASS_ACCESS_DENIED",
-                "You must join this class to view your grades.",
+                "Bạn cần tham gia lớp này để xem bảng điểm của mình.",
             ));
         }
     }
@@ -873,7 +1193,7 @@ pub async fn get_class_grades(
         api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{class_code}' not found."),
+            format!("Không tìm thấy lớp '{class_code}'."),
         )
     })?;
     Ok(Json(grades))
@@ -898,7 +1218,7 @@ pub async fn export_class_gradebook(
         api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{class_id_or_code}' not found."),
+            format!("Không tìm thấy lớp '{class_id_or_code}'."),
         )
     })?;
 

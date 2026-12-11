@@ -1282,7 +1282,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         }
     }
 
-    let app = create_app(state);
+    let app = create_app(state.clone());
 
     // 1. Member cannot create a classroom -> 403
     let create_payload = serde_json::json!({
@@ -1391,7 +1391,8 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .unwrap();
     assert_eq!(join_ok.status(), StatusCode::OK);
 
-    // 4. Create 3 assignments covering on-time, late-with-20%-penalty, and late-disallowed
+    // 4. Create 3 assignments with future deadlines, then shift Lab 2 & Lab 3 deadlines
+    // into the past to verify on-time, late-with-20%-penalty, and late-disallowed grading (#76).
     let now = chrono::Utc::now();
     let assignments = vec![
         serde_json::json!({
@@ -1403,14 +1404,14 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         }),
         serde_json::json!({
             "title": "Lab 2 (Late 20% penalty)",
-            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
             "allow_late": true,
             "late_penalty_pct": 20,
             "problem_ids": [2]
         }),
         serde_json::json!({
             "title": "Lab 3 (Closed)",
-            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
             "allow_late": false,
             "late_penalty_pct": 0,
             "problem_ids": [3]
@@ -1431,6 +1432,20 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    // Move Lab 2 & Lab 3 deadlines to 1 hour ago so the seeded submissions at `now` are late
+    {
+        let mut classes = sqljudge_server::state::write_lock(&state.classes);
+        if let Some(cls) = classes.iter_mut().find(|c| c.code == "IS201.P11") {
+            let past = (now - chrono::Duration::hours(1)).to_rfc3339();
+            if let Some(a2) = cls.assignments.iter_mut().find(|a| a.title.starts_with("Lab 2")) {
+                a2.deadline = past.clone();
+            }
+            if let Some(a3) = cls.assignments.iter_mut().find(|a| a.title.starts_with("Lab 3")) {
+                a3.deadline = past;
+            }
+        }
     }
 
     // 5. Verify grade calculation: (100 + 80 + 0) / 300 * 10 = 6.0, solved_problems = 2/3
@@ -1640,6 +1655,174 @@ async fn class_invite_code_regeneration_and_contest_class_ownership() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn class_and_assignment_crud_length_limits_and_past_deadline_guard() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+
+    // 1. Semester > 30 chars rejected with 400 (instead of DB 500)
+    let (status, err_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.CRUD",
+            "name": "Lop CRUD",
+            "semester": "A".repeat(31)
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err_json["message"].as_str().unwrap().contains("Học kỳ"));
+
+    // 2. Create class successfully
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.CRUD",
+            "name": "Lop CRUD",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 3. Past deadline assignment (year 2020) rejected with 400
+    let (status, err_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CRUD/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab qua khu",
+            "deadline": "2020-01-01T00:00:00Z",
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err_json["message"].as_str().unwrap().contains("Hạn nộp"));
+
+    // 4. Create future assignment -> 201
+    let future_deadline = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+    let (status, created_assign) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CRUD/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 1",
+            "deadline": future_deadline,
+            "allow_late": true,
+            "late_penalty_pct": 10,
+            "problem_ids": [1]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let assign_id = created_assign["id"].as_i64().unwrap();
+
+    // 5. Other teacher cannot edit class or assignment -> 403
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_b,
+        Some(serde_json::json!({
+            "name": "Hack",
+            "semester": "HK2-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 6. Owner updates class -> 200
+    let (status, updated_cls) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        Some(serde_json::json!({
+            "name": "Lop CRUD Updated",
+            "semester": "HK2-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_cls["name"], "Lop CRUD Updated");
+    assert_eq!(updated_cls["semester"], "HK2-2026");
+
+    // 7. Owner updates assignment -> 200
+    let later_deadline = (chrono::Utc::now() + chrono::Duration::days(10)).to_rfc3339();
+    let (status, updated_assign) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/classes/IS201.CRUD/assignments/{assign_id}"),
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 1 Edited",
+            "deadline": later_deadline,
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1, 2]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_assign["title"], "Lab 1 Edited");
+    assert_eq!(updated_assign["problem_count"], 2);
+
+    // 8. Owner deletes assignment -> 200
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/classes/IS201.CRUD/assignments/{assign_id}"),
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, cls_after_del_assign) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cls_after_del_assign["assignments"].as_array().unwrap().len(), 0);
+
+    // 9. Owner deletes class -> 200, then GET returns 404
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

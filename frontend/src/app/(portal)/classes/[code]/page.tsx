@@ -2,9 +2,9 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { Check, Clock, Download, Plus, RefreshCw, Users } from 'lucide-react';
-import type { Classroom, Problem, StudentGrade } from '@/types/fulgor';
+import { useParams, useRouter } from 'next/navigation';
+import { Check, Clock, Download, Pencil, Plus, RefreshCw, Trash2, Users } from 'lucide-react';
+import type { Classroom, ClassroomAssignment, Problem, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
 import {
@@ -33,6 +33,7 @@ interface LoadedClassState {
 
 export default function ClassDetailPage() {
   const { code: raw } = useParams<{ code: string }>();
+  const router = useRouter();
   const code = decodeURIComponent(raw);
   const provider = getDataProvider();
   const role = useRole();
@@ -61,8 +62,18 @@ export default function ClassDetailPage() {
   const [exporting, setExporting] = React.useState(false);
   const [actionMsg, setActionMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
 
-  // Form giao bài tập (giáo viên / admin)
+  // Sửa / Xoá lớp học (giáo viên / admin)
+  const [showEditClass, setShowEditClass] = React.useState(false);
+  const [editClassName, setEditClassName] = React.useState('');
+  const [editClassSemester, setEditClassSemester] = React.useState('');
+  const [savingClass, setSavingClass] = React.useState(false);
+  const [deletingClass, setDeletingClass] = React.useState(false);
+  const [editClassError, setEditClassError] = React.useState<string | null>(null);
+
+  // Form giao / sửa bài tập (giáo viên / admin)
   const [showAssignForm, setShowAssignForm] = React.useState(false);
+  const [editingAssignmentId, setEditingAssignmentId] = React.useState<number | null>(null);
+  const [originalEditDeadline, setOriginalEditDeadline] = React.useState<string>('');
   const [assignTitle, setAssignTitle] = React.useState('');
   const [assignDesc, setAssignDesc] = React.useState('');
   const [assignDeadline, setAssignDeadline] = React.useState('');
@@ -72,6 +83,7 @@ export default function ClassDetailPage() {
   const [availableProblems, setAvailableProblems] = React.useState<Problem[] | null>(null);
   const [loadingProblems, setLoadingProblems] = React.useState(false);
   const [assignSaving, setAssignSaving] = React.useState(false);
+  const [deletingAssignmentId, setDeletingAssignmentId] = React.useState<number | null>(null);
   const [assignError, setAssignError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -202,16 +214,132 @@ export default function ClassDetailPage() {
     setPickedProblemIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleCreateAssignment = async (e: React.FormEvent, cls: Classroom) => {
+  const resetAssignForm = () => {
+    const d = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+    d.setHours(23, 59, 0, 0);
+    setEditingAssignmentId(null);
+    setOriginalEditDeadline('');
+    setAssignTitle('');
+    setAssignDesc('');
+    setAssignDeadline(toLocalInput(d));
+    setAllowLate(true);
+    setLatePenaltyPct(20);
+    setPickedProblemIds([]);
+    setAssignError(null);
+  };
+
+  const openEditClass = (cls: Classroom) => {
+    setEditClassName(cls.name);
+    setEditClassSemester(cls.semester);
+    setEditClassError(null);
+    setShowEditClass((v) => !v);
+  };
+
+  const handleUpdateClass = async (e: React.FormEvent, cls: Classroom) => {
+    e.preventDefault();
+    const name = editClassName.trim();
+    const semester = editClassSemester.trim();
+    if (!name || name.length > 255) {
+      setEditClassError('Tên lớp phải dài từ 1 đến 255 ký tự.');
+      return;
+    }
+    if (!semester || semester.length > 30) {
+      setEditClassError('Học kỳ phải dài từ 1 đến 30 ký tự.');
+      return;
+    }
+    setSavingClass(true);
+    setEditClassError(null);
+    setActionMsg(null);
+    try {
+      await provider.updateClassroom(cls.code, { name, semester });
+      setShowEditClass(false);
+      setActionMsg({ ok: true, text: 'Đã cập nhật thông tin lớp học.' });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setEditClassError(err instanceof Error ? err.message : 'Cập nhật lớp học thất bại.');
+    } finally {
+      setSavingClass(false);
+    }
+  };
+
+  const handleDeleteClass = async (cls: Classroom) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Bạn có chắc muốn xoá lớp "${cls.code} – ${cls.name}"? Lớp sẽ được ẩn khỏi hệ thống.`)
+    ) {
+      return;
+    }
+    setDeletingClass(true);
+    setActionMsg(null);
+    try {
+      await provider.deleteClassroom(cls.code);
+      router.push('/classes');
+    } catch (err) {
+      setActionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Xoá lớp học thất bại.',
+      });
+      setDeletingClass(false);
+    }
+  };
+
+  const openEditAssignment = (assignment: ClassroomAssignment) => {
+    const deadlineDate = new Date(assignment.deadline);
+    const localDeadline = Number.isFinite(deadlineDate.getTime()) ? toLocalInput(deadlineDate) : '';
+    setEditingAssignmentId(assignment.id);
+    setOriginalEditDeadline(localDeadline);
+    setAssignTitle(assignment.title);
+    setAssignDesc(assignment.description_md ?? '');
+    setAssignDeadline(localDeadline);
+    setAllowLate(Boolean(assignment.allow_late));
+    setLatePenaltyPct(assignment.late_penalty_pct ?? 20);
+    setPickedProblemIds((assignment.problems ?? []).map((p) => p.problem_id));
+    setAssignError(null);
+    setShowAssignForm(true);
+  };
+
+  const handleDeleteAssignment = async (cls: Classroom, assignment: ClassroomAssignment) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Bạn có chắc muốn xoá bài tập "${assignment.title}"?`)
+    ) {
+      return;
+    }
+    setDeletingAssignmentId(assignment.id);
+    setActionMsg(null);
+    try {
+      await provider.deleteAssignment(cls.code, assignment.id);
+      if (editingAssignmentId === assignment.id) {
+        resetAssignForm();
+        setShowAssignForm(false);
+      }
+      setActionMsg({ ok: true, text: `Đã xoá bài tập "${assignment.title}".` });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setActionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Xoá bài tập thất bại.',
+      });
+    } finally {
+      setDeletingAssignmentId(null);
+    }
+  };
+
+  const handleSaveAssignment = async (e: React.FormEvent, cls: Classroom) => {
     e.preventDefault();
     const title = assignTitle.trim();
     const deadlineMs = Date.parse(assignDeadline);
-    if (!title) {
-      setAssignError('Nhập tiêu đề bài tập.');
+    if (!title || title.length > 255) {
+      setAssignError('Tiêu đề bài tập phải dài từ 1 đến 255 ký tự.');
       return;
     }
     if (!Number.isFinite(deadlineMs)) {
       setAssignError('Chọn hạn nộp hợp lệ.');
+      return;
+    }
+    const deadlineChanged = editingAssignmentId === null || assignDeadline !== originalEditDeadline;
+    if (deadlineChanged && deadlineMs <= Date.now()) {
+      setAssignError('Hạn nộp bài tập phải ở thời điểm trong tương lai.');
       return;
     }
     if (allowLate && (latePenaltyPct < 0 || latePenaltyPct > 100 || !Number.isFinite(latePenaltyPct))) {
@@ -225,23 +353,33 @@ export default function ClassDetailPage() {
 
     setAssignSaving(true);
     setAssignError(null);
+    const payload = {
+      title,
+      description_md: assignDesc.trim() || undefined,
+      deadline: new Date(deadlineMs).toISOString(),
+      allow_late: allowLate,
+      late_penalty_pct: allowLate ? Math.round(latePenaltyPct) : 0,
+      problem_ids: pickedProblemIds,
+    };
     try {
-      await provider.createAssignment(cls.code, {
-        title,
-        description_md: assignDesc.trim() || undefined,
-        deadline: new Date(deadlineMs).toISOString(),
-        allow_late: allowLate,
-        late_penalty_pct: allowLate ? Math.round(latePenaltyPct) : 0,
-        problem_ids: pickedProblemIds,
-      });
-      setAssignTitle('');
-      setAssignDesc('');
-      setPickedProblemIds([]);
+      if (editingAssignmentId !== null) {
+        await provider.updateAssignment(cls.code, editingAssignmentId, payload);
+        setActionMsg({ ok: true, text: `Đã cập nhật bài tập "${title}".` });
+      } else {
+        await provider.createAssignment(cls.code, payload);
+        setActionMsg({ ok: true, text: `Đã giao bài tập "${title}".` });
+      }
+      resetAssignForm();
       setShowAssignForm(false);
-      setActionMsg({ ok: true, text: `Đã giao bài tập "${title}".` });
       setReloadKey((k) => k + 1);
     } catch (err) {
-      setAssignError(err instanceof Error ? err.message : 'Giao bài tập thất bại.');
+      setAssignError(
+        err instanceof Error
+          ? err.message
+          : editingAssignmentId !== null
+            ? 'Cập nhật bài tập thất bại.'
+            : 'Giao bài tập thất bại.'
+      );
     } finally {
       setAssignSaving(false);
     }
@@ -357,11 +495,31 @@ export default function ClassDetailPage() {
               type="button"
               className="btn btn-primary"
               onClick={() => {
-                setAssignError(null);
-                setShowAssignForm((v) => !v);
+                if (showAssignForm && editingAssignmentId === null) {
+                  setShowAssignForm(false);
+                } else {
+                  resetAssignForm();
+                  setShowAssignForm(true);
+                }
               }}
             >
-              <Plus /> {showAssignForm ? 'Đóng form giao bài' : 'Giao bài tập'}
+              <Plus /> {showAssignForm && editingAssignmentId === null ? 'Đóng form giao bài' : 'Giao bài tập'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openEditClass(cls)}
+            >
+              <Pencil style={{ width: 15, height: 15 }} /> {showEditClass ? 'Đóng sửa lớp' : 'Sửa lớp'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => handleDeleteClass(cls)}
+              disabled={deletingClass}
+              style={{ color: 'var(--bad)' }}
+            >
+              <Trash2 style={{ width: 15, height: 15 }} /> {deletingClass ? 'Đang xoá…' : 'Xoá lớp'}
             </button>
             {grades.length > 0 && (
               <button
@@ -383,14 +541,59 @@ export default function ClassDetailPage() {
         </div>
       )}
 
+      {teacher && showEditClass && (
+        <div className="card" style={{ marginBottom: '1.4rem' }}>
+          <div className="card-head">
+            <h2>Chỉnh sửa thông tin lớp học</h2>
+            <span className="mono muted small">{cls.code}</span>
+          </div>
+          <div className="card-body">
+            <form className="form" onSubmit={(e) => handleUpdateClass(e, cls)}>
+              {editClassError && <div className="msg msg-error">{editClassError}</div>}
+              <div className="form-row">
+                <div className="field">
+                  <label htmlFor="edit_class_name">Tên lớp học</label>
+                  <input
+                    id="edit_class_name"
+                    value={editClassName}
+                    onChange={(e) => setEditClassName(e.target.value)}
+                    maxLength={255}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="edit_class_semester">Học kỳ</label>
+                  <input
+                    id="edit_class_semester"
+                    value={editClassSemester}
+                    onChange={(e) => setEditClassSemester(e.target.value)}
+                    maxLength={30}
+                    required
+                  />
+                  <span className="helptext">Tối đa 30 ký tự.</span>
+                </div>
+              </div>
+              <div className="form-actions">
+                <button type="submit" className="btn btn-primary" disabled={savingClass}>
+                  {savingClass ? 'Đang lưu…' : 'Lưu thay đổi'}
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={() => setShowEditClass(false)}>
+                  Huỷ
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {teacher && showAssignForm && (
         <div className="card" style={{ marginBottom: '1.4rem' }}>
           <div className="card-head">
-            <h2>Giao bài tập mới</h2>
+            <h2>{editingAssignmentId !== null ? 'Chỉnh sửa bài tập' : 'Giao bài tập mới'}</h2>
             <span className="muted small">{pickedProblemIds.length} đề đã chọn</span>
           </div>
           <div className="card-body">
-            <form className="form" onSubmit={(e) => handleCreateAssignment(e, cls)}>
+            <form className="form" onSubmit={(e) => handleSaveAssignment(e, cls)}>
               {assignError && <div className="msg msg-error">{assignError}</div>}
               <div className="form-row">
                 <div className="field">
@@ -399,7 +602,7 @@ export default function ClassDetailPage() {
                     id="assign_title"
                     value={assignTitle}
                     onChange={(e) => setAssignTitle(e.target.value)}
-                    maxLength={200}
+                    maxLength={255}
                     placeholder="Lab 02 - Truy vấn JOIN và GROUP BY"
                     required
                   />
@@ -410,9 +613,11 @@ export default function ClassDetailPage() {
                     id="assign_deadline"
                     type="datetime-local"
                     value={assignDeadline}
+                    min={editingAssignmentId === null ? toLocalInput(new Date()) : undefined}
                     onChange={(e) => setAssignDeadline(e.target.value)}
                     required
                   />
+                  <span className="helptext">Chọn thời điểm trong tương lai để sinh viên có thể nộp bài.</span>
                 </div>
               </div>
 
@@ -486,9 +691,20 @@ export default function ClassDetailPage() {
 
               <div className="form-actions">
                 <button type="submit" className="btn btn-primary" disabled={assignSaving}>
-                  {assignSaving ? 'Đang lưu…' : 'Giao bài tập'}
+                  {assignSaving
+                    ? 'Đang lưu…'
+                    : editingAssignmentId !== null
+                      ? 'Lưu thay đổi'
+                      : 'Giao bài tập'}
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => setShowAssignForm(false)}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    resetAssignForm();
+                    setShowAssignForm(false);
+                  }}
+                >
                   Huỷ
                 </button>
               </div>
@@ -534,6 +750,29 @@ export default function ClassDetailPage() {
                           <span className="badge badge-accent">Nộp muộn (-{a.late_penalty_pct ?? 0}%)</span>
                         ) : (
                           <span className="badge badge-bad">Đã đóng</span>
+                        )}
+                        {teacher && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => openEditAssignment(a)}
+                              title="Chỉnh sửa bài tập"
+                            >
+                              <Pencil style={{ width: 13, height: 13 }} /> Sửa
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => handleDeleteAssignment(cls, a)}
+                              disabled={deletingAssignmentId === a.id}
+                              style={{ color: 'var(--bad)' }}
+                              title="Xoá bài tập"
+                            >
+                              <Trash2 style={{ width: 13, height: 13 }} />{' '}
+                              {deletingAssignmentId === a.id ? 'Đang xoá…' : 'Xoá'}
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>

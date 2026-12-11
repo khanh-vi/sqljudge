@@ -111,6 +111,18 @@ export default function ClassesPage() {
       setCreateError('Nhập đầy đủ mã lớp, tên lớp và học kỳ.');
       return;
     }
+    if (code.length > 50) {
+      setCreateError('Mã lớp chỉ được dài tối đa 50 ký tự.');
+      return;
+    }
+    if (name.length > 255) {
+      setCreateError('Tên lớp chỉ được dài tối đa 255 ký tự.');
+      return;
+    }
+    if (semester.length > 30) {
+      setCreateError('Học kỳ chỉ được dài tối đa 30 ký tự.');
+      return;
+    }
 
     setCreating(true);
     setCreateError(null);
@@ -200,10 +212,11 @@ export default function ClassesPage() {
                     id="create_semester"
                     value={createSemester}
                     onChange={(e) => setCreateSemester(e.target.value)}
-                    maxLength={32}
+                    maxLength={30}
                     placeholder="HK1-2026"
                     required
                   />
+                  <span className="helptext">Tối đa 30 ký tự.</span>
                 </div>
               </div>
               <div className="field">
@@ -212,7 +225,7 @@ export default function ClassesPage() {
                   id="create_name"
                   value={createName}
                   onChange={(e) => setCreateName(e.target.value)}
-                  maxLength={200}
+                  maxLength={255}
                   placeholder="Cơ sở dữ liệu - Nhóm 2"
                   required
                 />

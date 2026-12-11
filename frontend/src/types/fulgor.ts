@@ -350,6 +350,11 @@ export interface CreateClassInput {
   semester: string;
 }
 
+export interface UpdateClassInput {
+  name: string;
+  semester: string;
+}
+
 export interface JoinClassResult {
   success: boolean;
   message: string;

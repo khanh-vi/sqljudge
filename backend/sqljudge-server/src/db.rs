@@ -3077,7 +3077,7 @@ impl Database {
             .get(0);
         if exists {
             return Ok(Err(ClassActionError::Conflict(format!(
-                "Class code '{code}' already exists."
+                "Mã lớp '{code}' đã tồn tại."
             ))));
         }
 
@@ -3112,6 +3112,93 @@ impl Database {
             problem_count: 0,
             assignments: Vec::new(),
         }))
+    }
+
+    pub async fn update_class(
+        &self,
+        class_code: &str,
+        name: &str,
+        semester: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<ClassroomDto, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, code, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let canonical_code: String = r.get(1);
+        let instructor_id: i64 = r.get(2);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được chỉnh sửa lớp này."
+                    .to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET name = $2, semester = $3 WHERE id = $1",
+                &[&class_id, &name, &semester],
+            )
+            .await
+            .map_err(|e| format!("Failed to update class '{canonical_code}': {e}"))?;
+
+        match self
+            .get_class_detail(&canonical_code, actor_id, actor_role)
+            .await?
+        {
+            ClassAccessResult::Allowed(dto) => Ok(Ok(dto)),
+            _ => Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{canonical_code}'."
+            )))),
+        }
+    }
+
+    pub async fn archive_class(
+        &self,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá lớp này.".to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET is_archived = TRUE WHERE id = $1",
+                &[&class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to archive class '{class_code}': {e}"))?;
+        Ok(Ok(()))
     }
 
     pub async fn regenerate_class_invite_code(
@@ -3214,14 +3301,15 @@ impl Database {
 
         let Some(cr) = class_row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code}' not found."
+                "Không tìm thấy lớp '{class_code}'."
             ))));
         };
         let class_id: i64 = cr.get(0);
         let instructor_id: i64 = cr.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can create assignments.".to_string(),
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được giao bài tập."
+                    .to_string(),
             )));
         }
 
@@ -3246,7 +3334,7 @@ impl Database {
         for pid in problem_ids {
             if !problem_meta.contains_key(pid) {
                 return Ok(Err(ClassActionError::BadRequest(format!(
-                    "Problem ID {pid} does not exist."
+                    "Đề bài ID {pid} không tồn tại."
                 ))));
             }
         }
@@ -3316,6 +3404,203 @@ impl Database {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_class_assignment(
+        &self,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+        title: &str,
+        description_md: Option<&str>,
+        deadline: DateTime<Utc>,
+        allow_late: bool,
+        late_penalty_pct: i32,
+        problem_ids: &[i64],
+    ) -> Result<Result<ClassroomAssignmentDto, ClassActionError>, String> {
+        let mut client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment update: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập."
+                    .to_string(),
+            )));
+        }
+
+        let existing = client
+            .query_opt(
+                "SELECT deadline FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup assignment {assignment_id}: {e}"))?;
+        let Some(existing_row) = existing else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        };
+        let current_deadline: DateTime<Utc> = existing_row.get(0);
+        if deadline != current_deadline && deadline <= Utc::now() {
+            return Ok(Err(ClassActionError::BadRequest(
+                "Hạn nộp mới của bài tập phải nằm ở thời điểm trong tương lai.".to_string(),
+            )));
+        }
+
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to start assignment update transaction: {e}"))?;
+
+        let valid_problems = tx
+            .query(
+                "SELECT id, code, slug, title, difficulty::text FROM problems WHERE id = ANY($1)",
+                &[&problem_ids],
+            )
+            .await
+            .map_err(|e| format!("Failed to verify problem_ids: {e}"))?;
+        let mut problem_meta: HashMap<i64, (String, String, String, String)> = HashMap::new();
+        for pr in valid_problems {
+            problem_meta.insert(pr.get(0), (pr.get(1), pr.get(2), pr.get(3), pr.get(4)));
+        }
+        for pid in problem_ids {
+            if !problem_meta.contains_key(pid) {
+                return Ok(Err(ClassActionError::BadRequest(format!(
+                    "Đề bài ID {pid} không tồn tại."
+                ))));
+            }
+        }
+
+        let penalty = if allow_late {
+            late_penalty_pct.clamp(0, 100)
+        } else {
+            0
+        };
+        tx.execute(
+            "UPDATE class_assignments
+             SET title = $3, description_md = $4, deadline = $5, allow_late = $6, late_penalty_pct = $7
+             WHERE id = $1 AND class_id = $2",
+            &[
+                &assignment_id,
+                &class_id,
+                &title,
+                &description_md,
+                &deadline,
+                &allow_late,
+                &penalty,
+            ],
+        )
+        .await
+        .map_err(|e| format!("Failed to update assignment {assignment_id}: {e}"))?;
+
+        tx.execute(
+            "DELETE FROM assignment_problems WHERE assignment_id = $1",
+            &[&assignment_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to clear assignment problems: {e}"))?;
+
+        let mut problems = Vec::with_capacity(problem_ids.len());
+        let mut seen = HashSet::new();
+        for (idx, pid) in problem_ids.iter().enumerate() {
+            if !seen.insert(*pid) {
+                continue;
+            }
+            let sort_order = i32::try_from(idx + 1).unwrap_or(0);
+            tx.execute(
+                "INSERT INTO assignment_problems (assignment_id, problem_id, sort_order, points)
+                 VALUES ($1, $2, $3, 100)",
+                &[&assignment_id, pid, &sort_order],
+            )
+            .await
+            .map_err(|e| format!("Failed to attach problem {pid}: {e}"))?;
+
+            if let Some((code, slug, p_title, difficulty)) = problem_meta.get(pid) {
+                problems.push(AssignmentProblemDto {
+                    problem_id: *pid,
+                    code: code.clone(),
+                    slug: slug.clone(),
+                    title: p_title.clone(),
+                    difficulty: difficulty.clone(),
+                    points: 100,
+                    is_solved: false,
+                    is_late_solved: false,
+                });
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit assignment update transaction: {e}"))?;
+
+        Ok(Ok(ClassroomAssignmentDto {
+            id: assignment_id,
+            title: title.to_string(),
+            description_md: description_md.map(str::to_string),
+            deadline: deadline.to_rfc3339(),
+            problem_count: i32::try_from(problems.len()).unwrap_or(0),
+            allow_late,
+            late_penalty_pct: penalty,
+            problems,
+        }))
+    }
+
+    pub async fn delete_class_assignment(
+        &self,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment delete: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập."
+                    .to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to delete assignment {assignment_id}: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        }
+        Ok(Ok(()))
+    }
+
     /// Ensures the class exists and the actor is either its instructor or an administrator.
     pub async fn check_class_instructor_access(
         &self,
@@ -3334,13 +3619,13 @@ impl Database {
 
         let Some(r) = row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code_or_id}' not found."
+                "Không tìm thấy lớp '{class_code_or_id}'."
             ))));
         };
         let instructor_id: i64 = r.get(0);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can access this class gradebook."
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xem hoặc xuất bảng điểm lớp này."
                     .to_string(),
             )));
         }
