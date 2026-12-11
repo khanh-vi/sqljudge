@@ -74,6 +74,37 @@ STUDENTS = [
     ]),
 ]
 
+# Ca chép bài cho trang "Bài làm giống nhau", đề E (QLGV-05):
+# - thêm hai bạn giải theo lời giải chuẩn, để thấy cách viết nào là phổ biến;
+# - sv_demo_06 giải đúng bằng một cách hiếm gặp (ROW_NUMBER) có chú thích riêng;
+# - sv_demo_03 (đã sai một lần) thử thêm một hướng khác, vẫn sai, rồi nộp lại đúng bài của
+#   sv_demo_06 nhưng đổi chữ thường, xuống dòng và tên bí danh, giữ nguyên chú thích.
+COPY_CASE_LABEL = "E"
+COPY_CASE_STANDARD_SOLVERS = ["sv_demo_02", "sv_demo_05"]
+COPY_CASE_ORIGINAL_USER = "sv_demo_06"
+COPY_CASE_ORIGINAL = """-- danh so lan thi tu moi nhat ve cu, lay dong so 1
+WITH XEP AS (
+    SELECT MAHV, DIEM,
+           ROW_NUMBER() OVER (PARTITION BY MAHV ORDER BY LANTHI DESC) AS STT
+    FROM KETQUATHI
+    WHERE MAMH = 'CSDL'
+)
+SELECT H.MAHV, H.HO, H.TEN, X.DIEM
+FROM XEP X
+JOIN HOCVIEN H ON H.MAHV = X.MAHV
+WHERE X.STT = 1
+"""
+COPY_CASE_COPIER = "sv_demo_03"
+COPY_CASE_COPIER_TRY = "diem-cao-nhat"
+COPY_CASE_COPY = """-- danh so lan thi tu moi nhat ve cu, lay dong so 1
+with XEP as (select mahv, diem, row_number() over (partition by mahv order by lanthi desc) as thutu
+  from ketquathi where mamh = 'CSDL')
+select hv.mahv, hv.ho, hv.ten, x.diem
+from XEP x join hocvien hv on hv.mahv = x.mahv
+where x.thutu = 1;
+"""
+COPY_CASE_GAP_S = 20
+
 FINAL_WAIT_S = 90
 
 
@@ -170,6 +201,38 @@ def wait_verdict(api: Api, token: str, submission_id: int) -> str:
                 return verdict
         time.sleep(1.5)
     return f"{verdict} (hết {FINAL_WAIT_S}s chờ)"
+
+
+def submit_copy_case(
+    api: Api, admin_token: str, tokens: dict[str, str], problem_ids: dict[str, int], contest_id: int
+) -> None:
+    status, report = api.call("GET", f"/api/v1/subadmin/contests/{CONTEST_SLUG}/plagiarism", admin_token)
+    if status == 200 and isinstance(report, dict) and any(
+        c.get("level") == "high" for c in report.get("cases", [])
+    ):
+        print("  Kỳ thi đã có ca nghi vấn cao, không nộp thêm.")
+        return
+    slug = CONTEST_PROBLEMS[COPY_CASE_LABEL]
+    plan = [(u, source_for(slug, "ok"), "Accepted") for u in COPY_CASE_STANDARD_SOLVERS]
+    plan += [
+        (COPY_CASE_ORIGINAL_USER, COPY_CASE_ORIGINAL, "Accepted"),
+        (COPY_CASE_COPIER, source_for(slug, COPY_CASE_COPIER_TRY), "WrongAnswer"),
+        (COPY_CASE_COPIER, COPY_CASE_COPY, "Accepted"),
+    ]
+    for i, (username, source, expected) in enumerate(plan):
+        if i >= len(COPY_CASE_STANDARD_SOLVERS):
+            time.sleep(COPY_CASE_GAP_S)
+        status, data = api.call_retry("POST", "/api/v1/submissions", tokens[username], {
+            "problem_id": problem_ids[COPY_CASE_LABEL],
+            "contest_id": contest_id,
+            "dialect": "mssql",
+            "source_code": source,
+        })
+        if status not in (200, 201, 202) or not isinstance(data, dict):
+            die(f"{username} nộp bài thất bại (HTTP {status}): {data}")
+        verdict = wait_verdict(api, tokens[username], int(data["submission_id"]))
+        mark = "  " if verdict == expected else "!!"
+        print(f"  {mark} {username} {COPY_CASE_LABEL} -> {verdict}")
 
 
 def find_contest(api: Api, token: str) -> dict | None:
@@ -279,6 +342,8 @@ def main() -> None:
                         help="Bỏ qua bước tạo lớp học và bài tập mẫu")
     parser.add_argument("--resubmit", action="store_true",
                         help="Nộp lại toàn bộ bài dù kỳ thi đã có")
+    parser.add_argument("--copy-case", action="store_true",
+                        help="Chỉ nộp thêm ca chép bài nếu kỳ thi chưa có ca nghi vấn cao")
     args = parser.parse_args()
 
     api = Api(args.base_url)
@@ -326,7 +391,9 @@ def main() -> None:
             die(f"{username} không tham gia được kỳ thi (HTTP {status}): {data}")
 
     print("\n=== 4. Bài nộp ===")
-    if already and not args.resubmit:
+    if already and args.copy_case and not args.resubmit:
+        print("  Bỏ qua bài nộp thường (--copy-case).")
+    elif already and not args.resubmit:
         print("  Kỳ thi đã có từ lần chạy trước nên không nộp thêm. Thêm --resubmit để nộp lại.")
     else:
         unexpected = 0
@@ -354,6 +421,12 @@ def main() -> None:
         if unexpected:
             print(f"  [CẢNH BÁO] {unexpected} bài nộp ra kết quả khác dự kiến (đánh dấu !!).")
 
+    print("\n=== 4b. Ca chép bài ===")
+    if already and not (args.resubmit or args.copy_case):
+        print("  Bỏ qua. Thêm --copy-case để nộp thêm ca này vào kỳ thi đã có.")
+    else:
+        submit_copy_case(api, admin_token, tokens, problem_ids, contest_id)
+
     if args.skip_class:
         print("\n=== 5. Lớp học: bỏ qua (--skip-class) ===")
     else:
@@ -362,6 +435,7 @@ def main() -> None:
 
     print("\n=== Xong ===")
     print(f"  Kỳ thi:       /contests/{CONTEST_SLUG}  (bảng xếp hạng: /contests/{CONTEST_SLUG}/standings)")
+    print(f"  Bài giống nhau: /contests/{CONTEST_SLUG}/plagiarism  (đăng nhập admin hoặc giảng viên)")
     print(f"  Lớp học:      /classes/{CLASS_CODE}")
     print(f"  Sinh viên:    sv_demo_01 ... sv_demo_06, mật khẩu {args.student_password}")
 
