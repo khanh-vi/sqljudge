@@ -26,27 +26,12 @@ import type {
   ProblemDraftInput,
   ProblemMode,
   ProblemVerifyResult,
+  Tag,
   WrongSolutionItem,
 } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
-
-const COMMON_TAGS = [
-  'select',
-  'where',
-  'order-by',
-  'distinct',
-  'join',
-  'group-by',
-  'having',
-  'aggregate',
-  'subquery',
-  'null',
-  'not-exists',
-  'update',
-  'date-time',
-];
 
 function buildProblemToml(d: ProblemDraftInput): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -94,6 +79,7 @@ function ProblemEditorInner() {
   const [tab, setTab] = React.useState<'problem' | 'env'>('problem');
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([]);
   const [problems, setProblems] = React.useState<EditableProblemSummary[]>([]);
+  const [catalogTags, setCatalogTags] = React.useState<Tag[]>([]);
   const [loadingInit, setLoadingInit] = React.useState(true);
   const [initError, setInitError] = React.useState<string | null>(null);
 
@@ -193,7 +179,7 @@ function ProblemEditorInner() {
         setEnvironmentSlug(detail.environment_slug);
         setDifficulty(detail.difficulty);
         setMode(detail.mode);
-        setTags(detail.tags);
+        setTags(detail.tags.map((t) => (t === 'date-time' ? 'date' : t)));
         setStrictOrder(detail.strict_order);
         setFloatEpsilon(detail.float_epsilon);
         setTimeLimitMs(detail.time_limit_ms);
@@ -226,11 +212,16 @@ function ProblemEditorInner() {
     let alive = true;
     setLoadingInit(true);
     setInitError(null);
-    Promise.all([provider.getEnvironments(), provider.getEditableProblems()])
-      .then(async ([envs, probs]) => {
+    Promise.all([
+      provider.getEnvironments(),
+      provider.getEditableProblems(),
+      provider.getTags(),
+    ])
+      .then(async ([envs, probs, tagsData]) => {
         if (!alive) return;
         setEnvironments(envs);
         setProblems(probs);
+        setCatalogTags(tagsData);
         const customEnvs = envs.filter((e) => Boolean(e.is_custom));
         if (customEnvs.length > 0) {
           setEnvironmentSlug((prev) =>
@@ -723,12 +714,16 @@ function ProblemEditorInner() {
                 </div>
 
                 <div className="field">
-                  <span className="label">Chủ đề (tags)</span>
+                  <span className="label">Chủ đề (tags chuẩn theo danh mục)</span>
                   <div className="checks">
-                    {COMMON_TAGS.map((t) => (
-                      <label key={t}>
-                        <input type="checkbox" checked={tags.includes(t)} onChange={() => toggleTag(t)} />
-                        {t}
+                    {catalogTags.map((t) => (
+                      <label key={t.slug}>
+                        <input
+                          type="checkbox"
+                          checked={tags.includes(t.slug)}
+                          onChange={() => toggleTag(t.slug)}
+                        />
+                        {t.name}
                       </label>
                     ))}
                   </div>

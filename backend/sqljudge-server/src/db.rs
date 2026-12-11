@@ -2041,7 +2041,7 @@ impl Database {
             let display = tag_display_name(&clean);
             tx.execute(
                 "INSERT INTO tags (slug, name) VALUES ($1, $2)
-                 ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name",
+                 ON CONFLICT (slug) DO NOTHING",
                 &[&clean, &display],
             )
             .await

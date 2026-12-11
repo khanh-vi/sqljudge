@@ -32,6 +32,7 @@ import {
   ProblemDraftInput,
   ProblemEditorDetail,
   ProblemVerifyResult,
+  Tag,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
 import { mockProblems } from '../fixtures/problems.fixture';
@@ -139,6 +140,8 @@ export interface DataProvider {
   getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+
+  getTags(): Promise<Tag[]>;
 
   getEnvironments(): Promise<EnvironmentSummary[]>;
 
@@ -701,6 +704,20 @@ export class MockDataProvider implements DataProvider {
       wrong_solutions: ProblemEditorDetail['wrong_solutions'];
     }
   > = {};
+
+  async getTags(): Promise<Tag[]> {
+    await sleep(20);
+    return [
+      { id: 1, slug: 'select', name: 'SELECT & WHERE', color_hex: '#2563EB' },
+      { id: 2, slug: 'join', name: 'JOIN', color_hex: '#7C3AED' },
+      { id: 3, slug: 'group-by', name: 'GROUP BY & HAVING', color_hex: '#0D9488' },
+      { id: 4, slug: 'subquery', name: 'Subquery', color_hex: '#EA580C' },
+      { id: 5, slug: 'division', name: 'Relational Division', color_hex: '#DB2777' },
+      { id: 6, slug: 'null', name: 'NULL', color_hex: '#64748B' },
+      { id: 7, slug: 'date', name: 'Date & Time', color_hex: '#CA8A04' },
+      { id: 8, slug: 'dml', name: 'INSERT / UPDATE / DELETE', color_hex: '#DC2626' },
+    ];
+  }
 
   async getEnvironments(): Promise<EnvironmentSummary[]> {
     await sleep(40);
@@ -1358,6 +1375,12 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    return res.json();
+  }
+
+  async getTags(): Promise<Tag[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/tags`);
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh mục chủ đề');
     return res.json();
   }
 

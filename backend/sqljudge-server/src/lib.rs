@@ -177,6 +177,7 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::classes::export_class_gradebook),
         )
         // Problem Bank, Schemas & Workspace
+        .route("/api/v1/tags", get(routes::problem_editor::list_tags))
         .route(
             "/api/v1/environments",
             get(routes::problem_editor::list_environments),

@@ -56,7 +56,7 @@ const TOPICS: &[Topic] = &[
         slug: "date",
         name: "Date & Time",
         color_hex: "#CA8A04",
-        aliases: &["date"],
+        aliases: &["date", "date-time"],
     },
     Topic {
         slug: "dml",
@@ -102,6 +102,29 @@ pub fn topic_position(slug: &str) -> Option<usize> {
     TOPICS.iter().position(|t| t.slug == slug)
 }
 
+/// Chuẩn hóa một tag thô về slug chủ đề hợp lệ trong danh mục; `None` nếu không thuộc danh mục.
+pub fn canonical_slug(raw: &str) -> Option<&'static str> {
+    let clean = raw.trim().to_ascii_lowercase();
+    TOPICS
+        .iter()
+        .find(|t| t.slug == clean || t.aliases.contains(&clean.as_str()))
+        .map(|t| t.slug)
+}
+
+/// Danh sách chủ đề chuẩn trả cho trang soạn đề.
+pub fn catalog_topics() -> Vec<TagDto> {
+    TOPICS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TagDto {
+            id: i32::try_from(i).unwrap_or(0) + 1,
+            slug: t.slug.to_string(),
+            name: t.name.to_string(),
+            color_hex: t.color_hex.to_string(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +167,13 @@ mod tests {
         let out = canonical_tags(&[tag("window"), tag("window"), tag("update")]);
         let slugs: Vec<&str> = out.iter().map(|t| t.slug.as_str()).collect();
         assert_eq!(slugs, ["dml", "window"]);
+    }
+
+    #[test]
+    fn canonical_slug_validates_aliases_and_rejects_freeform() {
+        assert_eq!(canonical_slug("date-time"), Some("date"));
+        assert_eq!(canonical_slug("division"), Some("division"));
+        assert_eq!(canonical_slug("SELECT"), Some("select"));
+        assert_eq!(canonical_slug("Tag Tu Do!!"), None);
     }
 }

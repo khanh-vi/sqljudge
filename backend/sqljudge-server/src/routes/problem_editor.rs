@@ -27,6 +27,7 @@ use crate::problem_bank::{
 };
 use crate::sandbox_gate::SandboxKind;
 use crate::state::{read_lock, write_lock, AppState};
+use crate::tags::{canonical_slug, catalog_topics};
 
 const CUSTOM_NAMESPACE_PREFIX: &str = "custom_";
 
@@ -296,12 +297,23 @@ fn validate_draft(
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| !s.is_empty())
         .collect();
-    let tags: Vec<String> = payload
-        .tags
-        .into_iter()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut tags = Vec::new();
+    for raw in payload.tags {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canon = canonical_slug(trimmed).ok_or_else(|| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_PROBLEM_TAG",
+                format!("Chủ đề '{trimmed}' không nằm trong danh mục chủ đề hợp lệ."),
+            )
+        })?;
+        if !tags.iter().any(|existing| existing == canon) {
+            tags.push(canon.to_string());
+        }
+    }
 
     let bank_problem = BankProblem {
         code: code.clone(),
@@ -373,6 +385,11 @@ async fn load_env_record(
     }
     let envs = read_lock(&state.environments);
     Ok(envs.get(slug).cloned())
+}
+
+/// GET /api/v1/tags — canonical topic catalog for problem filtering and editing.
+pub async fn list_tags() -> Json<Vec<TagDto>> {
+    Json(catalog_topics())
 }
 
 /// GET /api/v1/environments — list available SQL environments and their datasets.

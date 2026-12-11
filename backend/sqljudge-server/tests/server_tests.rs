@@ -2201,6 +2201,80 @@ async fn problem_and_environment_ownership_put_404_and_impact_checks() {
     assert_eq!(affected[0]["ok"], false);
 }
 
+#[tokio::test]
+async fn problem_tags_validate_against_canonical_catalog() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    let (status, tags_json) = send_json(&app, "GET", "/api/v1/tags", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let slugs: Vec<&str> = tags_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["slug"].as_str().unwrap())
+        .collect();
+    assert!(slugs.contains(&"date"));
+    assert!(slugs.contains(&"division"));
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-tags-check",
+            "name": "Env Tags",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, bad_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-01",
+            "slug": "tag-01-invalid",
+            "title": "Bad tag",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["Tag Tu Do!!"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_tag_res["error_code"], "INVALID_PROBLEM_TAG");
+
+    let (status, ok_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-02",
+            "slug": "tag-02-valid",
+            "title": "Valid tags",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["date-time", "division"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(ok_tag_res["tags"], serde_json::json!(["date", "division"]));
+}
+
 // ---------------------------------------------------------------------------
 // Contest validation and submission gate
 // ---------------------------------------------------------------------------
