@@ -1112,6 +1112,7 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 .er-right { border-left: 1px solid var(--border); }
 .er-picker { display: flex; flex-wrap: wrap; gap: .3rem; padding: .8rem .9rem .6rem; }
 .er-left .tabs, .er-right .tabs { flex: none; }
+.er-right > .tabs:first-child { padding-top: .45rem; }
 .er-right .tab { white-space: nowrap; }
 .er-left-body { flex: 1; overflow: auto; padding: .9rem 1rem 1.2rem; font-size: .9rem; }
 .er-title { font-size: 1rem; margin: 0 0 .6rem; }
@@ -1120,6 +1121,10 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 .er-toolbar .spacer { flex: 1; }
 .er-sep { width: 1px; height: 20px; background: var(--border); margin: 0 .15rem; }
 .er-icon-btn { padding: 0 .45rem; }
+.er-help { display: inline-flex; align-items: center; padding: 0 .3rem; color: var(--muted); cursor: help; }
+.er-help svg { width: 16px; height: 16px; }
+.er-ok { display: flex; align-items: center; gap: .35rem; margin: 0; color: var(--ok); }
+.er-ok svg { width: 15px; height: 15px; }
 .er-zoom { position: absolute; right: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-sm); }
 .er-zoom button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 .4rem; border: 0; border-radius: 7px; background: none; color: var(--text-2); cursor: pointer; font: 600 .78rem var(--font-mono); }
 .er-zoom button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }

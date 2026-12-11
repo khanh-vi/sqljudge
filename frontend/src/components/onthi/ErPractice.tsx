@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { CircleCheck, CircleX, Diamond, FileText, LayoutGrid, ListChecks, Maximize, Minus, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
+import { CircleCheck, CircleX, Diamond, FileText, CircleHelp, LayoutGrid, ListChecks, Maximize, Minus, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { Markdown } from '@/components/Markdown';
 import {
   ErParseError,
@@ -265,8 +265,7 @@ export function ErPractice() {
             ) : (
               <div className="small">
                 <h2 className="er-title">Vẽ tự do</h2>
-                <p>Vẽ sơ đồ ER bất kỳ để xem nó được chuyển sang lược đồ quan hệ thế nào (tab &quot;Lược đồ quan hệ&quot; bên phải).</p>
-                <p className="muted">Sân vẽ không chấm điểm. Chọn ER01, ER02 để làm đề có chấm.</p>
+                <p className="muted">Không chấm điểm. Xem lược đồ quan hệ ở tab Quan hệ.</p>
               </div>
             )
           ) : (
@@ -293,14 +292,23 @@ export function ErPractice() {
             <Redo2 />
           </button>
           <span className="er-sep" />
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => update((m) => layoutEr(m, true))} title="Xếp lại vị trí các hình">
+          <button type="button" className="btn btn-sm btn-ghost er-icon-btn" onClick={() => update((m) => layoutEr(m, true))} title="Xếp lại vị trí các hình" aria-label="Xếp lại">
             <LayoutGrid />
-            Xếp lại
           </button>
           <span className="spacer" />
+          <span
+            className="er-help"
+            tabIndex={0}
+            title={'Kéo để di chuyển, bấm vào hình để sửa\nDelete: xoá hình đang chọn\nCtrl+Z / Ctrl+Y: hoàn tác / làm lại\nCtrl + lăn chuột: phóng to, thu nhỏ\nNhấp đúp nền: thêm thực thể'}
+            aria-label="Phím tắt"
+          >
+            <CircleHelp />
+          </span>
           <button
             type="button"
-            className="btn btn-sm btn-ghost"
+            className="btn btn-sm btn-ghost er-icon-btn"
+            title="Xoá toàn bộ sơ đồ"
+            aria-label="Xoá hết"
             onClick={() => {
               if (window.confirm('Xoá toàn bộ sơ đồ đang vẽ?')) {
                 update(() => EMPTY);
@@ -309,23 +317,22 @@ export function ErPractice() {
             }}
           >
             <Trash2 />
-            Xoá hết
           </button>
         </div>
         <ErCanvas model={model} sel={sel} onSelect={setSel} onMoveStart={beginMove} onMove={move} onMoveEnd={commitMove} onAddEntity={addEntity} />
-        <p className="er-hint small muted">Kéo để di chuyển · bấm hình để sửa · Delete xoá · Ctrl+Z hoàn tác · Ctrl+lăn chuột để zoom</p>
       </section>
 
       <section className="er-right">
-        <div className="er-inspector">
-          {selected && sel?.kind === 'entity' && (
-            <EntityEditor entity={selected as ErEntity} onChange={(e) => update((m) => ({ ...m, entities: m.entities.map((x) => (x.id === e.id ? e : x)) }), `sua:${e.id}`)} onDelete={removeSelected} />
-          )}
-          {selected && sel?.kind === 'rel' && (
-            <RelEditor rel={selected as ErRel} entities={model.entities} onChange={(r) => update((m) => ({ ...m, rels: m.rels.map((x) => (x.id === r.id ? r : x)) }), `sua:${r.id}`)} onDelete={removeSelected} />
-          )}
-          {!selected && <p className="small muted">Chọn một thực thể hoặc mối kết hợp trên sơ đồ để sửa tên, thuộc tính, bản số.</p>}
-        </div>
+        {selected && (
+          <div className="er-inspector">
+            {selected && sel?.kind === 'entity' && (
+              <EntityEditor entity={selected as ErEntity} onChange={(e) => update((m) => ({ ...m, entities: m.entities.map((x) => (x.id === e.id ? e : x)) }), `sua:${e.id}`)} onDelete={removeSelected} />
+            )}
+            {selected && sel?.kind === 'rel' && (
+              <RelEditor rel={selected as ErRel} entities={model.entities} onChange={(r) => update((m) => ({ ...m, rels: m.rels.map((x) => (x.id === r.id ? r : x)) }), `sua:${r.id}`)} onDelete={removeSelected} />
+            )}
+          </div>
+        )}
 
         <div className="tabs" role="tablist">
           <button type="button" role="tab" aria-selected={outTab === 'kiem-tra'} className={`tab${outTab === 'kiem-tra' ? ' active' : ''}`} onClick={() => setOutTab('kiem-tra')}>
@@ -376,7 +383,12 @@ export function ErPractice() {
                   )}
                 </>
               ) : (
-                issues.length === 0 && <p className="small muted">Sơ đồ chưa có lỗi. Sân vẽ tự do không chấm điểm.</p>
+                issues.length === 0 && (
+                  <p className="er-ok small">
+                    <CircleCheck />
+                    Không có lỗi
+                  </p>
+                )
               )}
             </>
           )}
