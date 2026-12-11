@@ -1,0 +1,4 @@
+code = "ER01"
+title = "Quản lý giáo vụ (rút gọn)"
+difficulty = "easy"
+tags = ["er", "cardinality"]

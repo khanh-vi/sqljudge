@@ -216,3 +216,39 @@ Chưa hỗ trợ: `column_names = "match"` (database mới có `case_sensitive_c
 2. `SET DATEFORMAT dmy` cho mọi phiên: Huy đã làm.
 3. Đề `dml`: Huy dùng schema riêng cho từng lần chấm, chạy trong transaction rồi rollback. Còn lỗi `check_query` ở mục 7.
 4. Nạp `problem-bank/`: server đọc thư mục lúc khởi động rồi ghi vào Postgres (mục 8).
+
+## 11. Định dạng đề sơ đồ ER (`problem-bank/er/`)
+
+Đề vẽ sơ đồ ER không có môi trường CSDL và `solution.sql`, nên đặt riêng trong `problem-bank/er/<slug>/`:
+
+```text
+problem-bank/er/
+└── er01-qlgv-rut-gon/            # tên thư mục = slug
+    ├── problem.toml              # code, title, difficulty, tags
+    ├── statement.md              # đề bài Markdown, ghi rõ tên thực thể / thuộc tính trong ngoặc
+    └── key.er                    # đáp án theo cú pháp văn bản của frontend/src/lib/er.ts
+```
+
+**`problem.toml`**
+
+```toml
+code = "ER01"                     # mã ngắn, duy nhất
+title = "Quản lý giáo vụ (rút gọn)"
+difficulty = "easy"               # easy | medium | hard
+tags = ["er", "cardinality"]
+```
+
+**`key.er`** — mỗi dòng một thực thể hoặc mối kết hợp (tên thay thế ngăn bởi `|`):
+
+- `ENTITY TEN|TEN_KHAC: KHOA*, THUOC_TINH, {DA_TRI}, /DAN_XUAT`
+- `WEAK ENTITY THANNHAN: KHOA_BO_PHAN*, THUOC_TINH`
+- `REL TEN: THUCTHE_A(min,max), THUCTHE_B(min,max); THUOC_TINH_MKH`
+- `IDENTIFYING REL TEN: THUCTHE_MANH(0,n), THUCTHE_YEU(1,1)`
+
+Đáp án hợp lệ khi đọc được bằng `parseEr` và không có lỗi nặng (`level === "error"`) từ `validateEr`.
+
+**Hợp đồng API trang soạn đề ER (phối hợp với server của Huy):**
+
+- `GET /api/v1/er-problems` — danh sách đề ER công khai (không kèm `key_text`).
+- `GET /api/v1/subadmin/er-problems/:slug` — tải chi tiết đề ER kèm `key_text` cho giáo viên chỉnh sửa.
+- `POST /api/v1/subadmin/er-problems` và `PUT /api/v1/subadmin/er-problems/:slug` — lưu đề ER với JSON `{ code, slug, title, difficulty, tags, statement_md, key_text }`.
