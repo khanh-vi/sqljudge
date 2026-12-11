@@ -53,6 +53,7 @@ Việc còn lại trước demo 14/12:
 | Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
 | Trí | Lưu kết quả và bộ đề cố định cho phần phụ thuộc hàm (cần API); làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
 | Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
+| Thịnh | Trang Làm bài hiện lại các lần nộp của mình (AC và chưa AC), tự nạp bài AC gần nhất khi mở đề; server thêm lọc bài nộp theo đề | [#58](https://github.com/khanh-vi/sqljudge/issues/58) |
 | KVi | Sau khi Render chạy bản mới: chạy `seed_demo.py --copy-case` lên bản trên mạng để có ca nghi vấn cao khi demo | |
 | KVi | Sau khi deploy: thử lại `/on-thi` trên bản trên mạng (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | |
 | KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
