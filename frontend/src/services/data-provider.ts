@@ -11,6 +11,7 @@ import {
   SqlDialect,
   Contest,
   ContestStanding,
+  PlagiarismReport,
   Classroom,
   ClassroomAssignment,
   CreateAssignmentInput,
@@ -92,6 +93,9 @@ export interface DataProvider {
   joinContest(slug: string, password?: string): Promise<{ success: boolean; message: string }>;
 
   getContestStandings(slug: string): Promise<ContestStanding[]>;
+
+  /** Organizer only: groups of near-identical submissions in a contest. */
+  getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
 
   subscribeContestStandings(
     slug: string,
@@ -348,6 +352,103 @@ export class MockDataProvider implements DataProvider {
   async getContestStandings(_slug: string): Promise<ContestStanding[]> {
     await sleep(60);
     return mockIcpcStandings;
+  }
+
+  async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
+    await sleep(60);
+    const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 11, 10, 8, min, sec)).toISOString();
+    const original = [
+      '-- danh so lan thi tu moi nhat ve cu, lay dong so 1',
+      'WITH XEP AS (',
+      '    SELECT MAHV, DIEM,',
+      '           ROW_NUMBER() OVER (PARTITION BY MAHV ORDER BY LANTHI DESC) AS STT',
+      '    FROM KETQUATHI',
+      "    WHERE MAMH = 'CSDL'",
+      ')',
+      'SELECT H.MAHV, H.HO, H.TEN, X.DIEM',
+      'FROM XEP X',
+      'JOIN HOCVIEN H ON H.MAHV = X.MAHV',
+      'WHERE X.STT = 1',
+    ].join('\n');
+    const copy = [
+      '-- danh so lan thi tu moi nhat ve cu, lay dong so 1',
+      'with XEP as (select mahv, diem, row_number() over (partition by mahv order by lanthi desc) as thutu',
+      "  from ketquathi where mamh = 'CSDL')",
+      'select hv.mahv, hv.ho, hv.ten, x.diem',
+      'from XEP x join hocvien hv on hv.mahv = x.mahv',
+      'where x.thutu = 1;',
+    ].join('\n');
+    const standard = "SELECT MASP, TENSP\nFROM SANPHAM\nWHERE NUOCSX = 'Trung Quoc'";
+    return {
+      contest_slug: slug,
+      contest_title: 'Kiểm tra thực hành IT004',
+      participants: 24,
+      accepted_checked: 87,
+      cases: [
+        {
+          id: 'QLGV-05-1a2b3c4d',
+          problem_code: 'QLGV-05',
+          problem_title: 'Điểm thi CSDL ở lần thi sau cùng',
+          level: 'high',
+          score: 6,
+          solvers: 6,
+          forms: 2,
+          token_count: 67,
+          subqueries: 1,
+          common_solution: false,
+          matches_reference: false,
+          evidence: [
+            { kind: 'comment', weight: 2, text: 'Giữ nguyên chú thích mà không ai khác làm bài này viết', quotes: ['danh so lan thi tu moi nhat ve cu, lay dong so 1'] },
+            { kind: 'jump', weight: 2, text: 'sv_demo_03 nộp 2 lần theo hướng khác (giống nhiều nhất 12%), rồi nộp đúng bài này 41 giây sau khi sv_demo_06 đã được chấm đúng' },
+            { kind: 'rare', weight: 1, text: 'Cách viết hiếm: chỉ 2/6 bạn giải đúng viết như vậy' },
+            { kind: 'long', weight: 1, text: 'Câu lệnh khá dài, có 1 truy vấn con' },
+          ],
+          members: [
+            {
+              user_id: 34, username: 'sv_demo_06', student_code: '23520006', submission_id: 64, submitted_at: at(30),
+              ip: '10.0.4.21', source_code: original, first: true, changed_approach: false,
+              attempts: [{ submission_id: 64, submitted_at: at(30), verdict: 'Accepted', in_case: true, similarity: 1 }],
+            },
+            {
+              user_id: 31, username: 'sv_demo_03', student_code: '23520003', submission_id: 66, submitted_at: at(30, 41),
+              ip: '10.0.4.22', source_code: copy, first: false, changed_approach: true,
+              attempts: [
+                { submission_id: 17, submitted_at: at(2), verdict: 'WrongAnswer', in_case: false, similarity: 0.12 },
+                { submission_id: 65, submitted_at: at(30, 20), verdict: 'WrongAnswer', in_case: false, similarity: 0.08 },
+                { submission_id: 66, submitted_at: at(30, 41), verdict: 'Accepted', in_case: true, similarity: 1 },
+              ],
+            },
+          ],
+          window_start: at(2),
+          window_end: at(30, 41),
+        },
+        {
+          id: 'QLBH-01-9f8e7d6c',
+          problem_code: 'QLBH-01',
+          problem_title: 'Sản phẩm do Trung Quốc sản xuất',
+          level: 'low',
+          score: -7,
+          solvers: 5,
+          forms: 1,
+          token_count: 10,
+          subqueries: 0,
+          common_solution: true,
+          matches_reference: true,
+          evidence: [
+            { kind: 'reference', weight: -2, text: 'Trùng với lời giải mẫu của đề: có thể cùng học theo bài giảng' },
+            { kind: 'short', weight: -2, text: 'Câu lệnh rất ngắn, ai viết cũng dễ giống nhau' },
+            { kind: 'common', weight: -3, text: '5/5 bạn giải đúng viết như vậy: nhiều khả năng đây là lời giải chuẩn của bài' },
+          ],
+          members: [1, 2, 3, 4, 5].map((i) => ({
+            user_id: 28 + i, username: `sv_demo_0${i}`, student_code: `2352000${i}`, submission_id: i, submitted_at: at(i),
+            ip: `10.0.4.${i}`, source_code: standard, first: i === 1, changed_approach: false,
+            attempts: [{ submission_id: i, submitted_at: at(i), verdict: 'Accepted' as const, in_case: true, similarity: 1 }],
+          })),
+          window_start: at(1),
+          window_end: at(5),
+        },
+      ],
+    };
   }
 
   subscribeContestStandings(
@@ -967,6 +1068,14 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify({ access_password: password || undefined }),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to join contest');
+    return res.json();
+  }
+
+  async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/plagiarism`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không tải được báo cáo bài làm giống nhau');
     return res.json();
   }
 
