@@ -57,6 +57,9 @@ Việc còn lại trước demo 14/12:
 | Huy, Thịnh | Đưa đề ER vào `problem-bank/er/`, chấm ER trên server (Huy), thêm loại đề ER vào trang soạn đề (Thịnh); làm sau PR `onthi/ve-er` | [#60](https://github.com/khanh-vi/sqljudge/issues/60) |
 | Thịnh | Thêm khoảng 6 đề vẽ sơ đồ ER | [#61](https://github.com/khanh-vi/sqljudge/issues/61) |
 | Thịnh | Trang Làm bài hiện lại các lần nộp của mình (AC và chưa AC), tự nạp bài AC gần nhất khi mở đề; server thêm lọc bài nộp theo đề | [#58](https://github.com/khanh-vi/sqljudge/issues/58) |
+| Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
+| Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
+| Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
 | KVi | Sau khi Render chạy bản mới: chạy `seed_demo.py --copy-case` lên bản trên mạng để có ca nghi vấn cao khi demo | |
 | KVi | Sau khi deploy: thử lại `/on-thi` trên bản trên mạng (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | |
 | KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
