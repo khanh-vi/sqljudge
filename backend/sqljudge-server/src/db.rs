@@ -12,9 +12,10 @@ use tokio_postgres::{Config, NoTls, Row};
 use crate::auth::hash_password;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
-    ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
-    ProblemDatasetRecord, ProblemEditorDto, ProblemRecord, ProblemScoreboardCell, RoleAuditLog,
-    StudentGradeDto, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
+    ContestStandingRecord, DatasetSummaryDto, EnvironmentEditorDto, EnvironmentRecord,
+    EnvironmentSummaryDto, HiddenPatchDto, ProblemDatasetRecord, ProblemEditorDto, ProblemRecord,
+    ProblemScoreboardCell, RoleAuditLog, StudentGradeDto, SubmissionRecord, TagDto, UserRecord,
+    WrongSolutionDto,
 };
 use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
@@ -24,6 +25,8 @@ const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 const DATASET_FK_SQL: &str =
     include_str!("../../../migrations/0004_dataset_fk_on_delete_set_null.sql");
+const EDITOR_ENV_SOURCES_SQL: &str =
+    include_str!("../../../migrations/0005_environment_editor_sources.sql");
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -368,6 +371,10 @@ impl Database {
             .batch_execute(DATASET_FK_SQL)
             .await
             .map_err(|e| format!("Failed to apply dataset_fk migration: {e}"))?;
+        client
+            .batch_execute(EDITOR_ENV_SOURCES_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply editor_env_sources migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -1314,20 +1321,78 @@ impl Database {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT id, slug, name, description_md, allowed_tables, schema_metadata
+                "SELECT id, slug, name, description_md, allowed_tables, schema_metadata,
+                        created_by, schema_sql, data_sql, constraints_sql, hidden_patches
                  FROM db_environments WHERE slug = $1",
                 &[&slug],
             )
             .await
             .map_err(|e| format!("Query get_environment_by_slug failed: {e}"))?;
 
-        Ok(row.map(|r| EnvironmentRecord {
-            id: r.get(0),
-            slug: r.get(1),
-            name: r.get(2),
-            description_md: r.get(3),
-            allowed_tables: r.get(4),
-            schema_metadata: r.get(5),
+        Ok(row.map(|r| {
+            let patches_json: JsonValue = r.get(10);
+            let hidden_patches =
+                serde_json::from_value::<Vec<HiddenPatchDto>>(patches_json).unwrap_or_default();
+            EnvironmentRecord {
+                id: r.get(0),
+                slug: r.get(1),
+                name: r.get(2),
+                description_md: r.get(3),
+                allowed_tables: r.get(4),
+                schema_metadata: r.get(5),
+                created_by: r.get(6),
+                schema_sql: r.get(7),
+                data_sql: r.get(8),
+                constraints_sql: r.get(9),
+                hidden_patches,
+            }
+        }))
+    }
+
+    pub async fn get_environment_for_editor(
+        &self,
+        slug: &str,
+    ) -> Result<Option<EnvironmentEditorDto>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT e.id, e.slug, e.name, COALESCE(e.description_md, ''),
+                        COALESCE(e.schema_sql, ''), COALESCE(e.data_sql, ''),
+                        e.constraints_sql, e.hidden_patches, e.created_by,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS is_bank,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'custom!_%' ESCAPE '!'
+                        ) AS is_custom
+                 FROM db_environments e
+                 WHERE e.slug = $1",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| format!("Query get_environment_for_editor failed: {e}"))?;
+
+        Ok(row.map(|r| {
+            let patches_json: JsonValue = r.get(7);
+            let hidden_patches =
+                serde_json::from_value::<Vec<HiddenPatchDto>>(patches_json).unwrap_or_default();
+            EnvironmentEditorDto {
+                id: r.get(0),
+                slug: r.get(1),
+                name: r.get(2),
+                description_md: r.get(3),
+                schema_sql: r.get(4),
+                data_sql: r.get(5),
+                constraints_sql: r.get(6),
+                hidden_patches,
+                created_by: r.get(8),
+                is_bank: r.get(9),
+                is_custom: r.get(10),
+            }
         }))
     }
 
@@ -1417,7 +1482,8 @@ impl Database {
                             SELECT 1 FROM environment_datasets ed
                             WHERE ed.environment_id = e.id
                               AND ed.schema_namespace LIKE 'custom!_%' ESCAPE '!'
-                        ) AS is_custom
+                        ) AS is_custom,
+                        e.created_by
                  FROM db_environments e
                  ORDER BY e.id ASC",
                 &[],
@@ -1461,18 +1527,27 @@ impl Database {
                     allowed_tables: r.get(4),
                     is_bank: r.get(5),
                     is_custom: r.get(6),
+                    created_by: r.get(7),
                     dataset_count,
                     datasets,
+                    affected_problems: Vec::new(),
                 }
             })
             .collect())
     }
 
-    pub async fn upsert_custom_environment(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_custom_environment(
         &self,
         env: &BankEnvironment,
-        created_by: i64,
-    ) -> Result<Result<EnvironmentSummaryDto, String>, String> {
+        schema_sql: &str,
+        data_sql: &str,
+        constraints_sql: Option<&str>,
+        hidden_patches: &[HiddenPatchDto],
+        actor_id: i64,
+        actor_role: UserRole,
+        allow_update: bool,
+    ) -> Result<Result<EnvironmentSummaryDto, (u16, &'static str, String)>, String> {
         let mut client = self.client().await?;
         let tx = client
             .transaction()
@@ -1481,12 +1556,12 @@ impl Database {
 
         let existing = tx
             .query_opt(
-                "SELECT e.id,
+                "SELECT e.id, e.created_by,
                         EXISTS (
                             SELECT 1 FROM environment_datasets ed
                             WHERE ed.environment_id = e.id
                               AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                        )
+                        ) AS is_bank
                  FROM db_environments e
                  WHERE e.slug = $1",
                 &[&env.slug],
@@ -1494,75 +1569,116 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to check environment '{}': {e}", env.slug))?;
 
-        if let Some(row) = existing {
-            let is_bank: bool = row.get(1);
+        if let Some(ref row) = existing {
+            let is_bank: bool = row.get(2);
             if is_bank {
-                return Ok(Err(format!(
-                    "Environment '{}' is managed by problem-bank/ files; create a new slug instead.",
-                    env.slug
+                return Ok(Err((
+                    409,
+                    "BANK_ENVIRONMENT_PROTECTED",
+                    format!(
+                        "Môi trường '{}' thuộc ngân hàng đề (problem-bank/); không thể chỉnh sửa từ giao diện.",
+                        env.slug
+                    ),
                 )));
             }
+            if !allow_update {
+                return Ok(Err((
+                    409,
+                    "ENVIRONMENT_SLUG_EXISTS",
+                    format!(
+                        "Slug môi trường '{}' đã tồn tại; hãy chọn slug khác hoặc bấm Sửa ở môi trường đã có.",
+                        env.slug
+                    ),
+                )));
+            }
+            let owner_id: Option<i64> = row.get(1);
+            if !actor_role.is_admin() && owner_id != Some(actor_id) {
+                return Ok(Err((
+                    403,
+                    "FORBIDDEN",
+                    "Chỉ người tạo môi trường hoặc quản trị viên mới được sửa môi trường này."
+                        .to_string(),
+                )));
+            }
+        } else if allow_update {
+            return Ok(Err((
+                404,
+                "ENVIRONMENT_NOT_FOUND",
+                format!("Không tìm thấy môi trường '{}'.", env.slug),
+            )));
         }
 
-        let env_id: i64 = tx
-            .query_one(
-                "INSERT INTO db_environments (slug, name, description_md, allowed_tables, schema_metadata, created_by, is_public)
-                 VALUES ($1, $2, $3, $4, $5, $6, TRUE)
-                 ON CONFLICT (slug) DO UPDATE SET
-                     name = EXCLUDED.name,
-                     description_md = EXCLUDED.description_md,
-                     allowed_tables = EXCLUDED.allowed_tables,
-                     schema_metadata = EXCLUDED.schema_metadata,
-                     updated_at = NOW()
-                 RETURNING id",
-                &[
-                    &env.slug,
-                    &env.name,
-                    &env.description_md,
-                    &env.tables,
-                    &Json(&env.schema_metadata),
-                    &created_by,
-                ],
-            )
-            .await
-            .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?
-            .get(0);
+        let patches_json = serde_json::to_value(hidden_patches)
+            .map_err(|e| format!("Failed to serialize hidden_patches: {e}"))?;
+
+        let (env_id, owner_id): (i64, Option<i64>) = if let Some(row) = existing {
+            let existing_id: i64 = row.get(0);
+            let row_out = tx
+                .query_one(
+                    "UPDATE db_environments
+                     SET name = $1,
+                         description_md = $2,
+                         allowed_tables = $3,
+                         schema_metadata = $4,
+                         schema_sql = $5,
+                         data_sql = $6,
+                         constraints_sql = $7,
+                         hidden_patches = $8,
+                         updated_at = NOW()
+                     WHERE id = $9
+                     RETURNING id, created_by",
+                    &[
+                        &env.name,
+                        &env.description_md,
+                        &env.tables,
+                        &Json(&env.schema_metadata),
+                        &schema_sql,
+                        &data_sql,
+                        &constraints_sql,
+                        &patches_json,
+                        &existing_id,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("Failed to update environment '{}': {e}", env.slug))?;
+            (row_out.get(0), row_out.get(1))
+        } else {
+            let row_out = tx
+                .query_one(
+                    "INSERT INTO db_environments (
+                         slug, name, description_md, allowed_tables, schema_metadata,
+                         created_by, is_public, schema_sql, data_sql, constraints_sql, hidden_patches
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9, $10)
+                     RETURNING id, created_by",
+                    &[
+                        &env.slug,
+                        &env.name,
+                        &env.description_md,
+                        &env.tables,
+                        &Json(&env.schema_metadata),
+                        &actor_id,
+                        &schema_sql,
+                        &data_sql,
+                        &constraints_sql,
+                        &patches_json,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?;
+            (row_out.get(0), row_out.get(1))
+        };
 
         let dialect = BANK_DIALECT.as_str();
-        let keep_namespaces: Vec<&str> = env
-            .datasets
-            .iter()
-            .map(|ds| ds.schema_namespace.as_str())
-            .collect();
-
-        if keep_namespaces.is_empty() {
-            tx.execute(
-                "DELETE FROM environment_datasets
-                 WHERE environment_id = $1
-                   AND dialect = $2::text::sql_dialect
-                   AND schema_namespace LIKE 'custom!_%' ESCAPE '!'",
-                &[&env_id, &dialect],
-            )
-            .await
-            .map_err(|e| format!("Failed to prune custom datasets: {e}"))?;
-        } else {
-            tx.execute(
-                "DELETE FROM environment_datasets
-                 WHERE environment_id = $1
-                   AND dialect = $2::text::sql_dialect
-                   AND schema_namespace LIKE 'custom!_%' ESCAPE '!'
-                   AND NOT (schema_namespace = ANY($3))",
-                &[&env_id, &dialect, &keep_namespaces],
-            )
-            .await
-            .map_err(|e| format!("Failed to prune removed custom datasets: {e}"))?;
-        }
-
         let mut datasets = Vec::with_capacity(env.datasets.len());
+        let mut kept_namespaces = Vec::with_capacity(env.datasets.len());
         for ds in &env.datasets {
             let ds_id: i64 = tx
                 .query_one(
-                    "INSERT INTO environment_datasets (environment_id, dialect, dataset_name, schema_namespace, is_public, weight_score, ddl_script, seed_script)
+                    "INSERT INTO environment_datasets (
+                         environment_id, dialect, dataset_name, schema_namespace,
+                         is_public, weight_score, ddl_script, seed_script
+                     )
                      VALUES ($1, $2::text::sql_dialect, $3, $4, $5, $6, $7, $8)
                      ON CONFLICT (dialect, schema_namespace) DO UPDATE SET
                          environment_id = EXCLUDED.environment_id,
@@ -1584,8 +1700,9 @@ impl Database {
                     ],
                 )
                 .await
-                .map_err(|e| format!("Failed to save dataset '{}': {e}", ds.name))?
+                .map_err(|e| format!("Failed to upsert dataset '{}': {e}", ds.name))?
                 .get(0);
+            kept_namespaces.push(ds.schema_namespace.clone());
             datasets.push(DatasetSummaryDto {
                 id: ds_id,
                 dataset_name: ds.name.clone(),
@@ -1593,6 +1710,16 @@ impl Database {
                 weight_score: ds.weight_score,
             });
         }
+
+        tx.execute(
+            "DELETE FROM environment_datasets
+             WHERE environment_id = $1
+               AND schema_namespace LIKE 'custom!_%' ESCAPE '!'
+               AND NOT (schema_namespace = ANY($2))",
+            &[&env_id, &kept_namespaces],
+        )
+        .await
+        .map_err(|e| format!("Failed to prune removed custom datasets: {e}"))?;
 
         tx.commit()
             .await
@@ -1607,8 +1734,10 @@ impl Database {
             allowed_tables: env.tables.clone(),
             is_bank: false,
             is_custom: true,
+            created_by: owner_id,
             dataset_count,
             datasets,
+            affected_problems: Vec::new(),
         }))
     }
 
@@ -1707,7 +1836,8 @@ impl Database {
         solution_sql: &str,
         check_query: Option<&str>,
         wrong_solutions: &[WrongSolutionDto],
-        created_by: i64,
+        actor_id: i64,
+        actor_role: UserRole,
         is_visible: Option<bool>,
         is_bank_slug: bool,
         allow_overwrite: bool,
@@ -1736,7 +1866,7 @@ impl Database {
             return Ok(Err((
                 404,
                 "ENVIRONMENT_NOT_FOUND",
-                format!("Environment '{environment_slug}' not found."),
+                format!("Không tìm thấy môi trường '{environment_slug}'."),
             )));
         };
         let env_id: i64 = env_row.get(0);
@@ -1746,31 +1876,41 @@ impl Database {
                 409,
                 "BANK_PROBLEM_PROTECTED",
                 format!(
-                    "Environment '{environment_slug}' belongs to problem-bank/; create and select a custom environment instead."
+                    "Môi trường '{environment_slug}' thuộc ngân hàng đề (problem-bank/); hãy tạo và chọn môi trường tùy chỉnh trước."
                 ),
             )));
         }
 
         let existing_prob = tx
             .query_opt(
-                "SELECT EXISTS (
-                     SELECT 1 FROM environment_datasets ed
-                     WHERE ed.environment_id = p.environment_id
-                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                 ) AS in_bank_env
+                "SELECT p.created_by, p.is_visible,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = p.environment_id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS in_bank_env
                  FROM problems p
                  WHERE p.slug = $1",
                 &[&slug],
             )
             .await
             .map_err(|e| format!("Failed to check problem slug ownership: {e}"))?;
-        let existing_in_bank: Option<bool> = existing_prob.map(|r| r.get(0));
+
+        let (existing_owner, existing_visible, existing_in_bank): (
+            Option<i64>,
+            Option<bool>,
+            Option<bool>,
+        ) = match existing_prob {
+            Some(r) => (r.get(0), Some(r.get(1)), Some(r.get(2))),
+            None => (None, None, None),
+        };
+
         if is_bank_slug || existing_in_bank == Some(true) {
             return Ok(Err((
                 409,
                 "BANK_PROBLEM_PROTECTED",
                 format!(
-                    "Problem '{slug}' belongs to problem-bank/ and cannot be modified from the web editor."
+                    "Đề '{slug}' thuộc ngân hàng đề (problem-bank/), không thể chỉnh sửa từ giao diện web."
                 ),
             )));
         }
@@ -1778,10 +1918,24 @@ impl Database {
             return Ok(Err((
                 409,
                 "PROBLEM_SLUG_EXISTS",
-                format!(
-                    "Problem slug '{slug}' already exists; use PUT /api/v1/subadmin/problems/{slug} to update it."
-                ),
+                format!("Slug đề '{slug}' đã tồn tại; hãy chọn slug khác hoặc mở đề để sửa."),
             )));
+        }
+        if allow_overwrite {
+            if existing_in_bank.is_none() {
+                return Ok(Err((
+                    404,
+                    "PROBLEM_NOT_FOUND",
+                    format!("Không tìm thấy đề '{slug}'."),
+                )));
+            }
+            if !actor_role.is_admin() && existing_owner != Some(actor_id) {
+                return Ok(Err((
+                    403,
+                    "FORBIDDEN",
+                    "Chỉ người tạo đề hoặc quản trị viên mới được chỉnh sửa đề này.".to_string(),
+                )));
+            }
         }
 
         let code_conflict = tx
@@ -1795,9 +1949,15 @@ impl Database {
             return Ok(Err((
                 409,
                 "PROBLEM_CODE_EXISTS",
-                format!("Problem code '{code}' already exists on another problem."),
+                format!("Mã đề '{code}' đã tồn tại trên một đề khác."),
             )));
         }
+
+        let effective_visible = if allow_overwrite {
+            is_visible.unwrap_or_else(|| existing_visible.unwrap_or(false))
+        } else {
+            is_visible.unwrap_or(false)
+        };
 
         let mode_str = match mode {
             ProblemMode::QueryOnly => "query_only",
@@ -1822,7 +1982,7 @@ impl Database {
                      $1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
                      $8, $9, $10, FALSE, $11,
                      $12, $13, $14, $15,
-                     COALESCE($17, FALSE), $16
+                     $16, $17
                  )
                  ON CONFLICT (slug) DO UPDATE SET
                      code = EXCLUDED.code,
@@ -1839,7 +1999,7 @@ impl Database {
                      forbidden_ast_keywords = EXCLUDED.forbidden_ast_keywords,
                      solution_queries = EXCLUDED.solution_queries,
                      verification_queries = EXCLUDED.verification_queries,
-                     is_visible = COALESCE($17, problems.is_visible),
+                     is_visible = EXCLUDED.is_visible,
                      updated_at = NOW()
                  RETURNING id",
                 &[
@@ -1858,8 +2018,8 @@ impl Database {
                     &forbidden_ast_keywords,
                     &solution_json,
                     &verification_json,
-                    &created_by,
-                    &is_visible,
+                    &effective_visible,
+                    &actor_id,
                 ],
             )
             .await
@@ -2068,67 +2228,10 @@ impl Database {
         }
     }
 
-    pub async fn user_has_assigned_access_to_problem(
-        &self,
-        user_id: i64,
-        problem_id: i64,
-        now: DateTime<Utc>,
-    ) -> Result<bool, String> {
-        let client = self.client().await?;
-        let in_contest: bool = client
-            .query_one(
-                "SELECT EXISTS (
-                     SELECT 1
-                     FROM contest_problems cp
-                     JOIN contests c ON c.id = cp.contest_id
-                     WHERE cp.problem_id = $2
-                       AND c.start_time <= $3
-                       AND $3 < c.end_time
-                       AND (
-                           c.created_by = $1
-                           OR EXISTS (
-                               SELECT 1 FROM contest_participants part
-                               WHERE part.contest_id = c.id AND part.user_id = $1
-                           )
-                       )
-                 )",
-                &[&user_id, &problem_id, &now],
-            )
-            .await
-            .map_err(|e| format!("Query contest access failed: {e}"))?
-            .get(0);
-        if in_contest {
-            return Ok(true);
-        }
-
-        let in_class: bool = client
-            .query_one(
-                "SELECT EXISTS (
-                     SELECT 1
-                     FROM assignment_problems ap
-                     JOIN class_assignments ca ON ca.id = ap.assignment_id
-                     JOIN classrooms cl ON cl.id = ca.class_id
-                     WHERE ap.problem_id = $2
-                       AND (
-                           cl.instructor_id = $1
-                           OR EXISTS (
-                               SELECT 1 FROM class_enrollments ce
-                               WHERE ce.class_id = cl.id AND ce.student_id = $1
-                           )
-                       )
-                 )",
-                &[&user_id, &problem_id],
-            )
-            .await
-            .map_err(|e| format!("Query class access failed: {e}"))?
-            .get(0);
-        Ok(in_class)
-    }
-
     async fn hydrate_problems(
         &self,
         client: &deadpool_postgres::Client,
-        rows: Vec<Row>,
+        rows: &[Row],
     ) -> Result<Vec<ProblemRecord>, String> {
         let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
         let mut tags_map = self.fetch_tags_for_problems(client, &ids).await?;
@@ -2140,6 +2243,52 @@ impl Database {
                 Self::row_to_problem(r, tags)
             })
             .collect())
+    }
+
+    /// True if `user_id` is enrolled/instructs a running contest or non-archived class assignment using `problem_id`.
+    pub async fn user_has_assigned_access_to_problem(
+        &self,
+        user_id: i64,
+        problem_id: i64,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM contest_problems cp
+                     JOIN contests c ON c.id = cp.contest_id
+                     WHERE cp.problem_id = $2
+                       AND c.start_time <= $3
+                       AND $3 < c.end_time
+                       AND (
+                           c.created_by = $1
+                           OR EXISTS (
+                               SELECT 1 FROM contest_participants cpart
+                               WHERE cpart.contest_id = c.id AND cpart.user_id = $1
+                           )
+                       )
+                 ) OR EXISTS (
+                     SELECT 1
+                     FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
+                     JOIN classes cl ON cl.id = ca.class_id
+                     WHERE ap.problem_id = $2
+                       AND cl.is_archived = FALSE
+                       AND (
+                           cl.instructor_id = $1
+                           OR EXISTS (
+                               SELECT 1 FROM class_members cm
+                               WHERE cm.class_id = cl.id AND cm.user_id = $1
+                           )
+                       )
+                 )",
+                &[&user_id, &problem_id, &now],
+            )
+            .await
+            .map_err(|e| format!("Query user_has_assigned_access_to_problem failed: {e}"))?;
+        Ok(row.get(0))
     }
 
     /// Problems the user has submitted to, with whether any submission was Accepted
@@ -2178,7 +2327,8 @@ impl Database {
             )
             .await
             .map_err(|e| format!("Query list_problems failed: {e}"))?;
-        self.hydrate_problems(&client, rows).await
+
+        self.hydrate_problems(&client, &rows).await
     }
 
     pub async fn list_editable_problems(
@@ -2198,13 +2348,45 @@ impl Database {
                         p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
-                 WHERE $1 OR p.created_by = $2
-                 ORDER BY p.id ASC",
-                &[&is_admin, &actor_id],
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM environment_datasets ed
+                     WHERE ed.environment_id = p.environment_id
+                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                 )
+                   AND ($2 OR p.created_by = $1)
+                 ORDER BY p.id DESC",
+                &[&actor_id, &is_admin],
             )
             .await
             .map_err(|e| format!("Query list_editable_problems failed: {e}"))?;
-        self.hydrate_problems(&client, rows).await
+
+        self.hydrate_problems(&client, &rows).await
+    }
+
+    pub async fn list_problems_by_environment(
+        &self,
+        environment_id: i64,
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT p.id, p.code, p.slug, p.title, p.environment_id, e.slug,
+                        p.difficulty::text, p.mode::text, p.statement_md, p.hint_md, p.editorial_md,
+                        p.strict_order, p.case_sensitive_cols, p.trim_trailing_space,
+                        p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
+                        p.solution_queries, p.verification_queries, p.float_epsilon,
+                        p.time_limit_ms, p.max_rows_limit, p.total_points,
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
+                 FROM problems p
+                 JOIN db_environments e ON e.id = p.environment_id
+                 WHERE p.environment_id = $1
+                 ORDER BY p.id ASC",
+                &[&environment_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_problems_by_environment failed: {e}"))?;
+
+        self.hydrate_problems(&client, &rows).await
     }
 
     pub async fn get_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {

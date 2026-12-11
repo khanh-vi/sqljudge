@@ -187,7 +187,12 @@ pub fn create_app(state: AppState) -> Router {
         )
         .route(
             "/api/v1/subadmin/environments",
-            post(routes::problem_editor::save_environment),
+            post(routes::problem_editor::create_environment),
+        )
+        .route(
+            "/api/v1/subadmin/environments/:slug",
+            get(routes::problem_editor::get_environment_for_editor)
+                .put(routes::problem_editor::update_environment),
         )
         .route(
             "/api/v1/subadmin/problems/verify",

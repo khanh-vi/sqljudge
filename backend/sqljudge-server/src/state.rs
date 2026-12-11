@@ -649,6 +649,11 @@ impl AppState {
                             "sample_rows": [[1, "Alice", "Engineering"], [2, "Bob", "HR"]]
                         }]
                     }),
+                    created_by: Some(1),
+                    schema_sql: None,
+                    data_sql: None,
+                    constraints_sql: None,
+                    hidden_patches: Vec::new(),
                 },
             );
             envs.insert(
@@ -691,6 +696,11 @@ impl AppState {
                             }
                         ]
                     }),
+                    created_by: Some(1),
+                    schema_sql: None,
+                    data_sql: None,
+                    constraints_sql: None,
+                    hidden_patches: Vec::new(),
                 },
             );
         }

@@ -1877,8 +1877,8 @@ async fn custom_environment_update_preserves_dataset_ids() {
 
     let (status, updated) = send_json(
         &app,
-        "POST",
-        "/api/v1/subadmin/environments",
+        "PUT",
+        "/api/v1/subadmin/environments/qlkh-inplace",
         &token,
         Some(serde_json::json!({
             "slug": "qlkh-inplace",
@@ -1891,7 +1891,7 @@ async fn custom_environment_update_preserves_dataset_ids() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK);
     let updated_ids: Vec<i64> = updated["datasets"]
         .as_array()
         .unwrap()
@@ -2041,6 +2041,164 @@ async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() 
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["is_visible"], false);
+}
+
+#[tokio::test]
+async fn problem_and_environment_ownership_put_404_and_impact_checks() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(10, "teacher_b", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    // Missing PUT slug must return 404 instead of creating a new problem
+    let missing_put = serde_json::json!({
+        "code": "MISS-01",
+        "slug": "zz-khong-ton-tai",
+        "title": "Khong ton tai",
+        "environment_slug": "corporate-hr",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung.",
+        "solution_sql": "SELECT id FROM Employees;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/zz-khong-ton-tai",
+        &teacher_a,
+        Some(missing_put),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let env_payload = serde_json::json!({
+        "slug": "env-owner-a",
+        "name": "Env A",
+        "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+        "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_a,
+        Some(env_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Duplicate POST environment slug -> 409
+    let (status, dup_env) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_b,
+        Some(env_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(dup_env["error_code"], "ENVIRONMENT_SLUG_EXISTS");
+
+    let prob_payload = serde_json::json!({
+        "code": "OWN-01",
+        "slug": "own-01-prob-a",
+        "title": "De cua Teacher A",
+        "environment_slug": "env-owner-a",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher_a,
+        Some(prob_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Teacher B is forbidden from inspecting or editing Teacher A's environment or problem
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Hijacked",
+            "schema_sql": "CREATE TABLE OTHER (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO OTHER VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        Some(prob_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin can load Teacher A's environment editor details
+    let (status, env_editor) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(env_editor["schema_sql"]
+        .as_str()
+        .unwrap()
+        .contains("KHACHHANG"));
+
+    // Updating environment to drop table KHACHHANG reports affected problem failure
+    let (status, impact_res) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_a,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Env A Replaced",
+            "schema_sql": "CREATE TABLE SANPHAM (MASP CHAR(4) PRIMARY KEY);",
+            "data_sql": "INSERT INTO SANPHAM VALUES ('SP01');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let affected = impact_res["affected_problems"].as_array().unwrap();
+    assert_eq!(affected.len(), 1);
+    assert_eq!(affected[0]["slug"], "own-01-prob-a");
+    assert_eq!(affected[0]["ok"], false);
 }
 
 // ---------------------------------------------------------------------------

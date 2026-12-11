@@ -26,6 +26,7 @@ import {
   RoleAuditEntry,
   CreateContestInput,
   EditableProblemSummary,
+  EnvironmentEditorDetail,
   EnvironmentSummary,
   SaveEnvironmentInput,
   ProblemDraftInput,
@@ -141,7 +142,11 @@ export interface DataProvider {
 
   getEnvironments(): Promise<EnvironmentSummary[]>;
 
+  getEnvironmentForEditor(slug: string): Promise<EnvironmentEditorDetail | null>;
+
   saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary>;
+
+  updateEnvironment(slug: string, input: SaveEnvironmentInput): Promise<EnvironmentSummary>;
 
   getEditableProblems(): Promise<EditableProblemSummary[]>;
 
@@ -684,6 +689,8 @@ export class MockDataProvider implements DataProvider {
     ],
   }));
 
+  private mockEnvSources: Record<string, SaveEnvironmentInput> = {};
+
   private mockEditorMeta: Record<
     string,
     {
@@ -700,25 +707,68 @@ export class MockDataProvider implements DataProvider {
     return this.mockEnvs;
   }
 
+  async getEnvironmentForEditor(slug: string): Promise<EnvironmentEditorDetail | null> {
+    await sleep(30);
+    const summary = this.mockEnvs.find((e) => e.slug === slug);
+    const src = this.mockEnvSources[slug];
+    if (!summary || !src) return null;
+    return {
+      id: summary.id,
+      slug: summary.slug,
+      name: summary.name,
+      description_md: src.description_md ?? '',
+      schema_sql: src.schema_sql,
+      data_sql: src.data_sql,
+      constraints_sql: src.constraints_sql,
+      hidden_patches: src.hidden_patches,
+      is_bank: Boolean(summary.is_bank),
+      is_custom: Boolean(summary.is_custom),
+      created_by: summary.created_by ?? 2,
+    };
+  }
+
   async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
     await sleep(60);
     const slug = input.slug.trim();
-    const existingIdx = this.mockEnvs.findIndex((e) => e.slug === slug);
+    if (this.mockEnvs.some((e) => e.slug === slug)) {
+      throw new Error(`Slug môi trường '${slug}' đã tồn tại.`);
+    }
+    this.mockEnvSources[slug] = { ...input, slug };
     const next: EnvironmentSummary = {
-      id: existingIdx >= 0 ? this.mockEnvs[existingIdx].id : this.mockEnvs.length + 1,
+      id: this.mockEnvs.length + 1,
       slug,
       name: input.name.trim(),
       description_md: input.description_md ?? '',
       allowed_tables: ['CUSTOM_TABLE'],
       is_bank: false,
       is_custom: true,
+      created_by: 2,
       dataset_count: 1 + input.hidden_patches.filter((h) => h.sql.trim()).length,
       datasets: [
         { id: 1, dataset_name: 'Bộ công khai', is_public: true, weight_score: 100 },
       ],
     };
-    if (existingIdx >= 0) this.mockEnvs[existingIdx] = next;
-    else this.mockEnvs.push(next);
+    this.mockEnvs.push(next);
+    return next;
+  }
+
+  async updateEnvironment(slug: string, input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    await sleep(60);
+    const existingIdx = this.mockEnvs.findIndex((e) => e.slug === slug);
+    if (existingIdx < 0) {
+      throw new Error(`Không tìm thấy môi trường '${slug}'.`);
+    }
+    this.mockEnvSources[slug] = { ...input, slug };
+    const next: EnvironmentSummary = {
+      ...this.mockEnvs[existingIdx],
+      name: input.name.trim(),
+      description_md: input.description_md ?? '',
+      is_bank: false,
+      is_custom: true,
+      dataset_count: 1 + input.hidden_patches.filter((h) => h.sql.trim()).length,
+      affected_problems: [],
+    };
+    this.mockEnvs[existingIdx] = next;
     return next;
   }
 
@@ -833,6 +883,9 @@ export class MockDataProvider implements DataProvider {
 
   async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
     await sleep(60);
+    if (!mockProblems.some((x) => x.slug === slug)) {
+      throw new Error(`Không tìm thấy đề '${slug}'.`);
+    }
     return this.upsertMockProblem({ ...input, slug }, false);
   }
 
@@ -1316,6 +1369,16 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
+  async getEnvironmentForEditor(slug: string): Promise<EnvironmentEditorDetail | null> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/subadmin/environments/${encodeURIComponent(slug)}`,
+      { headers: this.authHeaders() }
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.extractError(res, 'Không tải được môi trường CSDL để sửa');
+    return res.json();
+  }
+
   async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
     const res = await fetch(`${this.baseUrl}/api/v1/subadmin/environments`, {
       method: 'POST',
@@ -1323,6 +1386,19 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to save environment');
+    return res.json();
+  }
+
+  async updateEnvironment(slug: string, input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/subadmin/environments/${encodeURIComponent(slug)}`,
+      {
+        method: 'PUT',
+        headers: this.authHeaders(true),
+        body: JSON.stringify(input),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Cập nhật môi trường thất bại');
     return res.json();
   }
 

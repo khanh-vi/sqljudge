@@ -1252,6 +1252,11 @@ pub fn install_in_memory(state: &AppState, bank: &ProblemBank) {
                 description_md: Some(env.description_md.clone()),
                 allowed_tables: env.tables.clone(),
                 schema_metadata: env.schema_metadata.clone(),
+                created_by: None,
+                schema_sql: None,
+                data_sql: None,
+                constraints_sql: None,
+                hidden_patches: Vec::new(),
             },
         );
         datasets.retain(|d| d.environment_id != env_id);

@@ -17,8 +17,9 @@ use crate::auth::SubadminUser;
 use crate::db::tag_display_name;
 use crate::errors::{api_error, ApiError};
 use crate::models::{
-    DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto, ProblemDatasetRecord,
-    ProblemEditorDto, ProblemRecord, TagDto, WrongSolutionDto,
+    AffectedProblemCheckDto, DatasetSummaryDto, EnvironmentEditorDto, EnvironmentRecord,
+    EnvironmentSummaryDto, HiddenPatchDto, ProblemDatasetRecord, ProblemEditorDto, ProblemRecord,
+    TagDto, WrongSolutionDto,
 };
 use crate::problem_bank::{
     check_sql_parses, compile_environment, is_valid_slug, BankEnvironment, BankProblem,
@@ -425,8 +426,10 @@ pub async fn list_environments(
                 allowed_tables: env.allowed_tables.clone(),
                 is_bank,
                 is_custom,
+                created_by: env.created_by,
                 dataset_count,
                 datasets: env_ds,
+                affected_problems: Vec::new(),
             }
         })
         .collect();
@@ -434,17 +437,96 @@ pub async fn list_environments(
     Ok(Json(out))
 }
 
-fn upsert_environment_in_memory(
+/// GET /api/v1/subadmin/environments/:slug — fetch full custom environment scripts for editing.
+pub async fn get_environment_for_editor(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+) -> Result<Json<EnvironmentEditorDto>, ApiError> {
+    let dto = if let Some(ref db) = state.db {
+        db.get_environment_for_editor(&slug)
+            .await
+            .map_err(db_err)?
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::NOT_FOUND,
+                    "ENVIRONMENT_NOT_FOUND",
+                    format!("Environment '{slug}' not found."),
+                )
+            })?
+    } else {
+        let envs = read_lock(&state.environments);
+        let env = envs.get(&slug).ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "ENVIRONMENT_NOT_FOUND",
+                format!("Environment '{slug}' not found."),
+            )
+        })?;
+        let datasets = read_lock(&state.datasets);
+        let is_bank = datasets.iter().any(|d| {
+            d.environment_id == env.id && d.schema_namespace.starts_with(BANK_NAMESPACE_PREFIX)
+        });
+        let is_custom = datasets.iter().any(|d| {
+            d.environment_id == env.id && d.schema_namespace.starts_with(CUSTOM_NAMESPACE_PREFIX)
+        });
+        EnvironmentEditorDto {
+            id: env.id,
+            slug: env.slug.clone(),
+            name: env.name.clone(),
+            description_md: env.description_md.clone().unwrap_or_default(),
+            schema_sql: env.schema_sql.clone().unwrap_or_default(),
+            data_sql: env.data_sql.clone().unwrap_or_default(),
+            constraints_sql: env.constraints_sql.clone(),
+            hidden_patches: env.hidden_patches.clone(),
+            is_bank,
+            is_custom,
+            created_by: env.created_by,
+        }
+    };
+
+    if dto.is_bank {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "BANK_ENVIRONMENT_PROTECTED",
+            format!(
+                "Environment '{}' belongs to problem-bank/ and cannot be modified from the web editor.",
+                dto.slug
+            ),
+        ));
+    }
+    if !subadmin.0.role.is_admin() && dto.created_by != Some(subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Only the environment creator or an admin can edit this environment.",
+        ));
+    }
+
+    Ok(Json(dto))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_environment_in_memory(
     state: &AppState,
     compiled: &BankEnvironment,
+    schema_sql: &str,
+    data_sql: &str,
+    constraints_sql: Option<&str>,
+    hidden_patches: Vec<HiddenPatchDto>,
+    actor_id: i64,
+    actor_role: UserRole,
+    allow_update: bool,
 ) -> Result<EnvironmentSummaryDto, ApiError> {
     let mut envs = write_lock(&state.environments);
     let mut datasets = write_lock(&state.datasets);
+    let mut problems = write_lock(&state.problems);
 
-    if let Some(existing) = envs.get(&compiled.slug) {
-        let has_bank = datasets
-            .iter()
-            .any(|d| d.environment_id == existing.id && d.schema_namespace.starts_with("bank_"));
+    let existing = envs.get(&compiled.slug).cloned();
+    if let Some(ref ex) = existing {
+        let has_bank = datasets.iter().any(|d| {
+            d.environment_id == ex.id && d.schema_namespace.starts_with(BANK_NAMESPACE_PREFIX)
+        });
         if has_bank {
             return Err(api_error(
                 StatusCode::CONFLICT,
@@ -455,12 +537,40 @@ fn upsert_environment_in_memory(
                 ),
             ));
         }
+        if !allow_update {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "ENVIRONMENT_SLUG_EXISTS",
+                format!(
+                    "Environment slug '{}' already exists; use PUT /api/v1/subadmin/environments/{} to update it.",
+                    compiled.slug, compiled.slug
+                ),
+            ));
+        }
+        if !actor_role.is_admin() && ex.created_by != Some(actor_id) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Only the environment creator or an admin can edit this environment.",
+            ));
+        }
+    } else if allow_update {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "ENVIRONMENT_NOT_FOUND",
+            format!("Environment '{}' not found.", compiled.slug),
+        ));
     }
 
-    let env_id = envs.get(&compiled.slug).map_or_else(
+    let env_id = existing.as_ref().map_or_else(
         || envs.values().map(|e| e.id).max().unwrap_or(0) + 1,
         |e| e.id,
     );
+    let created_by = existing
+        .as_ref()
+        .and_then(|e| e.created_by)
+        .or(Some(actor_id));
+
     envs.insert(
         compiled.slug.clone(),
         EnvironmentRecord {
@@ -470,6 +580,11 @@ fn upsert_environment_in_memory(
             description_md: Some(compiled.description_md.clone()),
             allowed_tables: compiled.tables.clone(),
             schema_metadata: compiled.schema_metadata.clone(),
+            created_by,
+            schema_sql: Some(schema_sql.to_string()),
+            data_sql: Some(data_sql.to_string()),
+            constraints_sql: constraints_sql.map(str::to_string),
+            hidden_patches,
         },
     );
 
@@ -523,6 +638,12 @@ fn upsert_environment_in_memory(
         });
     }
 
+    for problem in problems.values_mut() {
+        if problem.environment_id == env_id {
+            problem.allowed_tables.clone_from(&compiled.tables);
+        }
+    }
+
     let dataset_count = ds_summaries.len();
     Ok(EnvironmentSummaryDto {
         id: env_id,
@@ -532,17 +653,115 @@ fn upsert_environment_in_memory(
         allowed_tables: compiled.tables.clone(),
         is_bank: false,
         is_custom: true,
+        created_by,
         dataset_count,
         datasets: ds_summaries,
+        affected_problems: Vec::new(),
     })
 }
 
-/// POST /api/v1/subadmin/environments — create or update a custom SQL environment from DDL/DML scripts.
-pub async fn save_environment(
-    State(state): State<AppState>,
-    subadmin: SubadminUser,
-    Json(payload): Json<SaveEnvironmentRequest>,
-) -> Result<(StatusCode, Json<EnvironmentSummaryDto>), ApiError> {
+async fn revalidate_environment_problems(
+    state: &AppState,
+    env_id: i64,
+) -> Result<Vec<AffectedProblemCheckDto>, ApiError> {
+    let problems = if let Some(ref db) = state.db {
+        db.list_problems_by_environment(env_id)
+            .await
+            .map_err(db_err)?
+    } else {
+        let mut list: Vec<ProblemRecord> = read_lock(&state.problems)
+            .values()
+            .filter(|p| p.environment_id == env_id)
+            .cloned()
+            .collect();
+        list.sort_by_key(|p| p.id);
+        list
+    };
+
+    if problems.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let datasets = state
+        .load_datasets_for_problem(env_id, BANK_DIALECT)
+        .await
+        .map_err(db_err)?;
+    let mut results = Vec::with_capacity(problems.len());
+
+    for problem in &problems {
+        state.invalidate_problem_reference_cache(problem.id);
+        let spec = problem.to_problem_spec();
+        let sol_sql = spec
+            .solution_queries
+            .get(BANK_DIALECT.as_str())
+            .or_else(|| spec.solution_queries.get("default"))
+            .or_else(|| spec.solution_queries.values().next())
+            .map(String::as_str)
+            .unwrap_or_default();
+
+        if let Err(err) = verify_and_rewrite(sol_sql, &spec, BANK_DIALECT, "sj_env_check") {
+            results.push(AffectedProblemCheckDto {
+                slug: problem.slug.clone(),
+                code: problem.code.clone(),
+                title: problem.title.clone(),
+                ok: false,
+                error: Some(err.to_string()),
+            });
+            continue;
+        }
+        if let Some(check_sql) = spec
+            .verification_queries
+            .as_ref()
+            .and_then(|m| m.get(BANK_DIALECT.as_str()).or_else(|| m.values().next()))
+        {
+            if let Err(err) = verify_and_rewrite(check_sql, &spec, BANK_DIALECT, "sj_env_check") {
+                results.push(AffectedProblemCheckDto {
+                    slug: problem.slug.clone(),
+                    code: problem.code.clone(),
+                    title: problem.title.clone(),
+                    ok: false,
+                    error: Some(err.to_string()),
+                });
+                continue;
+            }
+        }
+
+        if !datasets.is_empty() && state.endpoints.mssql.is_some() {
+            if let Err((_, _, msg)) = verify_solution_on_datasets(state, &spec, &datasets).await {
+                results.push(AffectedProblemCheckDto {
+                    slug: problem.slug.clone(),
+                    code: problem.code.clone(),
+                    title: problem.title.clone(),
+                    ok: false,
+                    error: Some(msg),
+                });
+                continue;
+            }
+        }
+
+        results.push(AffectedProblemCheckDto {
+            slug: problem.slug.clone(),
+            code: problem.code.clone(),
+            title: problem.title.clone(),
+            ok: true,
+            error: None,
+        });
+    }
+
+    Ok(results)
+}
+
+async fn save_environment_inner(
+    state: &AppState,
+    subadmin: &SubadminUser,
+    mut payload: SaveEnvironmentRequest,
+    forced_slug: Option<&str>,
+) -> Result<EnvironmentSummaryDto, ApiError> {
+    let allow_update = forced_slug.is_some();
+    if let Some(s) = forced_slug {
+        payload.slug = s.to_string();
+    }
+
     let hidden_patches: Vec<(String, String)> = payload
         .hidden_patches
         .into_iter()
@@ -557,41 +776,99 @@ pub async fn save_environment(
             (name, h.sql)
         })
         .collect();
+    let stored_patches: Vec<HiddenPatchDto> = hidden_patches
+        .iter()
+        .map(|(name, sql)| HiddenPatchDto {
+            name: name.clone(),
+            sql: sql.clone(),
+        })
+        .collect();
+
+    let schema_sql = payload.schema_sql;
+    let data_sql = payload.data_sql;
+    let constraints_sql = payload
+        .constraints_sql
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let compiled = compile_environment(
         EnvironmentCompileInput {
             slug: payload.slug.trim().to_string(),
             name: payload.name,
             description_md: payload.description_md,
-            schema_sql: payload.schema_sql,
-            data_sql: payload.data_sql,
-            constraints_sql: payload
-                .constraints_sql
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            schema_sql: schema_sql.clone(),
+            data_sql: data_sql.clone(),
+            constraints_sql: constraints_sql.clone(),
             hidden_patches,
         },
         CUSTOM_NAMESPACE_PREFIX,
     )
     .map_err(|e| api_error(StatusCode::BAD_REQUEST, "INVALID_ENVIRONMENT", e))?;
 
-    if let Some(ref db) = state.db {
-        return match db
-            .upsert_custom_environment(&compiled, subadmin.0.id)
+    let mut dto = if let Some(ref db) = state.db {
+        match db
+            .save_custom_environment(
+                &compiled,
+                &schema_sql,
+                &data_sql,
+                constraints_sql.as_deref(),
+                &stored_patches,
+                subadmin.0.id,
+                subadmin.0.role,
+                allow_update,
+            )
             .await
             .map_err(db_err)?
         {
-            Ok(dto) => Ok((StatusCode::CREATED, Json(dto))),
-            Err(msg) => Err(api_error(
-                StatusCode::CONFLICT,
-                "BANK_ENVIRONMENT_PROTECTED",
-                msg,
-            )),
-        };
+            Ok(dto) => dto,
+            Err((status, err_code, message)) => {
+                return Err(api_error(
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                    err_code,
+                    message,
+                ));
+            }
+        }
+    } else {
+        save_environment_in_memory(
+            state,
+            &compiled,
+            &schema_sql,
+            &data_sql,
+            constraints_sql.as_deref(),
+            stored_patches,
+            subadmin.0.id,
+            subadmin.0.role,
+            allow_update,
+        )?
+    };
+
+    if allow_update {
+        dto.affected_problems = revalidate_environment_problems(state, dto.id).await?;
     }
 
-    let dto = upsert_environment_in_memory(&state, &compiled)?;
+    Ok(dto)
+}
+
+/// POST /api/v1/subadmin/environments — create a new custom SQL environment (rejects duplicate slugs with 409).
+pub async fn create_environment(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Json(payload): Json<SaveEnvironmentRequest>,
+) -> Result<(StatusCode, Json<EnvironmentSummaryDto>), ApiError> {
+    let dto = save_environment_inner(&state, &subadmin, payload, None).await?;
     Ok((StatusCode::CREATED, Json(dto)))
+}
+
+/// PUT /api/v1/subadmin/environments/:slug — update an existing custom SQL environment in place and re-validate dependent problems.
+pub async fn update_environment(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+    Json(payload): Json<SaveEnvironmentRequest>,
+) -> Result<Json<EnvironmentSummaryDto>, ApiError> {
+    let dto = save_environment_inner(&state, &subadmin, payload, Some(&slug)).await?;
+    Ok(Json(dto))
 }
 
 /// GET /api/v1/subadmin/problems — list teacher-owned problems (or all problems for admins) including drafts.
@@ -640,10 +917,10 @@ pub async fn list_editable_problems(
 /// GET /api/v1/subadmin/problems/:slug — fetch full problem definition (solution + wrong samples) for teacher editing.
 pub async fn get_problem_for_editor(
     State(state): State<AppState>,
-    _subadmin: SubadminUser,
+    subadmin: SubadminUser,
     Path(slug): Path<String>,
 ) -> Result<Json<ProblemEditorDto>, ApiError> {
-    if let Some(ref db) = state.db {
+    let dto = if let Some(ref db) = state.db {
         let mut dto = db
             .get_problem_for_editor(&slug)
             .await
@@ -656,61 +933,70 @@ pub async fn get_problem_for_editor(
                 )
             })?;
         dto.is_bank = dto.is_bank || state.is_bank_problem_slug(&dto.slug);
-        return Ok(Json(dto));
+        dto
+    } else {
+        let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
+        let problems = read_lock(&state.problems);
+        let p = problems.get(&slug).ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "PROBLEM_NOT_FOUND",
+                format!("Problem '{slug}' not found."),
+            )
+        })?;
+        let is_bank = state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
+        let wrong_map = read_lock(&state.problem_wrong_solutions);
+        let wrong_solutions = wrong_map.get(&p.id).cloned().unwrap_or_default();
+
+        let solution_sql = p
+            .solution_queries
+            .get(BANK_DIALECT.as_str())
+            .or_else(|| p.solution_queries.get("default"))
+            .or_else(|| p.solution_queries.values().next())
+            .cloned()
+            .unwrap_or_default();
+        let check_query = p.verification_queries.as_ref().and_then(|map| {
+            map.get(BANK_DIALECT.as_str())
+                .or_else(|| map.get("default"))
+                .or_else(|| map.values().next())
+                .cloned()
+        });
+
+        ProblemEditorDto {
+            id: p.id,
+            code: p.code.clone(),
+            slug: p.slug.clone(),
+            title: p.title.clone(),
+            environment_slug: p.environment_slug.clone(),
+            is_bank,
+            is_visible: p.is_visible,
+            created_by: p.created_by,
+            difficulty: p.difficulty.clone(),
+            mode: p.mode,
+            statement_md: p.statement_md.clone(),
+            hint_md: p.hint_md.clone(),
+            editorial_md: p.editorial_md.clone(),
+            strict_order: p.strict_order,
+            case_sensitive_cols: p.case_sensitive_cols,
+            float_epsilon: p.float_epsilon,
+            time_limit_ms: p.time_limit_ms,
+            forbidden_ast_keywords: p.forbidden_ast_keywords.clone(),
+            tags: p.tags.iter().map(|t| t.slug.clone()).collect(),
+            solution_sql,
+            check_query,
+            wrong_solutions,
+        }
+    };
+
+    if !dto.is_bank && !subadmin.0.role.is_admin() && dto.created_by != Some(subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Only the problem author or an admin can inspect or edit this problem.",
+        ));
     }
 
-    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
-    let problems = read_lock(&state.problems);
-    let p = problems.get(&slug).ok_or_else(|| {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "PROBLEM_NOT_FOUND",
-            format!("Problem '{slug}' not found."),
-        )
-    })?;
-    let is_bank = state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
-    let wrong_map = read_lock(&state.problem_wrong_solutions);
-    let wrong_solutions = wrong_map.get(&p.id).cloned().unwrap_or_default();
-
-    let solution_sql = p
-        .solution_queries
-        .get(BANK_DIALECT.as_str())
-        .or_else(|| p.solution_queries.get("default"))
-        .or_else(|| p.solution_queries.values().next())
-        .cloned()
-        .unwrap_or_default();
-    let check_query = p.verification_queries.as_ref().and_then(|map| {
-        map.get(BANK_DIALECT.as_str())
-            .or_else(|| map.get("default"))
-            .or_else(|| map.values().next())
-            .cloned()
-    });
-
-    Ok(Json(ProblemEditorDto {
-        id: p.id,
-        code: p.code.clone(),
-        slug: p.slug.clone(),
-        title: p.title.clone(),
-        environment_slug: p.environment_slug.clone(),
-        is_bank,
-        is_visible: p.is_visible,
-        created_by: p.created_by,
-        difficulty: p.difficulty.clone(),
-        mode: p.mode,
-        statement_md: p.statement_md.clone(),
-        hint_md: p.hint_md.clone(),
-        editorial_md: p.editorial_md.clone(),
-        strict_order: p.strict_order,
-        case_sensitive_cols: p.case_sensitive_cols,
-        float_epsilon: p.float_epsilon,
-        time_limit_ms: p.time_limit_ms,
-        forbidden_ast_keywords: p.forbidden_ast_keywords.clone(),
-        tags: p.tags.iter().map(|t| t.slug.clone()).collect(),
-        solution_sql,
-        check_query,
-        wrong_solutions,
-        is_visible: payload.is_visible,
-    }))
+    Ok(Json(dto))
 }
 
 fn build_temp_problem_spec(draft: &ValidatedDraft, allowed_tables: Vec<String>) -> ProblemSpec {
@@ -749,7 +1035,14 @@ async fn verify_solution_on_datasets(
     state: &AppState,
     spec: &ProblemSpec,
     datasets: &[ProblemDatasetRecord],
-) -> Result<(Vec<DatasetVerifyResult>, Vec<PreparedDatasetRef>, Vec<String>), ApiError> {
+) -> Result<
+    (
+        Vec<DatasetVerifyResult>,
+        Vec<PreparedDatasetRef>,
+        Vec<String>,
+    ),
+    (StatusCode, &'static str, String),
+> {
     let mut warnings = Vec::new();
     let mut dataset_results = Vec::with_capacity(datasets.len());
     let mut prepared_refs = Vec::with_capacity(datasets.len());
@@ -760,17 +1053,17 @@ async fn verify_solution_on_datasets(
             .acquire(SandboxKind::DryRun, None)
             .await
             .map_err(|_| {
-                api_error(
+                (
                     StatusCode::TOO_MANY_REQUESTS,
                     "SANDBOX_BUSY",
-                    "Hàng đợi SQL Server đang bận, thử lại sau vài giây.",
+                    "Hàng đợi SQL Server đang bận, thử lại sau vài giây.".to_string(),
                 )
             })?;
         let scripts = DatasetScripts::new(&ds.ddl_script, &ds.seed_script);
         let ref_out = generate_reference(spec, BANK_DIALECT, &scripts, ds.id, &state.endpoints)
             .await
             .map_err(|e| {
-                api_error(
+                (
                     StatusCode::BAD_REQUEST,
                     "SOLUTION_EXECUTION_FAILED",
                     format!("Lời giải mẫu lỗi trên {}: {e}", ds.dataset_name),
@@ -858,7 +1151,9 @@ pub async fn verify_problem_draft(
     }
 
     let (dataset_results, prepared_refs, mut warnings) =
-        verify_solution_on_datasets(&state, &spec, &datasets).await?;
+        verify_solution_on_datasets(&state, &spec, &datasets)
+            .await
+            .map_err(|(status, code, msg)| api_error(status, code, msg))?;
 
     if prepared_refs.len() > 1 {
         let pub_sorted = {
@@ -984,7 +1279,7 @@ pub async fn verify_problem_draft(
 
 async fn save_problem_inner(
     state: &AppState,
-    subadmin_id: i64,
+    subadmin: &SubadminUser,
     payload: ProblemDraftRequest,
     forced_slug: Option<&str>,
 ) -> Result<ProblemEditorDto, ApiError> {
@@ -1012,7 +1307,9 @@ async fn save_problem_inner(
         .map_err(db_err)?;
     if !datasets.is_empty() && state.endpoints.mssql.is_some() {
         let spec = build_temp_problem_spec(&draft, env.allowed_tables.clone());
-        verify_solution_on_datasets(state, &spec, &datasets).await?;
+        verify_solution_on_datasets(state, &spec, &datasets)
+            .await
+            .map_err(|(status, code, msg)| api_error(status, code, msg))?;
     }
 
     if let Some(ref db) = state.db {
@@ -1035,7 +1332,8 @@ async fn save_problem_inner(
                 &draft.solution_sql,
                 draft.check_query.as_deref(),
                 &draft.wrong_solutions,
-                subadmin_id,
+                subadmin.0.id,
+                subadmin.0.role,
                 draft.is_visible,
                 is_bank_slug,
                 allow_overwrite,
@@ -1057,8 +1355,9 @@ async fn save_problem_inner(
 
     let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
     let mut problems = write_lock(&state.problems);
-    let existing_in_bank_env = problems
-        .get(&draft.slug)
+    let existing = problems.get(&draft.slug).cloned();
+    let existing_in_bank_env = existing
+        .as_ref()
         .is_some_and(|p| bank_envs.contains(&p.environment_id));
     if bank_envs.contains(&env.id) || is_bank_slug || existing_in_bank_env {
         return Err(api_error(
@@ -1070,7 +1369,22 @@ async fn save_problem_inner(
             ),
         ));
     }
-    if !allow_overwrite && problems.contains_key(&draft.slug) {
+    if allow_overwrite {
+        let Some(ref ex) = existing else {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                "PROBLEM_NOT_FOUND",
+                format!("Problem '{}' not found.", draft.slug),
+            ));
+        };
+        if !subadmin.0.role.is_admin() && ex.created_by != Some(subadmin.0.id) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "Only the problem author or an admin can edit this problem.",
+            ));
+        }
+    } else if existing.is_some() {
         return Err(api_error(
             StatusCode::CONFLICT,
             "PROBLEM_SLUG_EXISTS",
@@ -1094,15 +1408,17 @@ async fn save_problem_inner(
         ));
     }
 
-    let next_id = problems.get(&draft.slug).map_or_else(
+    let next_id = existing.as_ref().map_or_else(
         || problems.values().map(|p| p.id).max().unwrap_or(0) + 1,
         |p| p.id,
     );
-    let existing = problems.get(&draft.slug);
     let is_visible = draft
         .is_visible
-        .unwrap_or_else(|| existing.is_some_and(|p| p.is_visible));
-    let created_by = existing.and_then(|p| p.created_by).or(Some(subadmin_id));
+        .unwrap_or_else(|| existing.as_ref().is_some_and(|p| p.is_visible));
+    let created_by = existing
+        .as_ref()
+        .and_then(|p| p.created_by)
+        .or(Some(subadmin.0.id));
 
     let tags: Vec<TagDto> = draft
         .tags
@@ -1153,8 +1469,8 @@ async fn save_problem_inner(
         solution_queries,
         verification_queries,
         total_points: 100,
-        accepted_count: problems.get(&draft.slug).map_or(0, |p| p.accepted_count),
-        submission_count: problems.get(&draft.slug).map_or(0, |p| p.submission_count),
+        accepted_count: existing.as_ref().map_or(0, |p| p.accepted_count),
+        submission_count: existing.as_ref().map_or(0, |p| p.submission_count),
         is_visible,
         created_by,
         tags,
@@ -1201,7 +1517,7 @@ pub async fn create_problem(
     subadmin: SubadminUser,
     Json(payload): Json<ProblemDraftRequest>,
 ) -> Result<(StatusCode, Json<ProblemEditorDto>), ApiError> {
-    let dto = save_problem_inner(&state, subadmin.0.id, payload, None).await?;
+    let dto = save_problem_inner(&state, &subadmin, payload, None).await?;
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
@@ -1212,7 +1528,7 @@ pub async fn update_problem(
     Path(slug): Path<String>,
     Json(payload): Json<ProblemDraftRequest>,
 ) -> Result<Json<ProblemEditorDto>, ApiError> {
-    let dto = save_problem_inner(&state, subadmin.0.id, payload, Some(&slug)).await?;
+    let dto = save_problem_inner(&state, &subadmin, payload, Some(&slug)).await?;
     Ok(Json(dto))
 }
 
@@ -1243,7 +1559,9 @@ pub async fn set_problem_visibility(
             .map_err(db_err)?;
         if !datasets.is_empty() {
             let spec = problem.to_problem_spec();
-            verify_solution_on_datasets(&state, &spec, &datasets).await?;
+            verify_solution_on_datasets(&state, &spec, &datasets)
+                .await
+                .map_err(|(status, code, msg)| api_error(status, code, msg))?;
         }
     }
 

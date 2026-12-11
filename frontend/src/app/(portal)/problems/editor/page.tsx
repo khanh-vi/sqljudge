@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileCode2,
   Lock,
+  Pencil,
   Play,
   Plus,
   Save,
@@ -17,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AffectedProblemCheck,
   EditableProblemSummary,
   EnvironmentSummary,
   HiddenPatchInput,
@@ -127,6 +129,9 @@ function ProblemEditorInner() {
   const [showToml, setShowToml] = React.useState(false);
 
   // Environment editor state
+  const [editingEnvSlug, setEditingEnvSlug] = React.useState<string | null>(null);
+  const [loadingEnvEdit, setLoadingEnvEdit] = React.useState(false);
+  const [envAffectedProblems, setEnvAffectedProblems] = React.useState<AffectedProblemCheck[]>([]);
   const [envSlug, setEnvSlug] = React.useState('');
   const [envName, setEnvName] = React.useState('');
   const [envDesc, setEnvDesc] = React.useState('');
@@ -399,12 +404,63 @@ function ProblemEditorInner() {
     }
   };
 
+  const resetEnvForm = () => {
+    setEditingEnvSlug(null);
+    setEnvSlug('');
+    setEnvName('');
+    setEnvDesc('');
+    setSchemaSql(
+      'CREATE TABLE SANPHAM (\n  MASP CHAR(4) PRIMARY KEY,\n  TENSP VARCHAR(40),\n  GIA MONEY\n);'
+    );
+    setDataSql(
+      "INSERT INTO SANPHAM (MASP, TENSP, GIA) VALUES ('SP01', 'But bi', 5000), ('SP02', 'Vo 100 trang', 12000);"
+    );
+    setConstraintsSql('');
+    setHiddenPatches([
+      {
+        name: '01-du-lieu-bien',
+        sql: "INSERT INTO SANPHAM (MASP, TENSP, GIA) VALUES ('SP03', 'Thuoc ke', 10000);",
+      },
+    ]);
+    setEnvAffectedProblems([]);
+    setEnvMsg(null);
+  };
+
+  const handleLoadEnvForEdit = async (targetSlug: string) => {
+    setLoadingEnvEdit(true);
+    setEnvMsg(null);
+    setEnvAffectedProblems([]);
+    try {
+      const detail = await provider.getEnvironmentForEditor(targetSlug);
+      if (!detail) {
+        setEnvMsg({ ok: false, text: `Không tìm thấy môi trường "${targetSlug}".` });
+        return;
+      }
+      setEditingEnvSlug(detail.slug);
+      setEnvSlug(detail.slug);
+      setEnvName(detail.name);
+      setEnvDesc(detail.description_md ?? '');
+      setSchemaSql(detail.schema_sql);
+      setDataSql(detail.data_sql);
+      setConstraintsSql(detail.constraints_sql ?? '');
+      setHiddenPatches(detail.hidden_patches);
+    } catch (err) {
+      setEnvMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không tải được dữ liệu môi trường.',
+      });
+    } finally {
+      setLoadingEnvEdit(false);
+    }
+  };
+
   const handleSaveEnv = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingEnv(true);
     setEnvMsg(null);
+    setEnvAffectedProblems([]);
     try {
-      const saved = await provider.saveEnvironment({
+      const envInput = {
         slug: envSlug.trim(),
         name: envName.trim(),
         description_md: envDesc.trim(),
@@ -412,13 +468,23 @@ function ProblemEditorInner() {
         data_sql: dataSql,
         constraints_sql: constraintsSql.trim() || undefined,
         hidden_patches: hiddenPatches.filter((h) => h.sql.trim()),
-      });
+      };
+      const saved = editingEnvSlug
+        ? await provider.updateEnvironment(editingEnvSlug, envInput)
+        : await provider.saveEnvironment(envInput);
       const updatedEnvs = await provider.getEnvironments();
       setEnvironments(updatedEnvs);
+      setEditingEnvSlug(saved.slug);
       setEnvironmentSlug(saved.slug);
+      const affected = saved.affected_problems ?? [];
+      setEnvAffectedProblems(affected);
+      const brokenCount = affected.filter((p) => !p.ok).length;
       setEnvMsg({
-        ok: true,
-        text: `Đã lưu môi trường "${saved.name}" (${saved.dataset_count} bộ dữ liệu) và chọn sẵn cho đề bài.`,
+        ok: brokenCount === 0,
+        text:
+          brokenCount > 0
+            ? `Đã cập nhật môi trường "${saved.name}", nhưng có ${brokenCount} đề đang dùng môi trường này bị lỗi kiểm tra lại bên dưới.`
+            : `Đã lưu môi trường "${saved.name}" (${saved.dataset_count} bộ dữ liệu) và chọn sẵn cho đề bài.`,
       });
     } catch (err) {
       setEnvMsg({
@@ -1032,24 +1098,44 @@ function ProblemEditorInner() {
                     <th>Loại</th>
                     <th>Các bảng</th>
                     <th className="num">Số bộ dữ liệu</th>
+                    <th>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {environments.map((env) => (
-                    <tr key={env.id}>
-                      <td className="mono">{env.slug}</td>
-                      <td>{env.name}</td>
-                      <td className="small muted">
-                        {env.is_custom
-                          ? 'Tùy chỉnh (custom_)'
-                          : env.is_bank
-                            ? 'Ngân hàng đề (chỉ đọc)'
-                            : 'Mẫu hệ thống'}
-                      </td>
-                      <td className="mono small">{env.allowed_tables.join(', ')}</td>
-                      <td className="num">{env.dataset_count}</td>
-                    </tr>
-                  ))}
+                  {environments.map((env) => {
+                    const canEditEnv =
+                      Boolean(env.is_custom) &&
+                      (role === 'admin' || env.created_by === sessionUserId);
+                    return (
+                      <tr key={env.id}>
+                        <td className="mono">{env.slug}</td>
+                        <td>{env.name}</td>
+                        <td className="small muted">
+                          {env.is_custom
+                            ? 'Tùy chỉnh (custom_)'
+                            : env.is_bank
+                              ? 'Ngân hàng đề (chỉ đọc)'
+                              : 'Mẫu hệ thống'}
+                        </td>
+                        <td className="mono small">{env.allowed_tables.join(', ')}</td>
+                        <td className="num">{env.dataset_count}</td>
+                        <td>
+                          {canEditEnv ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={loadingEnvEdit}
+                              onClick={() => handleLoadEnvForEdit(env.slug)}
+                            >
+                              <Pencil /> Sửa
+                            </button>
+                          ) : (
+                            <span className="small muted">Chỉ xem</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1057,8 +1143,19 @@ function ProblemEditorInner() {
 
           <div className="card">
             <div className="card-head">
-              <h2>Tạo mới / Cập nhật môi trường CSDL tùy chỉnh</h2>
-              <span className="muted small">Chuẩn T-SQL (không ghi dbo. / USE / CREATE DATABASE)</span>
+              <h2>
+                {editingEnvSlug
+                  ? `Chỉnh sửa môi trường: ${editingEnvSlug}`
+                  : 'Tạo mới môi trường CSDL tùy chỉnh'}
+              </h2>
+              <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
+                <span className="muted small">Chuẩn T-SQL (không ghi dbo. / USE / CREATE DATABASE)</span>
+                {editingEnvSlug && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={resetEnvForm}>
+                    <Plus /> Tạo môi trường mới
+                  </button>
+                )}
+              </div>
             </div>
             <div className="card-body">
               <form className="form" onSubmit={handleSaveEnv}>
@@ -1072,6 +1169,7 @@ function ProblemEditorInner() {
                       id="env_slug"
                       className="mono"
                       value={envSlug}
+                      readOnly={Boolean(editingEnvSlug)}
                       onChange={(e) => setEnvSlug(slugify(e.target.value))}
                       maxLength={40}
                       placeholder="qlkh-custom"
@@ -1201,12 +1299,51 @@ function ProblemEditorInner() {
 
                 <div className="form-actions">
                   <button type="submit" className="btn btn-primary" disabled={savingEnv}>
-                    <Save /> {savingEnv ? 'Đang lưu môi trường…' : 'Lưu môi trường'}
+                    <Save />{' '}
+                    {savingEnv
+                      ? 'Đang lưu môi trường…'
+                      : editingEnvSlug
+                        ? 'Cập nhật môi trường'
+                        : 'Lưu môi trường'}
                   </button>
                 </div>
               </form>
             </div>
           </div>
+
+          {envAffectedProblems.length > 0 && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Kiểm tra các đề đang dùng môi trường này</h2>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Mã đề</th>
+                      <th>Tiêu đề</th>
+                      <th>Trạng thái</th>
+                      <th>Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {envAffectedProblems.map((p) => (
+                      <tr key={p.slug}>
+                        <td className="mono">{p.code}</td>
+                        <td>{p.title}</td>
+                        <td>
+                          <span className={`badge ${p.ok ? 'badge-ok' : 'badge-bad'}`}>
+                            {p.ok ? 'Hợp lệ' : 'Bị lỗi'}
+                          </span>
+                        </td>
+                        <td className="small">{p.error ?? '–'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>
