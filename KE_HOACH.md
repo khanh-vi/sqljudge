@@ -52,15 +52,17 @@ Việc còn lại trước demo 14/12:
 | Huy | Gộp tag `except` vào danh mục chủ đề (`tags.rs`), xem xét đưa `dai-so-quan-he` thành chủ đề; làm sau khi PR Ôn thi merge | [#59](https://github.com/khanh-vi/sqljudge/issues/59) |
 | Trí | Kiểm tra bản nhóm trên mạng sau khi deploy: đăng nhập, nộp T-SQL, `test_persistence.py` trên `sqljudge.onrender.com`; sửa [trien-khai.md](docs/trien-khai.md) ghi đúng bản nhóm | [#31](https://github.com/khanh-vi/sqljudge/issues/31) |
 | Trí | Chạy `test_contest.py` đủ 100 thí sinh, ghi kết quả | [#32](https://github.com/khanh-vi/sqljudge/issues/32) |
-| Trí | Lưu kết quả và bộ đề cố định cho phần phụ thuộc hàm (cần API); làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
+| Trí | Lưu kết quả ôn thi (phụ thuộc hàm, sơ đồ ER) và bộ đề cố định (cần API); phần ER làm sau #60; làm sau #31, #32, không kịp demo thì ghi vào báo cáo | [#56](https://github.com/khanh-vi/sqljudge/issues/56) |
 | Thịnh | Thêm khoảng 8 đề đại số quan hệ (ít nhất 5 đề QLBH), tag `dai-so-quan-he` | [#55](https://github.com/khanh-vi/sqljudge/issues/55) |
+| Huy, Thịnh | Đưa đề ER vào `problem-bank/er/`, chấm ER trên server (Huy), thêm loại đề ER vào trang soạn đề (Thịnh); làm sau PR `onthi/ve-er` | [#60](https://github.com/khanh-vi/sqljudge/issues/60) |
+| Thịnh | Thêm khoảng 6 đề vẽ sơ đồ ER | [#61](https://github.com/khanh-vi/sqljudge/issues/61) |
 | Thịnh | Trang Làm bài hiện lại các lần nộp của mình (AC và chưa AC), tự nạp bài AC gần nhất khi mở đề; server thêm lọc bài nộp theo đề | [#58](https://github.com/khanh-vi/sqljudge/issues/58) |
 | KVi | Sau khi Render chạy bản mới: chạy `seed_demo.py --copy-case` lên bản trên mạng để có ca nghi vấn cao khi demo | |
 | KVi | Sau khi deploy: thử lại `/on-thi` trên bản trên mạng (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | |
 | KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
 | KVi | Thêm luồng "giảng viên rà soát bài giống nhau" và luồng Ôn thi vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
 | KVi | Chạy danh sách kiểm tra trên bản trên mạng, dùng làm trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
-| Cả nhóm | Chốt có làm vẽ sơ đồ ER hay không (mặc định chưa làm đợt này) | |
+| KVi | Mở PR vẽ sơ đồ ER + splitter (`onthi/ve-er`), nhờ Trí review phần `Workspace.tsx`; merge trước #58 để tránh conflict | |
 
 ## Phân công
 
