@@ -24,7 +24,6 @@ Tình trạng ngày 26/11 ([repo](https://github.com/khanh-vi/sqljudge), việc 
 - **Triển khai:** chưa có bản trên mạng. Database Azure chưa tạo được (subscription bị khóa).
 - **GitHub:** chưa bật được branch protection vì repo private ở gói Free ([#42](https://github.com/khanh-vi/sqljudge/issues/42)).
 
-Cập nhật 11/12 — **Ôn thi lý thuyết** (KVi, nhánh `onthi/thu-vien`, chưa mở PR; ghi chú cho người làm tiếp: [docs/context-on-thi.md](docs/context-on-thi.md)):
 
 - **Đã xong:**
   - Thư viện dịch đại số quan hệ (ký hiệu chương 3) sang T-SQL: `frontend/src/lib/relalg.ts`. Có báo lỗi kèm dòng/cột và cho xem từng phép gán.
@@ -64,7 +63,7 @@ Chỗ có thể đụng nhau:
 
 | # | Việc | Người | Ghi chú |
 | --- | --- | --- | --- |
-| 1 | Merge PR #52 (phát hiện bài giống nhau), sau đó mở PR cho `onthi/thu-vien` | KVi | Merge #52 trước để tránh conflict ở `globals.css` |
+| 1 | Merge `main` vào `onthi/thu-vien` rồi mở PR | KVi | PR #52 đã merge; khi merge `main` vào nhánh này sẽ conflict ở cuối `globals.css`, xử lý bằng cách giữ cả hai khối CSS |
 | 2 | Review PR Ôn thi, deploy `main` mới lên Render và Vercel | Huy (review), KVi | Render vẫn chạy bản `main` cũ |
 | 3 | Thử lại `/on-thi` trên bản online (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | KVi | Sau khi deploy |
 | 4 | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai | Huy | Ảnh hưởng mọi đề QLGV, chạy lại `check_problem_bank.py` |

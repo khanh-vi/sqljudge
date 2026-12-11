@@ -601,6 +601,7 @@ function RaWorkspace({
                   Chép
                 </button>
                 <pre>{compiled.sql}</pre>
+                <p className="small muted">Câu SQL này được dịch ngay trên trình duyệt từ biểu thức bạn đang gõ (kể cả bản nháp lưu từ lần trước), chưa gửi lên server cho tới khi bạn bấm Chạy thử hoặc Nộp bài.</p>
                 <p className="small muted">Mỗi phép toán là một CTE; tên CTE trùng tên quan hệ bạn gán. Kết quả cuối lấy DISTINCT vì quan hệ là tập hợp.</p>
               </div>
             ) : (
