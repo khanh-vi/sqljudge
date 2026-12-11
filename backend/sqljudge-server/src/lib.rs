@@ -23,7 +23,7 @@ use axum::{
     http::{header, HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::Response,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -157,11 +157,25 @@ pub fn create_app(state: AppState) -> Router {
         .route("/api/v1/classes/join", post(routes::classes::join_class))
         .route(
             "/api/v1/classes/:code",
-            get(routes::classes::get_class_detail),
+            get(routes::classes::get_class_detail)
+                .put(routes::classes::update_class)
+                .delete(routes::classes::delete_class),
+        )
+        .route(
+            "/api/v1/classes/:code/invite-code/regenerate",
+            post(routes::classes::regenerate_invite_code),
         )
         .route(
             "/api/v1/classes/:code/assignments",
             post(routes::classes::create_assignment),
+        )
+        .route(
+            "/api/v1/classes/:code/assignments/:assignment_id",
+            put(routes::classes::update_assignment).delete(routes::classes::delete_assignment),
+        )
+        .route(
+            "/api/v1/classes/:code/members/:member_id",
+            delete(routes::classes::remove_class_member),
         )
         .route(
             "/api/v1/classes/:code/grades",

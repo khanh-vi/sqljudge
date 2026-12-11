@@ -14,7 +14,8 @@ use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
     ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
     ProblemDatasetRecord, ProblemEditorDto, ProblemRecord, ProblemScoreboardCell, RoleAuditLog,
-    StudentGradeDto, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
+    StudentGradeDto, StudentProblemGradeDto, SubmissionRecord, TagDto, UserRecord,
+    WrongSolutionDto,
 };
 use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
@@ -22,6 +23,19 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
+const CLASS_INVITE_CODE_SQL: &str = include_str!("../../../migrations/0006_class_invite_code.sql");
+
+/// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
+#[must_use]
+pub fn generate_class_invite_code() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -29,6 +43,15 @@ pub enum ClassAccessResult {
     NotFound,
     Forbidden,
     Allowed(ClassroomDto),
+}
+
+/// Access level when reading a classroom's gradebook (#88).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradebookAccess {
+    NotFound,
+    Forbidden,
+    Instructor,
+    Member,
 }
 
 /// Domain-level validation/permission errors for classroom mutations.
@@ -362,6 +385,10 @@ impl Database {
             .batch_execute(PROBLEM_WRONG_SOLUTIONS_SQL)
             .await
             .map_err(|e| format!("Failed to apply problem_wrong_solutions migration: {e}"))?;
+        client
+            .batch_execute(CLASS_INVITE_CODE_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply class_invite_code migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -2723,6 +2750,22 @@ impl Database {
             .collect())
     }
 
+    /// Id and instructor_id of the active class with this code, if it exists.
+    pub async fn get_class_id_and_instructor_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<(i64, i64)>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&code],
+            )
+            .await
+            .map_err(|e| format!("Query get_class_id_and_instructor_by_code failed: {e}"))?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
+
     /// Id of the class with this code, if it exists.
     pub async fn get_class_id_by_code(&self, code: &str) -> Result<Option<i64>, String> {
         let client = self.client().await?;
@@ -2763,7 +2806,7 @@ impl Database {
 
         let assignment_rows = client
             .query(
-                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct
+                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_at
                  FROM class_assignments
                  WHERE class_id = ANY($1)
                  ORDER BY deadline ASC, id ASC",
@@ -2781,6 +2824,7 @@ impl Database {
             let aid: i64 = row.get(0);
             let cid: i64 = row.get(1);
             let deadline: DateTime<Utc> = row.get(4);
+            let created_at: DateTime<Utc> = row.get(7);
             assignment_ids.push(aid);
             assignment_class_map.insert(aid, cid);
             assignment_dtos.insert(
@@ -2791,6 +2835,7 @@ impl Database {
                         id: aid,
                         title: row.get(2),
                         description_md: row.get(3),
+                        created_at: Some(created_at.to_rfc3339()),
                         deadline: deadline.to_rfc3339(),
                         problem_count: 0,
                         allow_late: row.get(5),
@@ -2807,9 +2852,15 @@ impl Database {
                     "SELECT ap.assignment_id, p.id, p.code, p.slug, p.title, p.difficulty::text, ap.points,
                             (SELECT MIN(s.created_at)
                              FROM submissions s
-                             WHERE s.user_id = $2 AND s.problem_id = p.id AND s.verdict = 'Accepted') AS first_ac
+                             WHERE s.user_id = $2
+                               AND s.problem_id = p.id
+                               AND s.verdict = 'Accepted'
+                               AND s.contest_id IS NULL
+                               AND s.created_at >= GREATEST(ca.created_at, COALESCE(cm.joined_at, ca.created_at))) AS first_ac
                      FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
                      JOIN problems p ON p.id = ap.problem_id
+                     LEFT JOIN class_members cm ON cm.class_id = ca.class_id AND cm.user_id = $2
                      WHERE ap.assignment_id = ANY($1)
                      ORDER BY ap.sort_order ASC, p.id ASC",
                     &[&assignment_ids, &viewer_id],
@@ -2876,7 +2927,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2890,7 +2942,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2907,7 +2960,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2930,6 +2984,14 @@ impl Database {
             .into_iter()
             .map(|r| {
                 let cid: i64 = r.get(0);
+                let instructor_id: i64 = r.get(6);
+                let raw_invite: String = r.get(7);
+                let is_instructor = role.is_admin() || instructor_id == user_id;
+                let invite_code = if is_instructor {
+                    Some(raw_invite)
+                } else {
+                    None
+                };
                 let assignments = assignments_map.remove(&cid).unwrap_or_default();
                 let problem_count = Self::distinct_problem_count(&assignments);
                 ClassroomDto {
@@ -2938,6 +3000,8 @@ impl Database {
                     name: r.get(2),
                     semester: r.get(3),
                     instructor_name: r.get(4),
+                    is_instructor,
+                    invite_code,
                     student_count: i32::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                     problem_count,
                     assignments,
@@ -2957,7 +3021,8 @@ impl Database {
             .query_opt(
                 "SELECT c.id, c.code, c.name, c.semester, u.full_name, c.instructor_id,
                         (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
-                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2),
+                        c.invite_code
                  FROM classes c
                  JOIN users u ON u.id = c.instructor_id
                  WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
@@ -2973,7 +3038,9 @@ impl Database {
         let cid: i64 = r.get(0);
         let instructor_id: i64 = r.get(5);
         let is_member: bool = r.get(7);
-        let allowed = viewer_role.is_admin() || instructor_id == viewer_id || is_member;
+        let raw_invite: String = r.get(8);
+        let can_manage = viewer_role.is_admin() || instructor_id == viewer_id;
+        let allowed = can_manage || is_member;
         if !allowed {
             return Ok(ClassAccessResult::Forbidden);
         }
@@ -2989,6 +3056,8 @@ impl Database {
             name: r.get(2),
             semester: r.get(3),
             instructor_name: r.get(4),
+            is_instructor: can_manage,
+            invite_code: if can_manage { Some(raw_invite) } else { None },
             student_count: i32::try_from(r.get::<_, i64>(6)).unwrap_or(0),
             problem_count,
             assignments,
@@ -3028,16 +3097,17 @@ impl Database {
             .get(0);
         if exists {
             return Ok(Err(ClassActionError::Conflict(format!(
-                "Class code '{code}' already exists."
+                "Mã lớp '{code}' đã tồn tại."
             ))));
         }
 
+        let invite_code = generate_class_invite_code();
         let row = client
             .query_one(
-                "INSERT INTO classes (code, name, semester, instructor_id)
-                 VALUES ($1, $2, $3, $4)
-                 RETURNING id, code, name, semester",
-                &[&code, &name, &semester, &instructor_id],
+                "INSERT INTO classes (code, name, semester, instructor_id, invite_code)
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id, code, name, semester, invite_code",
+                &[&code, &name, &semester, &instructor_id, &invite_code],
             )
             .await
             .map_err(|e| format!("Failed to insert class: {e}"))?;
@@ -3057,30 +3127,159 @@ impl Database {
             name: row.get(2),
             semester: row.get(3),
             instructor_name,
+            is_instructor: true,
+            invite_code: Some(row.get(4)),
             student_count: 0,
             problem_count: 0,
             assignments: Vec::new(),
         }))
     }
 
-    pub async fn join_class_by_code(
+    pub async fn update_class(
         &self,
-        code: &str,
+        class_code: &str,
+        name: &str,
+        semester: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<ClassroomDto, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, code, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let canonical_code: String = r.get(1);
+        let instructor_id: i64 = r.get(2);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được chỉnh sửa lớp này."
+                    .to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET name = $2, semester = $3 WHERE id = $1",
+                &[&class_id, &name, &semester],
+            )
+            .await
+            .map_err(|e| format!("Failed to update class '{canonical_code}': {e}"))?;
+
+        match self
+            .get_class_detail(&canonical_code, actor_id, actor_role)
+            .await?
+        {
+            ClassAccessResult::Allowed(dto) => Ok(Ok(dto)),
+            _ => Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{canonical_code}'."
+            )))),
+        }
+    }
+
+    pub async fn archive_class(
+        &self,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá lớp này.".to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET is_archived = TRUE WHERE id = $1",
+                &[&class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to archive class '{class_code}': {e}"))?;
+        Ok(Ok(()))
+    }
+
+    pub async fn regenerate_class_invite_code(
+        &self,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<String, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được đổi mã mời.".to_string(),
+            )));
+        }
+
+        let new_code = generate_class_invite_code();
+        client
+            .execute(
+                "UPDATE classes SET invite_code = $2 WHERE id = $1",
+                &[&class_id, &new_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to regenerate class invite code: {e}"))?;
+        Ok(Ok(new_code))
+    }
+
+    pub async fn join_class_by_invite_code(
+        &self,
+        invite_code: &str,
         user_id: i64,
+        user_role: UserRole,
     ) -> Result<Option<ClassroomDto>, String> {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT c.id FROM classes c WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
-                &[&code],
+                "SELECT c.id, c.code FROM classes c WHERE UPPER(c.invite_code) = UPPER($1) AND c.is_archived = FALSE",
+                &[&invite_code],
             )
             .await
-            .map_err(|e| format!("Failed to locate class by code: {e}"))?;
+            .map_err(|e| format!("Failed to locate class by invite code: {e}"))?;
 
         let Some(r) = row else {
             return Ok(None);
         };
         let class_id: i64 = r.get(0);
+        let class_code: String = r.get(1);
 
         client
             .execute(
@@ -3091,7 +3290,7 @@ impl Database {
             .map_err(|e| format!("Failed to join class: {e}"))?;
 
         match self
-            .get_class_detail(code, user_id, UserRole::Member)
+            .get_class_detail(&class_code, user_id, user_role)
             .await?
         {
             ClassAccessResult::Allowed(dto) => Ok(Some(dto)),
@@ -3123,14 +3322,15 @@ impl Database {
 
         let Some(cr) = class_row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code}' not found."
+                "Không tìm thấy lớp '{class_code}'."
             ))));
         };
         let class_id: i64 = cr.get(0);
         let instructor_id: i64 = cr.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can create assignments.".to_string(),
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được giao bài tập."
+                    .to_string(),
             )));
         }
 
@@ -3155,17 +3355,17 @@ impl Database {
         for pid in problem_ids {
             if !problem_meta.contains_key(pid) {
                 return Ok(Err(ClassActionError::BadRequest(format!(
-                    "Problem ID {pid} does not exist."
+                    "Đề bài ID {pid} không tồn tại."
                 ))));
             }
         }
 
         let penalty = late_penalty_pct.clamp(0, 100);
-        let assignment_id: i64 = tx
+        let inserted_assign = tx
             .query_one(
                 "INSERT INTO class_assignments (class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_by)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 RETURNING id",
+                 RETURNING id, created_at",
                 &[
                     &class_id,
                     &title,
@@ -3177,8 +3377,9 @@ impl Database {
                 ],
             )
             .await
-            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?
-            .get(0);
+            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?;
+        let assignment_id: i64 = inserted_assign.get(0);
+        let created_at: DateTime<Utc> = inserted_assign.get(1);
 
         let mut problems = Vec::with_capacity(problem_ids.len());
         let mut seen = HashSet::new();
@@ -3217,12 +3418,289 @@ impl Database {
             id: assignment_id,
             title: title.to_string(),
             description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
             deadline: deadline.to_rfc3339(),
             problem_count: i32::try_from(problems.len()).unwrap_or(0),
             allow_late,
             late_penalty_pct: penalty,
             problems,
         }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_class_assignment(
+        &self,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+        title: &str,
+        description_md: Option<&str>,
+        deadline: DateTime<Utc>,
+        allow_late: bool,
+        late_penalty_pct: i32,
+        problem_ids: &[i64],
+    ) -> Result<Result<ClassroomAssignmentDto, ClassActionError>, String> {
+        let mut client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment update: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập.".to_string(),
+            )));
+        }
+
+        let existing = client
+            .query_opt(
+                "SELECT deadline, created_at FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup assignment {assignment_id}: {e}"))?;
+        let Some(existing_row) = existing else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        };
+        let current_deadline: DateTime<Utc> = existing_row.get(0);
+        let created_at: DateTime<Utc> = existing_row.get(1);
+        if deadline != current_deadline && deadline <= Utc::now() {
+            return Ok(Err(ClassActionError::BadRequest(
+                "Hạn nộp mới của bài tập phải nằm ở thời điểm trong tương lai.".to_string(),
+            )));
+        }
+
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to start assignment update transaction: {e}"))?;
+
+        let valid_problems = tx
+            .query(
+                "SELECT id, code, slug, title, difficulty::text FROM problems WHERE id = ANY($1)",
+                &[&problem_ids],
+            )
+            .await
+            .map_err(|e| format!("Failed to verify problem_ids: {e}"))?;
+        let mut problem_meta: HashMap<i64, (String, String, String, String)> = HashMap::new();
+        for pr in valid_problems {
+            problem_meta.insert(pr.get(0), (pr.get(1), pr.get(2), pr.get(3), pr.get(4)));
+        }
+        for pid in problem_ids {
+            if !problem_meta.contains_key(pid) {
+                return Ok(Err(ClassActionError::BadRequest(format!(
+                    "Đề bài ID {pid} không tồn tại."
+                ))));
+            }
+        }
+
+        let penalty = if allow_late {
+            late_penalty_pct.clamp(0, 100)
+        } else {
+            0
+        };
+        tx.execute(
+            "UPDATE class_assignments
+             SET title = $3, description_md = $4, deadline = $5, allow_late = $6, late_penalty_pct = $7
+             WHERE id = $1 AND class_id = $2",
+            &[
+                &assignment_id,
+                &class_id,
+                &title,
+                &description_md,
+                &deadline,
+                &allow_late,
+                &penalty,
+            ],
+        )
+        .await
+        .map_err(|e| format!("Failed to update assignment {assignment_id}: {e}"))?;
+
+        tx.execute(
+            "DELETE FROM assignment_problems WHERE assignment_id = $1",
+            &[&assignment_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to clear assignment problems: {e}"))?;
+
+        let mut problems = Vec::with_capacity(problem_ids.len());
+        let mut seen = HashSet::new();
+        for (idx, pid) in problem_ids.iter().enumerate() {
+            if !seen.insert(*pid) {
+                continue;
+            }
+            let sort_order = i32::try_from(idx + 1).unwrap_or(0);
+            tx.execute(
+                "INSERT INTO assignment_problems (assignment_id, problem_id, sort_order, points)
+                 VALUES ($1, $2, $3, 100)",
+                &[&assignment_id, pid, &sort_order],
+            )
+            .await
+            .map_err(|e| format!("Failed to attach problem {pid}: {e}"))?;
+
+            if let Some((code, slug, p_title, difficulty)) = problem_meta.get(pid) {
+                problems.push(AssignmentProblemDto {
+                    problem_id: *pid,
+                    code: code.clone(),
+                    slug: slug.clone(),
+                    title: p_title.clone(),
+                    difficulty: difficulty.clone(),
+                    points: 100,
+                    is_solved: false,
+                    is_late_solved: false,
+                });
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit assignment update transaction: {e}"))?;
+
+        Ok(Ok(ClassroomAssignmentDto {
+            id: assignment_id,
+            title: title.to_string(),
+            description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
+            deadline: deadline.to_rfc3339(),
+            problem_count: i32::try_from(problems.len()).unwrap_or(0),
+            allow_late,
+            late_penalty_pct: penalty,
+            problems,
+        }))
+    }
+
+    pub async fn delete_class_assignment(
+        &self,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment delete: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập.".to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to delete assignment {assignment_id}: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Removes a student from a classroom (instructor/Admin removes any member; member removes self) (#88).
+    pub async fn remove_class_member(
+        &self,
+        class_code: &str,
+        target_user_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for member removal: {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        let can_manage = actor_role.is_admin() || instructor_id == actor_id;
+        if !can_manage && target_user_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá thành viên khác."
+                    .to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_members WHERE class_id = $1 AND user_id = $2",
+                &[&class_id, &target_user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to remove member from class: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(
+                "Thành viên này không có trong lớp học.".to_string(),
+            )));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Determines whether the viewer is the class instructor/admin, an enrolled member, or unauthorized (#88).
+    pub async fn check_class_gradebook_viewer(
+        &self,
+        class_code_or_id: &str,
+        viewer_id: i64,
+        viewer_role: UserRole,
+    ) -> Result<GradebookAccess, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT c.instructor_id,
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                 FROM classes c
+                 WHERE (UPPER(c.code) = UPPER($1) OR c.id::text = $1)
+                   AND c.is_archived = FALSE",
+                &[&class_code_or_id, &viewer_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check class gradebook access: {e}"))?;
+        let Some(r) = row else {
+            return Ok(GradebookAccess::NotFound);
+        };
+        let instructor_id: i64 = r.get(0);
+        let is_member: bool = r.get(1);
+        if viewer_role.is_admin() || instructor_id == viewer_id {
+            Ok(GradebookAccess::Instructor)
+        } else if is_member {
+            Ok(GradebookAccess::Member)
+        } else {
+            Ok(GradebookAccess::Forbidden)
+        }
     }
 
     /// Ensures the class exists and the actor is either its instructor or an administrator.
@@ -3243,13 +3721,13 @@ impl Database {
 
         let Some(r) = row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code_or_id}' not found."
+                "Không tìm thấy lớp '{class_code_or_id}'."
             ))));
         };
         let instructor_id: i64 = r.get(0);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can access this class gradebook."
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xem hoặc xuất bảng điểm lớp này."
                     .to_string(),
             )));
         }
@@ -3278,18 +3756,25 @@ impl Database {
 
         let assigned_rows = client
             .query(
-                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points
+                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points,
+                        ca.created_at, ca.id, ca.title, p.code
                  FROM class_assignments ca
                  JOIN assignment_problems ap ON ap.assignment_id = ca.id
-                 WHERE ca.class_id = $1",
+                 JOIN problems p ON p.id = ap.problem_id
+                 WHERE ca.class_id = $1
+                 ORDER BY ca.deadline ASC, ca.id ASC, ap.sort_order ASC, p.id ASC",
                 &[&class_id],
             )
             .await
             .map_err(|e| format!("Query class assignment problems failed: {e}"))?;
 
         struct AssignedItem {
+            assignment_id: i64,
+            assignment_title: String,
             problem_id: i64,
+            problem_code: String,
             deadline: DateTime<Utc>,
+            created_at: DateTime<Utc>,
             allow_late: bool,
             late_penalty_pct: i32,
             points: i32,
@@ -3302,6 +3787,10 @@ impl Database {
                 allow_late: r.get(2),
                 late_penalty_pct: r.get(3),
                 points: r.get(4),
+                created_at: r.get(5),
+                assignment_id: r.get(6),
+                assignment_title: r.get(7),
+                problem_code: r.get(8),
             })
             .collect();
 
@@ -3311,10 +3800,11 @@ impl Database {
             .collect::<HashSet<_>>()
             .len();
         let total_i32 = i32::try_from(total_problems_distinct).unwrap_or(0);
+        let now = Utc::now();
 
         let member_rows = client
             .query(
-                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name
+                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name, cm.joined_at
                  FROM class_members cm
                  JOIN users u ON u.id = cm.user_id
                  WHERE cm.class_id = $1
@@ -3337,59 +3827,93 @@ impl Database {
             .into_iter()
             .collect();
 
-        let mut first_ac_map: HashMap<(i64, i64), DateTime<Utc>> = HashMap::new();
-        let mut sub_stats_map: HashMap<i64, (i32, Option<DateTime<Utc>>)> = HashMap::new();
-
-        if !problem_ids.is_empty() {
-            let ac_rows = client
+        // Only consider non-contest submissions created on or after the earliest assignment creation (#87).
+        struct SubAttempt {
+            is_ac: bool,
+            created_at: DateTime<Utc>,
+        }
+        let mut user_problem_subs: HashMap<(i64, i64), Vec<SubAttempt>> = HashMap::new();
+        if let Some(earliest_assignment_at) = assigned.iter().map(|a| a.created_at).min() {
+            let sub_rows = client
                 .query(
-                    "SELECT user_id, problem_id, MIN(created_at)
+                    "SELECT user_id, problem_id, (verdict = 'Accepted') AS is_ac, created_at
                      FROM submissions
                      WHERE user_id = ANY($1)
                        AND problem_id = ANY($2)
-                       AND verdict = 'Accepted'
-                     GROUP BY user_id, problem_id",
-                    &[&member_ids, &problem_ids],
+                       AND contest_id IS NULL
+                       AND created_at >= $3",
+                    &[&member_ids, &problem_ids, &earliest_assignment_at],
                 )
                 .await
-                .map_err(|e| format!("Query accepted submissions failed: {e}"))?;
+                .map_err(|e| format!("Query class submissions failed: {e}"))?;
 
-            for r in ac_rows {
-                first_ac_map.insert((r.get(0), r.get(1)), r.get(2));
-            }
-
-            let stat_rows = client
-                .query(
-                    "SELECT user_id, COUNT(*)::bigint, MAX(created_at)
-                     FROM submissions
-                     WHERE user_id = ANY($1) AND problem_id = ANY($2)
-                     GROUP BY user_id",
-                    &[&member_ids, &problem_ids],
-                )
-                .await
-                .map_err(|e| format!("Query submission stats failed: {e}"))?;
-
-            for r in stat_rows {
-                sub_stats_map.insert(
-                    r.get(0),
-                    (i32::try_from(r.get::<_, i64>(1)).unwrap_or(0), r.get(2)),
-                );
+            for r in sub_rows {
+                user_problem_subs
+                    .entry((r.get(0), r.get(1)))
+                    .or_default()
+                    .push(SubAttempt {
+                        is_ac: r.get(2),
+                        created_at: r.get(3),
+                    });
             }
         }
 
         let mut out = Vec::with_capacity(member_rows.len());
         for r in member_rows {
             let uid: i64 = r.get(0);
+            let joined_at: DateTime<Utc> = r.get(3);
             let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+            let mut best_due_by_problem: HashMap<i64, (f64, f64)> = HashMap::new();
+            let mut earliest_cutoff_by_problem: HashMap<i64, DateTime<Utc>> = HashMap::new();
+            let mut problem_details = Vec::with_capacity(assigned.len());
+
             for item in &assigned {
-                let first_ac = first_ac_map.get(&(uid, item.problem_id)).copied();
-                let (earned, solved, _) = score_assignment_problem(
+                let cutoff = item.created_at.max(joined_at);
+                earliest_cutoff_by_problem
+                    .entry(item.problem_id)
+                    .and_modify(|existing| {
+                        if cutoff < *existing {
+                            *existing = cutoff;
+                        }
+                    })
+                    .or_insert(cutoff);
+
+                let first_ac = user_problem_subs
+                    .get(&(uid, item.problem_id))
+                    .and_then(|list| {
+                        list.iter()
+                            .filter(|s| s.is_ac && s.created_at >= cutoff)
+                            .map(|s| s.created_at)
+                            .min()
+                    });
+                let (earned, solved, is_late) = score_assignment_problem(
                     first_ac,
                     item.deadline,
                     item.allow_late,
                     item.late_penalty_pct,
                     item.points,
                 );
+                let is_due = item.deadline <= now;
+                let status = if solved {
+                    if is_late {
+                        "late"
+                    } else {
+                        "solved"
+                    }
+                } else {
+                    "unsolved"
+                };
+                problem_details.push(StudentProblemGradeDto {
+                    assignment_id: item.assignment_id,
+                    assignment_title: item.assignment_title.clone(),
+                    problem_id: item.problem_id,
+                    problem_code: item.problem_code.clone(),
+                    status: status.to_string(),
+                    earned_points: (earned * 100.0).round() / 100.0,
+                    max_points: item.points,
+                    is_due,
+                });
+
                 let max_pts = f64::from(item.points.max(0));
                 let entry = best_by_problem
                     .entry(item.problem_id)
@@ -3402,6 +3926,18 @@ impl Database {
                 }
                 if solved {
                     entry.2 = true;
+                }
+
+                if is_due {
+                    let due_entry = best_due_by_problem
+                        .entry(item.problem_id)
+                        .or_insert((0.0, max_pts));
+                    if earned > due_entry.0 {
+                        due_entry.0 = earned;
+                    }
+                    if max_pts > due_entry.1 {
+                        due_entry.1 = max_pts;
+                    }
                 }
             }
 
@@ -3422,17 +3958,46 @@ impl Database {
                 0.0
             };
 
-            let (submissions_count, last_sub) =
-                sub_stats_map.get(&uid).copied().unwrap_or((0, None));
+            let due_total_problems = i32::try_from(best_due_by_problem.len()).unwrap_or(0);
+            let mut due_earned_sum = 0.0;
+            let mut due_possible_sum = 0.0;
+            for (earned, max_pts) in best_due_by_problem.values() {
+                due_earned_sum += earned;
+                due_possible_sum += max_pts;
+            }
+            let due_grade_10 = if due_possible_sum > 0.0 {
+                ((due_earned_sum / due_possible_sum) * 10.0 * 100.0).round() / 100.0
+            } else {
+                0.0
+            };
+
+            let mut submissions_count_usize = 0usize;
+            let mut last_sub: Option<DateTime<Utc>> = None;
+            for (pid, cutoff) in &earliest_cutoff_by_problem {
+                if let Some(list) = user_problem_subs.get(&(uid, *pid)) {
+                    for attempt in list.iter().filter(|s| s.created_at >= *cutoff) {
+                        submissions_count_usize += 1;
+                        last_sub = Some(match last_sub {
+                            Some(prev) => prev.max(attempt.created_at),
+                            None => attempt.created_at,
+                        });
+                    }
+                }
+            }
+            let submissions_count = i32::try_from(submissions_count_usize).unwrap_or(0);
             out.push(StudentGradeDto {
+                user_id: uid,
                 student_code: r.get(1),
                 full_name: r.get(2),
                 class_code: canonical_code.clone(),
                 solved_problems: solved_count,
                 total_problems: total_i32,
                 grade_10,
+                due_grade_10,
+                due_total_problems,
                 submissions_count,
                 last_submission_at: last_sub.map(|t| t.to_rfc3339()),
+                problem_details,
             });
         }
 

@@ -211,8 +211,18 @@ async function runQaSuite() {
   const fetchedClass = await provider.getClassroomByCode('IT004.QA.9');
   assert(fetchedClass !== null && fetchedClass.code === 'IT004.QA.9', 'getClassroomByCode retrieves created class');
 
-  const joined = await provider.joinClassroom('IT004.QA.9');
-  assert(joined.success === true, 'joinClassroom succeeds for valid code');
+  assert(Boolean(createdClass.invite_code), 'createClassroom generates an invite_code');
+
+  let joinByPublicCodeRejected = false;
+  try {
+    await provider.joinClassroom('IT004.QA.9');
+  } catch {
+    joinByPublicCodeRejected = true;
+  }
+  assert(joinByPublicCodeRejected, 'joinClassroom rejects public class code without invite_code');
+
+  const joined = await provider.joinClassroom(createdClass.invite_code ?? '');
+  assert(joined.success === true, 'joinClassroom succeeds for valid invite_code');
 
   const createdAssignment = await provider.createAssignment('IT004.QA.9', {
     title: 'Lab QA Late Policy',

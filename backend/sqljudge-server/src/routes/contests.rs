@@ -457,20 +457,34 @@ pub async fn create_contest(
         None => None,
         Some(code) => {
             let found = if let Some(ref db) = state.db {
-                db.get_class_id_by_code(code).await.map_err(|e| {
-                    contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
-                })?
+                db.get_class_id_and_instructor_by_code(code)
+                    .await
+                    .map_err(|e| {
+                        contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
+                    })?
             } else {
                 let classes = crate::state::read_lock(&state.classes);
-                classes.iter().find(|c| c.code == code).map(|c| c.id)
+                let instructors = crate::state::read_lock(&state.class_instructors);
+                classes
+                    .iter()
+                    .find(|c| c.code.eq_ignore_ascii_case(code))
+                    .and_then(|c| instructors.get(&c.id).map(|inst_id| (c.id, *inst_id)))
             };
-            Some(found.ok_or_else(|| {
+            let (cid, instructor_id) = found.ok_or_else(|| {
                 contest_error(
                     StatusCode::BAD_REQUEST,
                     "CLASS_NOT_FOUND",
-                    &format!("Class '{code}' does not exist."),
+                    &format!("Không tìm thấy lớp '{code}'."),
                 )
-            })?)
+            })?;
+            if !subadmin.0.role.is_admin() && instructor_id != subadmin.0.id {
+                return Err(contest_error(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "Chỉ giảng viên phụ trách lớp này hoặc quản trị viên mới được gắn kỳ thi cho lớp.",
+                ));
+            }
+            Some(cid)
         }
     };
 
