@@ -8,6 +8,7 @@ pub mod diff_builder;
 pub mod errors;
 pub mod fixtures;
 pub mod models;
+pub mod plagiarism;
 pub mod problem_bank;
 pub mod routes;
 pub mod sandbox_gate;

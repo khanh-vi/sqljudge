@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use crate::auth::jwt::verify_jwt;
 use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
-use crate::models::{ContestRecord, ContestStandingRecord, PlagiarismCluster, PlagiarismUserInfo};
+use crate::models::{ContestRecord, ContestStandingRecord, SubmissionRecord};
+use crate::plagiarism::{build_report, reference_forms, PlagiarismReportDto};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Serialize)]
@@ -901,45 +902,58 @@ pub async fn stream_contest_standings(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
-/// GET /api/v1/subadmin/contests/:slug/plagiarism — AST plagiarism cluster analysis.
+/// GET /api/v1/subadmin/contests/:slug/plagiarism — groups of near-identical submissions.
 pub async fn get_plagiarism_report(
     State(state): State<AppState>,
     _subadmin: SubadminUser,
     Path(slug): Path<String>,
-) -> Result<Json<Vec<PlagiarismCluster>>, (StatusCode, Json<serde_json::Value>)> {
-    if let Some(ref db) = state.db {
-        let contest = find_contest_by_slug(&state, &slug).await?;
-        let clusters = db.get_plagiarism_clusters(contest.id).await.map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-            )
-        })?;
-        return Ok(Json(clusters));
+) -> Result<Json<PlagiarismReportDto>, (StatusCode, Json<serde_json::Value>)> {
+    let contest = find_contest_by_slug(&state, &slug).await?;
+
+    let (submissions, student_codes): (Vec<SubmissionRecord>, HashMap<i64, Option<String>>) =
+        if let Some(ref db) = state.db {
+            let rows = db.list_contest_submissions(contest.id).await.map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                )
+            })?;
+            let codes = rows
+                .iter()
+                .map(|(s, code)| (s.user_id, code.clone()))
+                .collect();
+            (rows.into_iter().map(|(s, _)| s).collect(), codes)
+        } else {
+            let subs: Vec<SubmissionRecord> = crate::state::read_lock(&state.submissions)
+                .iter()
+                .filter(|s| s.contest_id == Some(contest.id))
+                .cloned()
+                .collect();
+            let users = crate::state::read_lock(&state.users);
+            let codes = subs
+                .iter()
+                .map(|s| {
+                    let code = users.get(&s.user_id).and_then(|u| u.student_code.clone());
+                    (s.user_id, code)
+                })
+                .collect();
+            (subs, codes)
+        };
+
+    let problem_ids: std::collections::BTreeSet<i64> =
+        submissions.iter().map(|s| s.problem_id).collect();
+    let mut references = HashMap::new();
+    for id in problem_ids {
+        if let Ok(Some(problem)) = state.load_problem_by_id(id).await {
+            references.insert(id, reference_forms(&problem.solution_queries));
+        }
     }
 
-    let now = Utc::now();
-    let sample_clusters = vec![PlagiarismCluster {
-        problem_code: "QLGV01".to_string(),
-        similarity_score: 0.94,
-        match_type: "WINNOWING_FUZZY".to_string(),
-        user_a: PlagiarismUserInfo {
-            id: 3,
-            username: "student_baryuh".to_string(),
-            student_code: Some("22520001".to_string()),
-            submitted_at: now - chrono::Duration::minutes(10),
-            ip: Some("10.0.4.12".to_string()),
-        },
-        user_b: PlagiarismUserInfo {
-            id: 4,
-            username: "student_suspect".to_string(),
-            student_code: Some("22520199".to_string()),
-            submitted_at: now - chrono::Duration::minutes(9),
-            ip: Some("10.0.4.12".to_string()),
-        },
-        time_delta_sec: 42,
-        shared_ip: true,
-    }];
-
-    Ok(Json(sample_clusters))
+    Ok(Json(build_report(
+        &contest.slug,
+        &contest.title,
+        &submissions,
+        &student_codes,
+        &references,
+    )))
 }
