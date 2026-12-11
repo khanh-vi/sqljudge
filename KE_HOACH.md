@@ -78,6 +78,7 @@ Việc còn lại trước demo 14/12:
 | Trí | Kỳ thi: máy dùng chung không đăng ký được (lưu "đã đăng ký" theo tài khoản), bằng điểm thì đồng hạng, quyền xem báo cáo bài giống nhau, giảm tải SSE bảng xếp hạng | [#86](https://github.com/khanh-vi/sqljudge/issues/86) |
 | Thịnh | Bài tập lớp chỉ tính bài đúng nộp sau lúc giao bài (hiện vừa vào lớp đã có điểm từ bài làm cũ) | [#87](https://github.com/khanh-vi/sqljudge/issues/87) |
 | Thịnh | Lớp học: xoá thành viên và rời lớp, ẩn nút của giáo viên không phụ trách lớp, bảng điểm chi tiết theo bài tập | [#88](https://github.com/khanh-vi/sqljudge/issues/88) |
+| Thịnh | Luyện tập: tìm không dấu, nút đăng nhập khi chưa đăng nhập, Việt hoá thông báo quá tải, trang đề tải lại khi đổi tài khoản | [#89](https://github.com/khanh-vi/sqljudge/issues/89) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
 | Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
