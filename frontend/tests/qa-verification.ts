@@ -40,6 +40,12 @@ async function runQaSuite() {
   const easyProblems = await provider.getProblems({ difficulty: 'easy' });
   assert(easyProblems.every((p) => p.difficulty === 'easy'), 'Filter by difficulty=easy returns only easy problems');
 
+  const myProb1Subs = await provider.getSubmissions(20, { mine: true, problem: mockProblems[0].slug });
+  assert(
+    myProb1Subs.length >= 2 && myProb1Subs.every((s) => s.problem_id === mockProblems[0].id && s.contest_id == null),
+    `getSubmissions filters practice history for problem ${mockProblems[0].slug} (${myProb1Subs.length} rows)`
+  );
+
   const windowProblems = await provider.getProblems({ tag: 'window-fn' });
   assert(windowProblems.length > 0, 'Filter by tag=window-fn returns matching problems');
 
