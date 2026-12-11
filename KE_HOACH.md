@@ -64,6 +64,10 @@ Việc còn lại trước demo 14/12:
 | Thịnh | Soạn đề: chỉ người tạo hoặc admin được sửa đề và môi trường; `PUT` slug chưa có trả 404; sửa môi trường thì kiểm tra lại các đề đang dùng | [#70](https://github.com/khanh-vi/sqljudge/issues/70) |
 | Thịnh | Soạn đề: chỉ nhận tag trong danh mục chủ đề (`date-time`, `division`); làm cùng #59 | [#71](https://github.com/khanh-vi/sqljudge/issues/71) |
 | Thịnh | Soạn đề: các lỗi nhỏ (mã đề tiếng Việt, kết quả kiểm tra cũ, bài sai trống, thông báo tiếng Anh) | [#72](https://github.com/khanh-vi/sqljudge/issues/72) |
+| Trí | Kỳ thi: thêm sửa và ẩn/xoá kỳ thi đã tạo | [#73](https://github.com/khanh-vi/sqljudge/issues/73) |
+| Trí | Tạo kỳ thi: bỏ ô giả (bài giống nhau, hỏi đáp), mật khẩu có dấu cách, mã lớp phân biệt hoa thường, chặn kỳ thi đã qua, lỗi 500 khi quá dài | [#74](https://github.com/khanh-vi/sqljudge/issues/74) |
+| Thịnh, Trí | Lớp học: vào lớp bằng mã mời thay vì mã lớp đoán được; chỉ giáo viên của lớp mới gắn kỳ thi vào lớp đó | [#75](https://github.com/khanh-vi/sqljudge/issues/75) |
+| Thịnh | Lớp học: thêm sửa/xoá lớp và bài tập; học kỳ dài báo lỗi 500; chặn giao bài quá hạn | [#76](https://github.com/khanh-vi/sqljudge/issues/76) |
 | Huy | Test chéo, soi lỗi phần Ôn thi (đại số quan hệ, phụ thuộc hàm, sơ đồ ER, splitter trang Làm bài); hạn 13/12 | [#62](https://github.com/khanh-vi/sqljudge/issues/62) |
 | Trí | Test chéo, soi lỗi Lớp học, trang soạn đề, Luyện tập / Làm bài; hạn 13/12 | [#63](https://github.com/khanh-vi/sqljudge/issues/63) |
 | Thịnh | Test chéo, soi lỗi Kỳ thi, bảng xếp hạng, bài làm giống nhau, tài khoản; hạn 13/12 | [#64](https://github.com/khanh-vi/sqljudge/issues/64) |
@@ -72,6 +76,7 @@ Việc còn lại trước demo 14/12:
 | KVi | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock); xoá project Vercel cũ `sqljudge` | |
 | KVi | Thêm luồng "giảng viên rà soát bài giống nhau" và luồng Ôn thi vào [danh sách kiểm tra](docs/kiem-tra-truoc-moc.md) và trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
 | KVi | Chạy danh sách kiểm tra trên bản trên mạng, dùng làm trình tự demo | [#39](https://github.com/khanh-vi/sqljudge/issues/39) |
+| Huy | (Chưa gấp, làm sau demo) Đăng ký: trùng email hoặc MSSV báo lỗi 500, thiếu kiểm tra độ dài và định dạng | [#77](https://github.com/khanh-vi/sqljudge/issues/77) |
 
 ## Phân công
 
