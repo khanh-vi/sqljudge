@@ -64,11 +64,11 @@ Chỗ có thể đụng nhau:
 | # | Việc | Người | Ghi chú |
 | --- | --- | --- | --- |
 | 1 | Merge `main` vào `onthi/thu-vien` rồi mở PR | KVi | PR #52 đã merge; khi merge `main` vào nhánh này sẽ conflict ở cuối `globals.css`, xử lý bằng cách giữ cả hai khối CSS |
-| 2 | Review PR Ôn thi, deploy `main` mới lên Render và Vercel | Huy (review), KVi | Render vẫn chạy bản `main` cũ |
+| 2 | Review PR Ôn thi, deploy `main` mới lên Render và Vercel ([#53](https://github.com/khanh-vi/sqljudge/issues/53)) | Huy | Render vẫn chạy bản `main` cũ |
 | 3 | Thử lại `/on-thi` trên bản online (nộp đề đại số quan hệ, phụ thuộc hàm, điện thoại) | KVi | Sau khi deploy |
-| 4 | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai | Huy | Ảnh hưởng mọi đề QLGV, chạy lại `check_problem_bank.py` |
-| 5 | Thêm đề đại số quan hệ (QLGV, QLBH) | Thịnh | Theo [dinh-dang-de.md](docs/dinh-dang-de.md), thêm tag `dai-so-quan-he` |
-| 6 | Bộ đề phụ thuộc hàm cố định và lưu điểm ôn thi (cần API) | Trí | Hiện phụ thuộc hàm chấm ngay trên trình duyệt, không lưu |
+| 4 | Sửa bộ ẩn QLGV để bộ ẩn của các đề đại số quan hệ khác bộ công khai ([#54](https://github.com/khanh-vi/sqljudge/issues/54)) | Huy | Ảnh hưởng mọi đề QLGV, chạy lại `check_problem_bank.py` |
+| 5 | Thêm đề đại số quan hệ (QLGV, QLBH) ([#55](https://github.com/khanh-vi/sqljudge/issues/55)) | Thịnh | Theo [dinh-dang-de.md](docs/dinh-dang-de.md), thêm tag `dai-so-quan-he` |
+| 6 | Bộ đề phụ thuộc hàm cố định và lưu điểm ôn thi, cần API ([#56](https://github.com/khanh-vi/sqljudge/issues/56)); làm sau [#31](https://github.com/khanh-vi/sqljudge/issues/31), [#32](https://github.com/khanh-vi/sqljudge/issues/32) | Trí | Hiện phụ thuộc hàm chấm ngay trên trình duyệt, không lưu |
 | 7 | Thêm đề đại số quan hệ vào dữ liệu mẫu (chế độ mock) | KVi | Chế độ mock hiện chưa có đề nào |
 | 8 | Thêm luồng Ôn thi vào danh sách kiểm tra (#39) và kịch bản demo 14/12 | KVi | |
 | 9 | Chốt có làm vẽ sơ đồ ER hay không | Cả nhóm | Mặc định chưa làm đợt này |
