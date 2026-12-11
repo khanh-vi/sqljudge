@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::auth::{AuthUser, SubadminUser};
-use crate::db::{score_assignment_problem, ClassAccessResult, ClassActionError};
+use crate::db::{
+    generate_class_invite_code, score_assignment_problem, ClassAccessResult, ClassActionError,
+};
 use crate::errors::{api_error, ApiError};
 use crate::models::{AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, StudentGradeDto};
 use crate::state::{read_lock, write_lock, AppState};
@@ -28,7 +30,13 @@ pub struct CreateClassRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct JoinClassRequest {
+    #[serde(alias = "invite_code")]
     pub code: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InviteCodeResponse {
+    pub invite_code: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -126,9 +134,18 @@ fn enrich_in_memory_classroom(
     state: &AppState,
     mut cls: ClassroomDto,
     viewer_id: i64,
+    viewer_role: UserRole,
 ) -> ClassroomDto {
     let subs = read_lock(&state.submissions);
     let members = read_lock(&state.class_members);
+    let instructors = read_lock(&state.class_instructors);
+    let invite_codes = read_lock(&state.class_invite_codes);
+    let can_manage = viewer_role.is_admin() || instructors.get(&cls.id) == Some(&viewer_id);
+    cls.invite_code = if can_manage {
+        invite_codes.get(&cls.id).cloned()
+    } else {
+        None
+    };
     let student_count = members.iter().filter(|(cid, _)| *cid == cls.id).count();
     cls.student_count = i32::try_from(student_count).unwrap_or(0);
 
@@ -320,7 +337,7 @@ pub async fn list_classes(
 
     let enriched = visible
         .into_iter()
-        .map(|c| enrich_in_memory_classroom(&state, c, user.id))
+        .map(|c| enrich_in_memory_classroom(&state, c, user.id, user.role))
         .collect();
     Ok(Json(enriched))
 }
@@ -381,7 +398,7 @@ pub async fn get_class_detail(
         ));
     }
 
-    Ok(Json(enrich_in_memory_classroom(&state, cls, user.id)))
+    Ok(Json(enrich_in_memory_classroom(&state, cls, user.id, user.role)))
 }
 
 /// POST /api/v1/classes — create a new classroom (Subadmin/Admin only).
@@ -496,83 +513,147 @@ pub async fn create_class(
             .map(|u| u.full_name.clone())
             .unwrap_or_else(|| subadmin.0.username.clone())
     };
-    let dto = ClassroomDto {
+    let invite_code = generate_class_invite_code();
+    let stored = ClassroomDto {
         id: next_id,
         code,
         name,
         semester,
         instructor_name,
+        invite_code: None,
         student_count: 0,
         problem_count: 0,
         assignments: Vec::new(),
     };
-    classes.push(dto.clone());
+    classes.push(stored.clone());
     drop(classes);
 
     let mut instructors = write_lock(&state.class_instructors);
     instructors.insert(next_id, instructor_id);
+    drop(instructors);
 
+    let mut invite_codes = write_lock(&state.class_invite_codes);
+    invite_codes.insert(next_id, invite_code.clone());
+    drop(invite_codes);
+
+    let mut dto = stored;
+    dto.invite_code = Some(invite_code);
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
-/// POST /api/v1/classes/join — enroll the authenticated user into a class by code.
+/// POST /api/v1/classes/:code/invite-code/regenerate — rotate the class invite code (instructor or Admin only).
+pub async fn regenerate_invite_code(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(class_code): Path<String>,
+) -> Result<Json<InviteCodeResponse>, ApiError> {
+    if let Some(ref db) = state.db {
+        return match db
+            .regenerate_class_invite_code(&class_code, subadmin.0.id, subadmin.0.role)
+            .await
+            .map_err(db_err)?
+        {
+            Ok(invite_code) => Ok(Json(InviteCodeResponse { invite_code })),
+            Err(err) => Err(map_class_action_error(err)),
+        };
+    }
+
+    let class_id = {
+        let classes = read_lock(&state.classes);
+        classes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+            .map(|c| c.id)
+    }
+    .ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "CLASS_NOT_FOUND",
+            format!("Không tìm thấy lớp '{class_code}'."),
+        )
+    })?;
+
+    let instructors = read_lock(&state.class_instructors);
+    if !subadmin.0.role.is_admin() && instructors.get(&class_id) != Some(&subadmin.0.id) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được đổi mã mời.",
+        ));
+    }
+    drop(instructors);
+
+    let new_code = generate_class_invite_code();
+    let mut invite_codes = write_lock(&state.class_invite_codes);
+    invite_codes.insert(class_id, new_code.clone());
+    Ok(Json(InviteCodeResponse {
+        invite_code: new_code,
+    }))
+}
+
+/// POST /api/v1/classes/join — enroll the authenticated user into a class by invite code (#75).
 pub async fn join_class(
     State(state): State<AppState>,
     user: AuthUser,
     Json(payload): Json<JoinClassRequest>,
 ) -> Result<Json<JoinClassResponse>, ApiError> {
-    let code = payload.code.trim();
-    if code.is_empty() {
+    let invite_code = payload.code.trim();
+    if invite_code.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "INVALID_CLASS_CODE",
-            "Class code is required.",
+            "INVALID_INVITE_CODE",
+            "Vui lòng nhập mã mời vào lớp.",
         ));
     }
 
     if let Some(ref db) = state.db {
         let cls = db
-            .join_class_by_code(code, user.id)
+            .join_class_by_invite_code(invite_code, user.id, user.role)
             .await
             .map_err(db_err)?
             .ok_or_else(|| {
                 api_error(
                     StatusCode::NOT_FOUND,
                     "CLASS_NOT_FOUND",
-                    format!("Class '{code}' not found."),
+                    "Mã mời lớp học không hợp lệ hoặc không tồn tại.",
                 )
             })?;
         return Ok(Json(JoinClassResponse {
             success: true,
-            message: format!("Joined classroom '{}'.", cls.name),
+            message: format!("Đã tham gia lớp '{}'.", cls.name),
             classroom: cls,
         }));
     }
 
-    let cls = {
-        let classes = read_lock(&state.classes);
-        classes
+    let matched_class_id = {
+        let invite_codes = read_lock(&state.class_invite_codes);
+        invite_codes
             .iter()
-            .find(|c| c.code.eq_ignore_ascii_case(code))
-            .cloned()
-    }
-    .ok_or_else(|| {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "CLASS_NOT_FOUND",
-            format!("Class '{code}' not found."),
-        )
-    })?;
+            .find(|(_, code)| code.eq_ignore_ascii_case(invite_code))
+            .map(|(cid, _)| *cid)
+    };
+    let cls = matched_class_id
+        .and_then(|cid| {
+            let classes = read_lock(&state.classes);
+            classes.iter().find(|c| c.id == cid).cloned()
+        })
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::NOT_FOUND,
+                "CLASS_NOT_FOUND",
+                "Mã mời lớp học không hợp lệ hoặc không tồn tại.",
+            )
+        })?;
 
     {
         let mut members = write_lock(&state.class_members);
         members.insert((cls.id, user.id));
     }
 
-    let enriched = enrich_in_memory_classroom(&state, cls, user.id);
+    let enriched = enrich_in_memory_classroom(&state, cls, user.id, user.role);
     Ok(Json(JoinClassResponse {
         success: true,
-        message: format!("Joined classroom '{}'.", enriched.name),
+        message: format!("Đã tham gia lớp '{}'.", enriched.name),
         classroom: enriched,
     }))
 }

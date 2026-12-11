@@ -47,7 +47,7 @@ export default function ClassesPage() {
     e.preventDefault();
     const trimmed = joinCode.trim();
     if (!trimmed) {
-      setJoinMessage({ ok: false, text: 'Nhập mã lớp giáo viên đã gửi.' });
+      setJoinMessage({ ok: false, text: 'Nhập mã mời vào lớp mà giáo viên đã gửi.' });
       return;
     }
 
@@ -88,7 +88,7 @@ export default function ClassesPage() {
       } else if (err instanceof ApiHttpError && (err.status === 404 || err.code === 'CLASS_NOT_FOUND')) {
         setJoinMessage({
           ok: false,
-          text: 'Không tìm thấy lớp với mã này. Kiểm tra lại mã giáo viên gửi.',
+          text: 'Mã mời lớp học không hợp lệ. Kiểm tra lại mã mời mà giáo viên đã gửi.',
         });
       } else {
         setJoinMessage({
@@ -175,7 +175,7 @@ export default function ClassesPage() {
         <div className="card" style={{ marginBottom: '1.4rem' }}>
           <div className="card-head">
             <h2>Tạo lớp học mới</h2>
-            <span className="muted small">Mã lớp sẽ dùng để sinh viên tự tham gia</span>
+            <span className="muted small">Hệ thống tự sinh mã mời ngẫu nhiên để sinh viên tham gia lớp</span>
           </div>
           <div className="card-body">
             <form className="form" onSubmit={createClass}>
@@ -234,22 +234,23 @@ export default function ClassesPage() {
         <div className="card-body">
           <form className="join-box" onSubmit={join}>
             <label htmlFor="join_code" style={{ fontWeight: 600, marginRight: '.3rem' }}>
-              Tham gia lớp bằng mã
+              Tham gia lớp bằng mã mời
             </label>
             <input
               id="join_code"
+              className="mono"
               value={joinCode}
               onChange={(e) => setJoinCode(e.target.value)}
-              maxLength={50}
+              maxLength={16}
               required
-              placeholder="IT004.DEMO"
+              placeholder="VD: A1B2C3D4"
               autoComplete="off"
               disabled={joining}
             />
             <button type="submit" className="btn btn-primary" disabled={joining}>
               {joining ? 'Đang tham gia…' : 'Tham gia'}
             </button>
-            <span className="muted small">Xin giáo viên mã lớp của bạn.</span>
+            <span className="muted small">Nhập mã mời 8 ký tự do giáo viên cung cấp.</span>
           </form>
           {joinMessage && (
             <div className={`msg ${joinMessage.ok ? 'msg-success' : 'msg-error'}`} style={{ margin: '1rem 0 0' }}>
@@ -304,8 +305,8 @@ export default function ClassesPage() {
         <div className="card">
           <Empty icon={<Users />} title="Bạn chưa tham gia lớp nào">
             {teacher
-              ? 'Bấm "Tạo lớp mới" ở góc trên hoặc nhập mã lớp để tham gia.'
-              : 'Nhập mã tham gia mà giáo viên gửi cho bạn ở ô phía trên.'}
+              ? 'Bấm "Tạo lớp mới" ở góc trên hoặc nhập mã mời để tham gia lớp.'
+              : 'Nhập mã mời vào lớp mà giáo viên gửi cho bạn ở ô phía trên.'}
           </Empty>
         </div>
       )}

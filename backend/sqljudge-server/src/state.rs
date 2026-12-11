@@ -90,6 +90,7 @@ pub struct AppState {
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
+    pub class_invite_codes: Arc<RwLock<HashMap<i64, String>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
 }
 
@@ -138,6 +139,7 @@ impl AppState {
             classes: Arc::new(RwLock::new(Vec::new())),
             class_members: Arc::new(RwLock::new(HashSet::new())),
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
+            class_invite_codes: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
         };
 
@@ -1013,6 +1015,7 @@ impl AppState {
                 name: "Co So Du Lieu (Database Systems)".to_string(),
                 semester: "HK1-2026".to_string(),
                 instructor_name: "Dr. Khanh Vi".to_string(),
+                invite_code: None,
                 student_count: 2,
                 problem_count: 3,
                 assignments: vec![ClassroomAssignmentDto {
@@ -1064,6 +1067,8 @@ impl AppState {
             members.insert((101, 4));
             let mut instructors = write_lock(&self.class_instructors);
             instructors.insert(101, 2);
+            let mut invite_codes = write_lock(&self.class_invite_codes);
+            invite_codes.insert(101, "IT004INV".to_string());
         }
     }
 }

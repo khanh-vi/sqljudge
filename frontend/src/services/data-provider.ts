@@ -108,7 +108,9 @@ export interface DataProvider {
 
   createClassroom(input: CreateClassInput): Promise<Classroom>;
 
-  joinClassroom(code: string): Promise<JoinClassResult>;
+  regenerateClassInviteCode(classCode: string): Promise<{ invite_code: string }>;
+
+  joinClassroom(inviteCode: string): Promise<JoinClassResult>;
 
   createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment>;
 
@@ -497,6 +499,7 @@ export class MockDataProvider implements DataProvider {
       name: input.name.trim(),
       semester: input.semester.trim(),
       instructor_name: 'Giảng viên (Mock)',
+      invite_code: Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, 'X'),
       student_count: 0,
       problem_count: 0,
       assignments: [],
@@ -505,12 +508,25 @@ export class MockDataProvider implements DataProvider {
     return created;
   }
 
-  async joinClassroom(code: string): Promise<JoinClassResult> {
+  async regenerateClassInviteCode(classCode: string): Promise<{ invite_code: string }> {
+    await sleep(40);
+    const cls = mockClassrooms.find((c) => c.code.toUpperCase() === classCode.trim().toUpperCase());
+    if (!cls) {
+      throw new ApiHttpError(`Không tìm thấy lớp '${classCode}'.`, 404, 'CLASS_NOT_FOUND');
+    }
+    const next = Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, 'Z');
+    cls.invite_code = next;
+    return { invite_code: next };
+  }
+
+  async joinClassroom(inviteCode: string): Promise<JoinClassResult> {
     await sleep(50);
-    const upper = code.trim().toUpperCase();
-    const found = mockClassrooms.find((c) => c.code.toUpperCase() === upper);
+    const upper = inviteCode.trim().toUpperCase();
+    const found = mockClassrooms.find(
+      (c) => (c.invite_code ?? '').toUpperCase() === upper
+    );
     if (!found) {
-      throw new ApiHttpError(`Không tìm thấy lớp với mã '${code.trim()}'.`, 404, 'CLASS_NOT_FOUND');
+      throw new ApiHttpError('Mã mời lớp học không hợp lệ hoặc không tồn tại.', 404, 'CLASS_NOT_FOUND');
     }
     return {
       success: true,
@@ -1145,11 +1161,23 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
-  async joinClassroom(code: string): Promise<JoinClassResult> {
+  async regenerateClassInviteCode(classCode: string): Promise<{ invite_code: string }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/invite-code/regenerate`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(true),
+      }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo lại mã mời lớp');
+    return res.json();
+  }
+
+  async joinClassroom(inviteCode: string): Promise<JoinClassResult> {
     const res = await fetch(`${this.baseUrl}/api/v1/classes/join`, {
       method: 'POST',
       headers: this.authHeaders(true),
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code: inviteCode }),
     });
     if (!res.ok) throw await this.extractError(res, 'Không thể tham gia lớp học');
     return res.json();

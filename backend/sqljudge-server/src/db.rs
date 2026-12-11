@@ -22,6 +22,20 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
+const CLASS_INVITE_CODE_SQL: &str =
+    include_str!("../../../migrations/0006_class_invite_code.sql");
+
+/// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
+#[must_use]
+pub fn generate_class_invite_code() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -362,6 +376,10 @@ impl Database {
             .batch_execute(PROBLEM_WRONG_SOLUTIONS_SQL)
             .await
             .map_err(|e| format!("Failed to apply problem_wrong_solutions migration: {e}"))?;
+        client
+            .batch_execute(CLASS_INVITE_CODE_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply class_invite_code migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -2723,6 +2741,22 @@ impl Database {
             .collect())
     }
 
+    /// Id and instructor_id of the active class with this code, if it exists.
+    pub async fn get_class_id_and_instructor_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<(i64, i64)>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&code],
+            )
+            .await
+            .map_err(|e| format!("Query get_class_id_and_instructor_by_code failed: {e}"))?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
+    }
+
     /// Id of the class with this code, if it exists.
     pub async fn get_class_id_by_code(&self, code: &str) -> Result<Option<i64>, String> {
         let client = self.client().await?;
@@ -2876,7 +2910,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2890,7 +2925,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2907,7 +2943,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -2930,6 +2967,13 @@ impl Database {
             .into_iter()
             .map(|r| {
                 let cid: i64 = r.get(0);
+                let instructor_id: i64 = r.get(6);
+                let raw_invite: String = r.get(7);
+                let invite_code = if role.is_admin() || instructor_id == user_id {
+                    Some(raw_invite)
+                } else {
+                    None
+                };
                 let assignments = assignments_map.remove(&cid).unwrap_or_default();
                 let problem_count = Self::distinct_problem_count(&assignments);
                 ClassroomDto {
@@ -2938,6 +2982,7 @@ impl Database {
                     name: r.get(2),
                     semester: r.get(3),
                     instructor_name: r.get(4),
+                    invite_code,
                     student_count: i32::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                     problem_count,
                     assignments,
@@ -2957,7 +3002,8 @@ impl Database {
             .query_opt(
                 "SELECT c.id, c.code, c.name, c.semester, u.full_name, c.instructor_id,
                         (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
-                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2),
+                        c.invite_code
                  FROM classes c
                  JOIN users u ON u.id = c.instructor_id
                  WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
@@ -2973,7 +3019,9 @@ impl Database {
         let cid: i64 = r.get(0);
         let instructor_id: i64 = r.get(5);
         let is_member: bool = r.get(7);
-        let allowed = viewer_role.is_admin() || instructor_id == viewer_id || is_member;
+        let raw_invite: String = r.get(8);
+        let can_manage = viewer_role.is_admin() || instructor_id == viewer_id;
+        let allowed = can_manage || is_member;
         if !allowed {
             return Ok(ClassAccessResult::Forbidden);
         }
@@ -2989,6 +3037,7 @@ impl Database {
             name: r.get(2),
             semester: r.get(3),
             instructor_name: r.get(4),
+            invite_code: if can_manage { Some(raw_invite) } else { None },
             student_count: i32::try_from(r.get::<_, i64>(6)).unwrap_or(0),
             problem_count,
             assignments,
@@ -3032,12 +3081,13 @@ impl Database {
             ))));
         }
 
+        let invite_code = generate_class_invite_code();
         let row = client
             .query_one(
-                "INSERT INTO classes (code, name, semester, instructor_id)
-                 VALUES ($1, $2, $3, $4)
-                 RETURNING id, code, name, semester",
-                &[&code, &name, &semester, &instructor_id],
+                "INSERT INTO classes (code, name, semester, instructor_id, invite_code)
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id, code, name, semester, invite_code",
+                &[&code, &name, &semester, &instructor_id, &invite_code],
             )
             .await
             .map_err(|e| format!("Failed to insert class: {e}"))?;
@@ -3057,30 +3107,71 @@ impl Database {
             name: row.get(2),
             semester: row.get(3),
             instructor_name,
+            invite_code: Some(row.get(4)),
             student_count: 0,
             problem_count: 0,
             assignments: Vec::new(),
         }))
     }
 
-    pub async fn join_class_by_code(
+    pub async fn regenerate_class_invite_code(
         &self,
-        code: &str,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<String, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được đổi mã mời.".to_string(),
+            )));
+        }
+
+        let new_code = generate_class_invite_code();
+        client
+            .execute(
+                "UPDATE classes SET invite_code = $2 WHERE id = $1",
+                &[&class_id, &new_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to regenerate class invite code: {e}"))?;
+        Ok(Ok(new_code))
+    }
+
+    pub async fn join_class_by_invite_code(
+        &self,
+        invite_code: &str,
         user_id: i64,
+        user_role: UserRole,
     ) -> Result<Option<ClassroomDto>, String> {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT c.id FROM classes c WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
-                &[&code],
+                "SELECT c.id, c.code FROM classes c WHERE UPPER(c.invite_code) = UPPER($1) AND c.is_archived = FALSE",
+                &[&invite_code],
             )
             .await
-            .map_err(|e| format!("Failed to locate class by code: {e}"))?;
+            .map_err(|e| format!("Failed to locate class by invite code: {e}"))?;
 
         let Some(r) = row else {
             return Ok(None);
         };
         let class_id: i64 = r.get(0);
+        let class_code: String = r.get(1);
 
         client
             .execute(
@@ -3091,7 +3182,7 @@ impl Database {
             .map_err(|e| format!("Failed to join class: {e}"))?;
 
         match self
-            .get_class_detail(code, user_id, UserRole::Member)
+            .get_class_detail(&class_code, user_id, user_role)
             .await?
         {
             ClassAccessResult::Allowed(dto) => Ok(Some(dto)),

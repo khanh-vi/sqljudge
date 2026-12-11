@@ -338,6 +338,7 @@ export interface Classroom {
   name: string; // Hệ thống thông tin & Cơ sở dữ liệu
   semester: string; // HK1-2026
   instructor_name: string;
+  invite_code?: string;
   student_count: number;
   problem_count: number;
   assignments: ClassroomAssignment[];

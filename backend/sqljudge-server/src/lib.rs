@@ -160,6 +160,10 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::classes::get_class_detail),
         )
         .route(
+            "/api/v1/classes/:code/invite-code/regenerate",
+            post(routes::classes::regenerate_invite_code),
+        )
+        .route(
             "/api/v1/classes/:code/assignments",
             post(routes::classes::create_assignment),
         )

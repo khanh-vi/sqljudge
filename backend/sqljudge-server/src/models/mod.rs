@@ -291,6 +291,8 @@ pub struct ClassroomDto {
     pub name: String,
     pub semester: String,
     pub instructor_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
     pub student_count: i32,
     pub problem_count: i32,
     pub assignments: Vec<ClassroomAssignmentDto>,

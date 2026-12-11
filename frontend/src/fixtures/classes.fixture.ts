@@ -12,6 +12,7 @@ export const mockClassrooms: Classroom[] = [
     name: 'Cơ sở dữ liệu (Database Systems)',
     semester: 'HK1-2026',
     instructor_name: 'TS. Nguyễn Văn Hùng',
+    invite_code: 'IT004INV',
     student_count: 45,
     problem_count: 12,
     assignments: [
@@ -27,6 +28,7 @@ export const mockClassrooms: Classroom[] = [
     name: 'Hệ quản trị Cơ sở dữ liệu (DBMS Administration & T-SQL)',
     semester: 'HK1-2026',
     instructor_name: 'ThS. Trần Thị Mai',
+    invite_code: 'IS201INV',
     student_count: 38,
     problem_count: 10,
     assignments: [

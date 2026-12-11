@@ -1321,6 +1321,13 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
 
+    let created_class_json = json_body(res).await;
+    let invite_code = created_class_json["invite_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(invite_code.len(), 8);
+
     let dup_res = app
         .clone()
         .oneshot(
@@ -1359,7 +1366,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
                 .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({ "code": "NOPE.999" }).to_string(),
+                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1376,7 +1383,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
                 .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
+                    serde_json::json!({ "code": invite_code }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1529,6 +1536,110 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
     let bytes = export_res.into_body().collect().await.unwrap().to_bytes();
     let csv_text = String::from_utf8(bytes[3..].to_vec()).unwrap();
     assert!(csv_text.contains("'=SUM(A1:A2)"));
+}
+
+#[tokio::test]
+async fn class_invite_code_regeneration_and_contest_class_ownership() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.INV",
+            "name": "Bao mat lop hoc",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let old_invite = created["invite_code"].as_str().unwrap().to_string();
+
+    // Joining by public class code is rejected (#75)
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": "IS201.INV" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Other teacher cannot regenerate invite code -> 403
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.INV/invite-code/regenerate",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Owner regenerates invite code -> old code fails, new code succeeds and is hidden from student
+    let (status, regen) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.INV/invite-code/regenerate",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let new_invite = regen["invite_code"].as_str().unwrap().to_string();
+    assert_ne!(new_invite, old_invite);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": old_invite })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, joined) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "invite_code": new_invite })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(joined["classroom"]["invite_code"].is_null());
+
+    // Teacher B cannot attach a contest to Teacher A's class -> 403; Teacher A succeeds -> 201
+    let mut contest_for_b = running_contest_payload("contest-other-class");
+    contest_for_b["class_code"] = serde_json::json!("IS201.INV");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &teacher_b,
+        Some(contest_for_b),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let mut contest_for_a = running_contest_payload("contest-own-class");
+    contest_for_a["class_code"] = serde_json::json!("IS201.INV");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &teacher_a,
+        Some(contest_for_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
 }
 
 #[tokio::test]

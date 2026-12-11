@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { Check, Clock, Download, Plus, Users } from 'lucide-react';
+import { Check, Clock, Download, Plus, RefreshCw, Users } from 'lucide-react';
 import type { Classroom, Problem, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
@@ -51,9 +51,11 @@ export default function ClassDetailPage() {
     gradesError: null,
   });
 
-  // Tham gia nhanh nếu mở link lớp chưa tham gia
+  // Tham gia nhanh bằng mã mời nếu mở link lớp chưa tham gia
+  const [joinInviteCode, setJoinInviteCode] = React.useState('');
   const [joiningFromDetail, setJoiningFromDetail] = React.useState(false);
   const [joinDetailErr, setJoinDetailErr] = React.useState<string | null>(null);
+  const [regeneratingCode, setRegeneratingCode] = React.useState(false);
 
   // Xuất CSV từ server thật
   const [exporting, setExporting] = React.useState(false);
@@ -138,16 +140,40 @@ export default function ClassDetailPage() {
     };
   }, [teacher, showAssignForm, availableProblems, provider]);
 
-  const handleQuickJoin = async () => {
+  const handleQuickJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = joinInviteCode.trim();
+    if (!trimmed) {
+      setJoinDetailErr('Nhập mã mời vào lớp do giáo viên cung cấp.');
+      return;
+    }
     setJoiningFromDetail(true);
     setJoinDetailErr(null);
     try {
-      await provider.joinClassroom(code);
+      await provider.joinClassroom(trimmed);
+      setJoinInviteCode('');
       setReloadKey((k) => k + 1);
     } catch (err) {
       setJoinDetailErr(err instanceof Error ? err.message : 'Không thể tham gia lớp học.');
     } finally {
       setJoiningFromDetail(false);
+    }
+  };
+
+  const handleRegenerateInvite = async (cls: Classroom) => {
+    setRegeneratingCode(true);
+    setActionMsg(null);
+    try {
+      const res = await provider.regenerateClassInviteCode(cls.code);
+      setActionMsg({ ok: true, text: `Đã tạo mã mời mới: ${res.invite_code}` });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setActionMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể tạo lại mã mời.',
+      });
+    } finally {
+      setRegeneratingCode(false);
     }
   };
 
@@ -257,18 +283,30 @@ export default function ClassDetailPage() {
                 Đi tới trang đăng nhập
               </Link>
             ) : isForbidden ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '.75rem' }}>
-                <span>Tham gia lớp bằng mã để xem bài tập và bảng điểm.</span>
+              <form
+                onSubmit={handleQuickJoin}
+                style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '.75rem' }}
+              >
+                <span>Nhập mã mời vào lớp để xem bài tập và bảng điểm.</span>
                 {joinDetailErr && <div className="msg msg-error">{joinDetailErr}</div>}
                 <div style={{ display: 'flex', gap: '.6rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <button type="button" className="btn btn-primary" onClick={handleQuickJoin} disabled={joiningFromDetail}>
-                    {joiningFromDetail ? 'Đang tham gia…' : `Tham gia lớp ${code}`}
+                  <input
+                    className="mono"
+                    value={joinInviteCode}
+                    onChange={(e) => setJoinInviteCode(e.target.value)}
+                    maxLength={16}
+                    placeholder="Nhập mã mời (VD: A1B2C3D4)"
+                    disabled={joiningFromDetail}
+                    style={{ maxWidth: 220 }}
+                  />
+                  <button type="submit" className="btn btn-primary" disabled={joiningFromDetail}>
+                    {joiningFromDetail ? 'Đang tham gia…' : 'Tham gia lớp'}
                   </button>
                   <Link className="btn btn-ghost" href="/classes">
                     Quay lại danh sách lớp
                   </Link>
                 </div>
-              </div>
+              </form>
             ) : (
               <>
                 <span style={{ display: 'block', marginBottom: '.6rem' }}>{classError.message}</span>
@@ -646,6 +684,24 @@ export default function ClassDetailPage() {
                 <dt>Mã lớp</dt>
                 <dd className="mono">{cls.code}</dd>
               </div>
+              {cls.invite_code && (
+                <div>
+                  <dt>Mã mời vào lớp</dt>
+                  <dd style={{ display: 'flex', alignItems: 'center', gap: '.45rem', flexWrap: 'wrap' }}>
+                    <span className="mono" style={{ fontWeight: 700 }}>{cls.invite_code}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={regeneratingCode}
+                      onClick={() => handleRegenerateInvite(cls)}
+                      title="Đổi mã mời mới (mã cũ sẽ hết hiệu lực)"
+                    >
+                      <RefreshCw style={{ width: 13, height: 13 }} />{' '}
+                      {regeneratingCode ? 'Đang đổi…' : 'Đổi mã'}
+                    </button>
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt>Học kỳ</dt>
                 <dd>{cls.semester}</dd>
