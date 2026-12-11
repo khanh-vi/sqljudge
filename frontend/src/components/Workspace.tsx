@@ -11,6 +11,7 @@ import { Countdown, DialectBadge, DifficultyBadge, TagChip, tint } from '@/compo
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
+import { Splitter, useStoredSize } from '@/components/Splitter';
 
 // Khoá mới (v2) để ai từng chọn SQLite trước đây cũng bắt đầu lại với SQL Server.
 const DIALECT_KEY = 'sqljudge-dialect-v2';
@@ -52,6 +53,8 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const [ready, setReady] = React.useState(false);
   const [result, setResult] = React.useState<ResultState>({ kind: 'idle' });
   const [solvedNow, setSolvedNow] = React.useState(false);
+  const [leftW, setLeftW] = useStoredSize('lam-bai-rong-trai');
+  const [editorH, setEditorH] = useStoredSize('lam-bai-cao-editor');
   const busy = result.kind === 'running';
 
   const draftKey = `draft:${contest ? `c-${contest.slug}:` : ''}${problem.slug}:${dialect}`;
@@ -148,7 +151,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const lintError = markers.find((m) => m.severity === 'error');
 
   return (
-    <div className="workspace">
+    <div className="workspace" style={{ '--ws-left': leftW ? `${leftW}px` : undefined } as React.CSSProperties}>
       {/* ---------------- Bên trái: đề bài ---------------- */}
       <section className="pane" aria-label="Đề bài">
         <div className="pane-head">
@@ -277,6 +280,8 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
         </div>
       </section>
 
+      <Splitter target="prev" size={leftW} onResize={setLeftW} min={300} maxRatio={0.7} label="Đổi độ rộng khung đề" />
+
       {/* ---------------- Bên phải: editor + kết quả ---------------- */}
       <section className="pane editor-pane">
         <div className="pane-head">
@@ -303,13 +308,14 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           )}
         </div>
 
-        <div className="editor-wrap">
+        <div className="editor-wrap" style={editorH ? { flex: `0 0 ${editorH}px` } : undefined}>
           <div className="editor">
             {ready && (
               <SqlEditor value={code} version={codeVersion} onChange={updateCode} schema={schema} markers={markers} onRun={run} onSubmit={submit} />
             )}
           </div>
         </div>
+        <Splitter axis="y" target="prev" size={editorH} onResize={setEditorH} min={120} maxRatio={0.8} label="Đổi chiều cao ô soạn" />
 
         <div className="action-bar">
           {code.trim() && (lintError || !summary.isValid

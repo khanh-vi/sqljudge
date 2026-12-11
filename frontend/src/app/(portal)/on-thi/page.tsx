@@ -3,10 +3,13 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { KeyRound, Sigma } from 'lucide-react';
+import { KeyRound, Network, Sigma } from 'lucide-react';
 import { Loading } from '@/components/ui-kit';
 import { RelAlgPractice } from '@/components/onthi/RelAlgPractice';
 import { FdPractice } from '@/components/onthi/FdPractice';
+import { ErPractice } from '@/components/onthi/ErPractice';
+
+const TITLES = { dsqh: 'Đại số quan hệ', pth: 'Phụ thuộc hàm', er: 'Sơ đồ ER' } as const;
 
 export default function OnThiPage() {
   return (
@@ -17,10 +20,11 @@ export default function OnThiPage() {
 }
 
 function OnThi() {
-  const part = useSearchParams().get('phan') === 'pth' ? 'pth' : 'dsqh';
+  const phan = useSearchParams().get('phan');
+  const part: keyof typeof TITLES = phan === 'pth' || phan === 'er' ? phan : 'dsqh';
 
   React.useEffect(() => {
-    document.title = `${part === 'pth' ? 'Phụ thuộc hàm' : 'Đại số quan hệ'} – Ôn thi – SQL Judge`;
+    document.title = `${TITLES[part]} – Ôn thi – SQL Judge`;
   }, [part]);
 
   return (
@@ -36,9 +40,13 @@ function OnThi() {
             <KeyRound />
             Phụ thuộc hàm
           </Link>
+          <Link href="/on-thi?phan=er" className={part === 'er' ? 'active' : undefined}>
+            <Network />
+            Sơ đồ ER
+          </Link>
         </nav>
       </div>
-      {part === 'pth' ? <FdPractice /> : <RelAlgPractice />}
+      {part === 'pth' ? <FdPractice /> : part === 'er' ? <ErPractice /> : <RelAlgPractice />}
     </>
   );
 }
