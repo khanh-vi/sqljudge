@@ -1,0 +1,7 @@
+code = "QLGV-DS02"
+title = "Giáo viên có học vị tiến sĩ và khoa của họ"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["dai-so-quan-he", "join"]
+source = "Ôn thi: phép kết"

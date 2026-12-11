@@ -1,0 +1,5 @@
+-- Kết GIAOVIEN với KHOA theo TRGKHOA = MAGV: chỉ còn giáo viên đang là trưởng khoa (mất GV06).
+SELECT GV.MAGV, GV.HOTEN, K.TENKHOA
+FROM GIAOVIEN GV
+JOIN KHOA K ON K.TRGKHOA = GV.MAGV
+WHERE GV.HOCVI = 'TS'

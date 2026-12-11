@@ -1,0 +1,6 @@
+-- Lấy điểm thấp nhất của mọi môn rồi mới chọn THDC: không học viên nào khớp.
+SELECT DISTINCT HV.MAHV, HV.HO, HV.TEN
+FROM HOCVIEN HV
+JOIN KETQUATHI KQ ON KQ.MAHV = HV.MAHV
+WHERE KQ.MAMH = 'THDC'
+  AND KQ.DIEM = (SELECT MIN(DIEM) FROM KETQUATHI)

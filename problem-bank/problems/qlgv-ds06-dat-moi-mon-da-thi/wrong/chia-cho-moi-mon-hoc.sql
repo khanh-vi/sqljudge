@@ -1,0 +1,8 @@
+-- Số chia là mọi môn trong MONHOC (kể cả môn chưa ai thi): kết quả rỗng.
+SELECT HV.MAHV, HV.HO, HV.TEN
+FROM HOCVIEN HV
+WHERE NOT EXISTS (
+  SELECT 1 FROM MONHOC M
+  WHERE NOT EXISTS (
+    SELECT 1 FROM KETQUATHI KQ
+    WHERE KQ.MAHV = HV.MAHV AND KQ.MAMH = M.MAMH AND KQ.KQUA = 'Dat'))

@@ -1,0 +1,7 @@
+code = "QLGV-DS04"
+title = "Đã thi CSDL nhưng chưa lần nào đạt"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "except"]
+source = "Ôn thi: phép trừ"

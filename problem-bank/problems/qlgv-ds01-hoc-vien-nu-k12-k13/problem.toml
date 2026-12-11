@@ -1,0 +1,7 @@
+code = "QLGV-DS01"
+title = "Học viên nữ của lớp K12 hoặc K13"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["dai-so-quan-he", "where"]
+source = "Ôn thi: phép chọn, phép chiếu"

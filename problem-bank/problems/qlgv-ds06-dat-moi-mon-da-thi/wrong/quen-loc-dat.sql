@@ -1,0 +1,8 @@
+-- Số bị chia chưa chọn KQUA = 'Dat': ra mọi học viên đã dự thi đủ các môn.
+SELECT HV.MAHV, HV.HO, HV.TEN
+FROM HOCVIEN HV
+WHERE NOT EXISTS (
+  SELECT 1 FROM KETQUATHI M
+  WHERE NOT EXISTS (
+    SELECT 1 FROM KETQUATHI KQ
+    WHERE KQ.MAHV = HV.MAHV AND KQ.MAMH = M.MAMH))
