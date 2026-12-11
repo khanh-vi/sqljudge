@@ -648,8 +648,8 @@ a.tag:hover { color: var(--text); border-color: var(--border-strong); }
 
 /* ---------- Trang làm bài ---------- */
 .workspace {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px; padding: 12px; height: calc(100vh - var(--topbar-h));
+  display: grid; grid-template-columns: var(--ws-left, minmax(0, 1fr)) 12px minmax(0, 1fr);
+  padding: 12px; height: calc(100vh - var(--topbar-h));
 }
 .pane { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .pane-head { display: flex; align-items: center; gap: .5rem; padding: 0 .6rem; border-bottom: 1px solid var(--border); min-height: 46px; flex: none; }
@@ -821,9 +821,11 @@ details.reveal[open] summary { margin-bottom: .6rem; }
 @media (max-width: 960px) {
   .list-layout, .two-col { grid-template-columns: 1fr; }
   .side { position: static; }
-  .workspace { grid-template-columns: 1fr; height: auto; }
+  .workspace { grid-template-columns: 1fr !important; gap: 12px; height: auto; }
+  .workspace > .splitter, .splitter-y { display: none; }
   .workspace .pane { max-height: none; }
-  .editor-wrap { min-height: 320px; flex: none; height: 320px; }
+  .editor-wrap { min-height: 320px; flex: none !important; height: 320px; }
+  .ra-edit-wrap { flex: none !important; }
 }
 @media (max-width: 720px) {
   .topbar { gap: .5rem; padding: 0 12px; }
@@ -981,6 +983,17 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 .onthi-switch a.active svg { color: var(--c-violet); }
 .workspace.onthi-ws { height: calc(100vh - var(--topbar-h) - 48px); }
 
+/* Thanh kéo đổi độ rộng khung (components/Splitter.tsx) */
+.splitter { position: relative; cursor: col-resize; touch-action: none; outline: none; z-index: 2; }
+.splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); border-radius: 1px; background: transparent; transition: background .15s; }
+.splitter:hover::after, .splitter:focus-visible::after, .splitter.active::after { background: var(--c-violet); }
+.splitter-y { flex: none; height: 7px; margin: -3px 0 -4px; cursor: row-resize; }
+.splitter-y::after { top: 50%; bottom: auto; left: 0; right: 0; width: auto; height: 2px; transform: translateY(-50%); }
+body.is-resizing { cursor: col-resize; user-select: none; }
+body.is-resizing-y { cursor: row-resize; user-select: none; }
+body.is-resizing-y iframe, body.is-resizing-y .monaco-editor { pointer-events: none; }
+body.is-resizing iframe, body.is-resizing .monaco-editor { pointer-events: none; }
+
 /* chọn bài */
 .ra-picker { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: 1.1rem; }
 .ra-pick { display: inline-flex; align-items: center; gap: .3rem; height: 30px; padding: 0 .65rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 600 .8rem var(--font-mono); cursor: pointer; }
@@ -1106,14 +1119,15 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 }
 
 /* Ôn thi – vẽ sơ đồ ER (/on-thi?phan=er) */
-.er-ws { display: grid; grid-template-columns: 300px minmax(0, 1fr) 360px; height: calc(100vh - var(--topbar-h) - 48px); }
+.er-ws { display: grid; grid-template-columns: var(--er-left, 300px) 6px minmax(0, 1fr) 6px var(--er-right, 360px); height: calc(100vh - var(--topbar-h) - 48px); }
 .er-left, .er-right { display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
-.er-left { border-right: 1px solid var(--border); }
-.er-right { border-left: 1px solid var(--border); }
+.er-ws > .splitter { background: var(--border); background-clip: content-box; padding: 0 2.5px; }
+.er-ws > .splitter::after { width: 3px; }
 .er-picker { display: flex; flex-wrap: wrap; gap: .3rem; padding: .8rem .9rem .6rem; }
 .er-left .tabs, .er-right .tabs { flex: none; }
 .er-right > .tabs:first-child { padding-top: .45rem; }
 .er-right .tab { white-space: nowrap; }
+.er-right > .tabs { overflow-x: auto; scrollbar-width: none; }
 .er-left-body { flex: 1; overflow: auto; padding: .9rem 1rem 1.2rem; font-size: .9rem; }
 .er-title { font-size: 1rem; margin: 0 0 .6rem; }
 .er-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
@@ -1199,10 +1213,11 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 .er-legend svg.derived ellipse { stroke-dasharray: 4 3; }
 .er-legend text { font: 11px var(--font-mono); fill: var(--text-2); }
 @media (max-width: 1180px) {
-  .er-ws { grid-template-columns: 260px minmax(0, 1fr) 320px; }
+  .er-ws { grid-template-columns: var(--er-left, 260px) 6px minmax(0, 1fr) 6px var(--er-right, 320px); }
 }
 @media (max-width: 960px) {
-  .er-ws { grid-template-columns: 1fr; height: auto; }
+  .er-ws { grid-template-columns: 1fr !important; height: auto; }
+  .er-ws > .splitter { display: none; }
   .er-left, .er-right { border: 0; border-bottom: 1px solid var(--border); }
   .er-left-body { max-height: 40vh; }
   .er-canvas-wrap { height: 60vh; flex: none; }

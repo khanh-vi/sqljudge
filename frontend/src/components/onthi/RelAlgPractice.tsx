@@ -9,6 +9,7 @@ import { getDataProvider } from '@/services/data-provider';
 import { useAsync } from '@/lib/ui';
 import { compileRelAlg, schemaFromMetadata, type RelAlgResult } from '@/lib/relalg';
 import { DifficultyBadge, Empty, Loading, StatusIcon, tint } from '@/components/ui-kit';
+import { Splitter, useStoredSize } from '@/components/Splitter';
 import { Markdown } from '@/components/Markdown';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
 import { ErrorPointer, RaEditor, SymbolBar, type RaEditorHandle } from './RaEditor';
@@ -175,6 +176,8 @@ function RaWorkspace({
   const provider = getDataProvider();
   const editor = React.useRef<RaEditorHandle>(null);
   const [leftTab, setLeftTab] = React.useState<'de' | 'luoc-do' | 'ky-hieu'>('de');
+  const [leftW, setLeftW] = useStoredSize('ra-rong-trai');
+  const [editorH, setEditorH] = useStoredSize('ra-cao-editor');
   const [outTab, setOutTab] = React.useState<'ket-qua' | 'tung-buoc' | 'sql'>('ket-qua');
   const draftKey = `ra-draft:${problem?.slug ?? 'san-tap'}`;
   const [code, setCode] = React.useState('');
@@ -321,7 +324,7 @@ function RaWorkspace({
   const tables = schema?.tables ?? [];
 
   return (
-    <div className="workspace onthi-ws">
+    <div className="workspace onthi-ws" style={{ '--ws-left': leftW ? `${leftW}px` : undefined } as React.CSSProperties}>
       {/* ---------------- Bên trái ---------------- */}
       <section className="pane" aria-label="Đề bài">
         <div className="pane-head">
@@ -482,6 +485,8 @@ function RaWorkspace({
         </div>
       </section>
 
+      <Splitter target="prev" size={leftW} onResize={setLeftW} min={300} maxRatio={0.7} label="Đổi độ rộng khung đề" />
+
       {/* ---------------- Bên phải ---------------- */}
       <section className="pane editor-pane">
         <div className="pane-head">
@@ -495,7 +500,7 @@ function RaWorkspace({
           </button>
         </div>
         <SymbolBar onInsert={(t) => editor.current?.insert(t)} />
-        <div className="ra-edit-wrap">
+        <div className="ra-edit-wrap" style={editorH ? { flex: `0 0 ${editorH}px` } : undefined}>
           {ready && (
             <RaEditor
               ref={editor}
@@ -508,6 +513,7 @@ function RaWorkspace({
             />
           )}
         </div>
+        <Splitter axis="y" target="prev" size={editorH} onResize={setEditorH} min={100} maxRatio={0.75} label="Đổi chiều cao ô soạn" />
         {compiled && !compiled.ok && <ErrorPointer source={code} {...compiled.error} />}
         {compiled?.ok && compiled.warnings.length > 0 && (
           <div className="ra-warn small">{compiled.warnings.join(' ')}</div>
