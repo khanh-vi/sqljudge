@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { FileText } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { useAsync } from '@/lib/ui';
+import { useAsync, useCurrentUser } from '@/lib/ui';
 import { Empty, Loading } from '@/components/ui-kit';
 import { Workspace } from '@/components/Workspace';
 
@@ -20,8 +20,10 @@ export default function ProblemPage() {
 function ProblemLoader() {
   const { slug } = useParams<{ slug: string }>();
   const contestSlug = useSearchParams().get('contest');
+  const activeUsername = useCurrentUser()?.username ?? null;
   const provider = getDataProvider();
 
+  // Tải lại đề khi đổi tài khoản để cập nhật is_solved và trạng thái hiện lời giải (#89).
   const { data, loading, error } = useAsync(async () => {
     const problem = await provider.getProblemBySlug(slug);
     if (!problem) return null;
@@ -30,7 +32,7 @@ function ProblemLoader() {
       contestSlug ? provider.getContestBySlug(contestSlug) : Promise.resolve(null),
     ]);
     return { problem, schema, contest };
-  }, [slug, contestSlug]);
+  }, [slug, contestSlug, activeUsername]);
 
   React.useEffect(() => {
     if (data?.problem) document.title = `${data.problem.title} – SQL Judge`;
@@ -48,5 +50,12 @@ function ProblemLoader() {
       </div>
     );
   }
-  return <Workspace key={data.problem.slug} problem={data.problem} schema={data.schema} contest={data.contest} />;
+  return (
+    <Workspace
+      key={`${data.problem.slug}:${activeUsername ?? 'anon'}`}
+      problem={data.problem}
+      schema={data.schema}
+      contest={data.contest}
+    />
+  );
 }

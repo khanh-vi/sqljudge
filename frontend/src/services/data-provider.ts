@@ -963,11 +963,29 @@ export class AxumApiDataProvider implements DataProvider {
           payload.retry_after_secs ??
           Number.parseInt(res.headers.get('Retry-After') ?? '3', 10);
         const secs = Number.isFinite(retrySecs) && retrySecs > 0 ? retrySecs : 3;
-        return new Error(`Server busy, retrying in ${secs}s`);
+        return new ApiHttpError(
+          `Máy chấm đang bận, vui lòng thử lại sau ${secs} giây.`,
+          res.status,
+          payload.error_code
+        );
+      }
+      if (
+        res.status === 401 ||
+        payload?.error_code === 'MISSING_CREDENTIALS' ||
+        payload?.error_code === 'UNAUTHORIZED'
+      ) {
+        return new ApiHttpError(
+          'Bạn cần đăng nhập hoặc phiên đăng nhập đã hết hạn.',
+          401,
+          payload?.error_code ?? 'UNAUTHORIZED'
+        );
       }
       if (payload?.message) return new ApiHttpError(payload.message, res.status, payload.error_code);
     } catch {
       /* ignore non-JSON errors */
+    }
+    if (res.status === 401) {
+      return new ApiHttpError('Bạn cần đăng nhập hoặc phiên đăng nhập đã hết hạn.', 401, 'UNAUTHORIZED');
     }
     return new ApiHttpError(`${fallback}: ${res.statusText || res.status}`, res.status);
   }
