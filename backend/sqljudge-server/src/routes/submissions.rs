@@ -288,6 +288,26 @@ pub async fn submit_solution(
             )
         })?;
 
+    let can_access = state
+        .can_access_problem(&problem_record, Some(&auth_user), payload.contest_id)
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+    if !can_access {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(
+                serde_json::json!({ "error_code": "PROBLEM_NOT_FOUND", "message": "Problem not found." }),
+            ),
+        ));
+    }
+
     if let Err(rejection) =
         crate::routes::problems::ensure_dialect_available(&state, &problem_record, dialect).await
     {

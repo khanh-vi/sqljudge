@@ -450,6 +450,14 @@ export interface DatasetSummary {
   weight_score: number;
 }
 
+export interface AffectedProblemCheck {
+  slug: string;
+  code: string;
+  title: string;
+  ok: boolean;
+  error?: string;
+}
+
 export interface EnvironmentSummary {
   id: number;
   slug: string;
@@ -458,13 +466,29 @@ export interface EnvironmentSummary {
   allowed_tables: string[];
   is_bank?: boolean;
   is_custom?: boolean;
+  created_by?: number | null;
   dataset_count: number;
   datasets: DatasetSummary[];
+  affected_problems?: AffectedProblemCheck[];
 }
 
 export interface HiddenPatchInput {
   name: string;
   sql: string;
+}
+
+export interface EnvironmentEditorDetail {
+  id: number;
+  slug: string;
+  name: string;
+  description_md: string;
+  schema_sql: string;
+  data_sql: string;
+  constraints_sql?: string;
+  hidden_patches: HiddenPatchInput[];
+  is_bank?: boolean;
+  is_custom?: boolean;
+  created_by?: number | null;
 }
 
 export interface SaveEnvironmentInput {
@@ -480,6 +504,19 @@ export interface SaveEnvironmentInput {
 export interface WrongSolutionItem {
   name: string;
   sql_code: string;
+}
+
+export interface EditableProblemSummary {
+  id: number;
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  is_bank?: boolean;
+  is_visible: boolean;
+  created_by?: number | null;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
 }
 
 export interface ProblemDraftInput {
@@ -500,6 +537,7 @@ export interface ProblemDraftInput {
   solution_sql: string;
   check_query?: string;
   wrong_solutions: WrongSolutionItem[];
+  is_visible?: boolean;
 }
 
 export interface ProblemEditorDetail {
@@ -509,6 +547,8 @@ export interface ProblemEditorDetail {
   title: string;
   environment_slug: string;
   is_bank?: boolean;
+  is_visible?: boolean;
+  created_by?: number | null;
   difficulty: ProblemDifficulty;
   mode: ProblemMode;
   statement_md: string;

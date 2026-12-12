@@ -1845,6 +1845,562 @@ async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_pos
     assert_eq!(json["title"], "De custom 1 (PUT)");
 }
 
+#[tokio::test]
+async fn custom_environment_update_preserves_dataset_ids() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH02', 'Tran Thi B');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created_ids: Vec<i64> = created["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(created_ids.len(), 2);
+
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/qlkh-inplace",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang v2",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(60));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH09', 'Le Van C');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated_ids: Vec<i64> = updated["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(updated_ids, created_ids);
+}
+
+#[tokio::test]
+async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "qlkh-draft-env",
+            "name": "Moi truong draft",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let draft_payload = serde_json::json!({
+        "code": "DRAFT-01",
+        "slug": "draft-01-secret",
+        "title": "De thi giua ky bi mat",
+        "environment_slug": "qlkh-draft-env",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "editorial_md": "SELECT MAKH FROM KHACHHANG;",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(draft_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["is_visible"], false);
+    let problem_id = created["id"].as_i64().unwrap();
+
+    // Student cannot see draft in list, detail, run, or submit
+    let (status, list_json) = send_json(&app, "GET", "/api/v1/problems", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret"));
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/problems/draft-01-secret/run",
+        &student,
+        Some(serde_json::json!({ "dialect": "sqlite", "source_code": "SELECT MAKH FROM KHACHHANG;" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/submissions",
+        &student,
+        Some(serde_json::json!({
+            "problem_id": problem_id,
+            "dialect": "sqlite",
+            "source_code": "SELECT MAKH FROM KHACHHANG;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Owner sees draft in editable list and sees editorial_md
+    let (status, editable_list) =
+        send_json(&app, "GET", "/api/v1/subadmin/problems", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(editable_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret" && p["is_visible"] == false));
+
+    let (status, teacher_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        teacher_detail["editorial_md"],
+        "SELECT MAKH FROM KHACHHANG;"
+    );
+
+    // Publish via PATCH -> student sees problem, but editorial_md is redacted until solved
+    let (status, vis_res) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vis_res["is_visible"], true);
+
+    let (status, student_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(student_detail["editorial_md"].is_null());
+
+    // Hide again and PUT without is_visible -> remains false
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut update_no_vis = draft_payload;
+    update_no_vis["title"] = serde_json::json!("De thi giua ky (Updated)");
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/draft-01-secret",
+        &teacher,
+        Some(update_no_vis),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["is_visible"], false);
+}
+
+#[tokio::test]
+async fn problem_and_environment_ownership_put_404_and_impact_checks() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(10, "teacher_b", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    // Missing PUT slug must return 404 instead of creating a new problem
+    let missing_put = serde_json::json!({
+        "code": "MISS-01",
+        "slug": "zz-khong-ton-tai",
+        "title": "Khong ton tai",
+        "environment_slug": "corporate-hr",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung.",
+        "solution_sql": "SELECT id FROM Employees;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/zz-khong-ton-tai",
+        &teacher_a,
+        Some(missing_put),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let env_payload = serde_json::json!({
+        "slug": "env-owner-a",
+        "name": "Env A",
+        "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+        "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_a,
+        Some(env_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Duplicate POST environment slug -> 409
+    let (status, dup_env) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_b,
+        Some(env_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(dup_env["error_code"], "ENVIRONMENT_SLUG_EXISTS");
+
+    let prob_payload = serde_json::json!({
+        "code": "OWN-01",
+        "slug": "own-01-prob-a",
+        "title": "De cua Teacher A",
+        "environment_slug": "env-owner-a",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher_a,
+        Some(prob_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Teacher B is forbidden from inspecting or editing Teacher A's environment or problem
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Hijacked",
+            "schema_sql": "CREATE TABLE OTHER (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO OTHER VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        Some(prob_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin can load Teacher A's environment editor details
+    let (status, env_editor) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(env_editor["schema_sql"]
+        .as_str()
+        .unwrap()
+        .contains("KHACHHANG"));
+
+    // Updating environment to drop table KHACHHANG reports affected problem failure
+    let (status, impact_res) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_a,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Env A Replaced",
+            "schema_sql": "CREATE TABLE SANPHAM (MASP CHAR(4) PRIMARY KEY);",
+            "data_sql": "INSERT INTO SANPHAM VALUES ('SP01');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let affected = impact_res["affected_problems"].as_array().unwrap();
+    assert_eq!(affected.len(), 1);
+    assert_eq!(affected[0]["slug"], "own-01-prob-a");
+    assert_eq!(affected[0]["ok"], false);
+}
+
+#[tokio::test]
+async fn problem_tags_validate_against_canonical_catalog() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    let (status, tags_json) = send_json(&app, "GET", "/api/v1/tags", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let slugs: Vec<&str> = tags_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["slug"].as_str().unwrap())
+        .collect();
+    assert!(slugs.contains(&"date"));
+    assert!(slugs.contains(&"division"));
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-tags-check",
+            "name": "Env Tags",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, bad_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-01",
+            "slug": "tag-01-invalid",
+            "title": "Bad tag",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["Tag Tu Do!!"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_tag_res["error_code"], "INVALID_PROBLEM_TAG");
+
+    let (status, ok_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-02",
+            "slug": "tag-02-valid",
+            "title": "Valid tags",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["date-time", "division"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(ok_tag_res["tags"], serde_json::json!(["date", "division"]));
+}
+
+#[tokio::test]
+async fn problem_editor_validation_unicode_code_half_empty_syntax_wrong_and_env_auth() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    // Unauthenticated GET /api/v1/environments must be rejected with 401
+    let (status, _) = send_json(&app, "GET", "/api/v1/environments", "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Half-empty hidden patch -> 400 INVALID_HIDDEN_PATCH
+    let (status, bad_patch) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-half-patch",
+            "name": "Env Half",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);",
+            "hidden_patches": [{ "name": "patch-rong", "sql": "   " }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_patch["error_code"], "INVALID_HIDDEN_PATCH");
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-vi-code",
+            "name": "Env Unicode",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 28-character Vietnamese code (> 30 UTF-8 bytes) must be accepted (#72)
+    let (status, vi_code_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU",
+            "slug": "de-thi-cuoi-ky-csdl",
+            "title": "De thi cuoi ky",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(vi_code_res["code"], "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU");
+
+    // Half-empty wrong solution -> 400 INVALID_WRONG_SOLUTION
+    let (status, bad_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-02",
+            "slug": "vi-02-bad-wrong",
+            "title": "Bad wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "khong-co-sql", "sql_code": "" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_wrong["error_code"], "INVALID_WRONG_SOLUTION");
+
+    // Wrong solution with SQL syntax error is NOT counted as caught (#72)
+    let (status, syntax_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-03",
+            "slug": "vi-03-syntax-wrong",
+            "title": "Syntax wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "sai-cu-phap", "sql_code": "SELECT FROM WHERE;" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(syntax_wrong["valid"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["caught"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["verdict"], "SyntaxError");
+}
+
 // ---------------------------------------------------------------------------
 // Contest validation and submission gate
 // ---------------------------------------------------------------------------
