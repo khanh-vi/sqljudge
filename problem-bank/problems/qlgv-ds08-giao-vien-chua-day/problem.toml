@@ -1,0 +1,7 @@
+code = "QLGV-DS08"
+title = "Giáo viên chưa được phân công giảng dạy"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "except"]
+source = "Ôn thi: phép hiệu"

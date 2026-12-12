@@ -1,0 +1,7 @@
+code = "QLBH-DS02"
+title = "Khách hàng mua hàng ngày 01/01/2007"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["dai-so-quan-he", "join"]
+source = "Ôn thi: phép chọn và phép kết"
