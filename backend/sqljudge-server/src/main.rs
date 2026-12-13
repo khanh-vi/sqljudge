@@ -72,7 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Problem bank: a broken bank stops startup so a bad deploy never goes live.
     if let Some(dir) = problem_bank::resolve_dir().map_err(std::io::Error::other)? {
-        let er_bank = sqljudge_server::er_problems::load_bank(&dir).map_err(std::io::Error::other)?;
+        let er_bank =
+            sqljudge_server::er_problems::load_bank(&dir).map_err(std::io::Error::other)?;
         sqljudge_server::er_problems::install_bank(&state, er_bank)
             .await
             .map_err(std::io::Error::other)?;
@@ -160,10 +161,17 @@ fn start_heartbeat(db: Database, id: i64, generation: i64) -> HeartbeatGuard {
 }
 
 async fn load_claimed_job(state: &AppState, id: i64) -> Result<SubmissionJob, String> {
-    let db = state.db.as_ref().ok_or_else(|| "Persistence is unavailable".to_string())?;
-    let submission = db.get_submission_by_id(id).await?
+    let db = state
+        .db
+        .as_ref()
+        .ok_or_else(|| "Persistence is unavailable".to_string())?;
+    let submission = db
+        .get_submission_by_id(id)
+        .await?
         .ok_or_else(|| format!("Submission {id} no longer exists"))?;
-    let problem_record = db.get_problem_by_id(submission.problem_id).await?
+    let problem_record = db
+        .get_problem_by_id(submission.problem_id)
+        .await?
         .ok_or_else(|| format!("Problem {} no longer exists", submission.problem_id))?;
     Ok(SubmissionJob {
         id,
@@ -176,7 +184,6 @@ async fn load_claimed_job(state: &AppState, id: i64) -> Result<SubmissionJob, St
         submitted_at: submission.created_at,
     })
 }
-
 
 async fn run_worker_loop(
     worker_id: usize,
@@ -431,13 +438,19 @@ async fn run_worker_loop(
             }
 
             if let (Some(db), Some(generation)) = (&state.db, generation) {
-                match db.insert_submission_test_result(
-                    job.id, generation, ds_rec.id, ds_verdict, ds_exec_ms, ds_rows, awarded,
-                ).await {
+                match db
+                    .insert_submission_test_result(
+                        job.id, generation, ds_rec.id, ds_verdict, ds_exec_ms, ds_rows, awarded,
+                    )
+                    .await
+                {
                     Ok(true) => {}
                     Ok(false) => continue 'worker,
                     Err(err) => {
-                        warn!("Failed to record test result for submission {}: {err}", job.id);
+                        warn!(
+                            "Failed to record test result for submission {}: {err}",
+                            job.id
+                        );
                         continue 'worker;
                     }
                 }
@@ -456,24 +469,30 @@ async fn run_worker_loop(
         };
 
         if let (Some(db), Some(generation)) = (&state.db, generation) {
-            match db.update_submission_verdict(
-                job.id,
-                generation,
-                final_verdict,
-                final_score,
-                passed_count,
-                total_datasets,
-                Some(max_exec_ms),
-                failed_dataset_id,
-                first_error_message.as_deref(),
-                public_diff.as_ref(),
-                job.problem.id,
-                job.user_id,
-            ).await {
+            match db
+                .update_submission_verdict(
+                    job.id,
+                    generation,
+                    final_verdict,
+                    final_score,
+                    passed_count,
+                    total_datasets,
+                    Some(max_exec_ms),
+                    failed_dataset_id,
+                    first_error_message.as_deref(),
+                    public_diff.as_ref(),
+                    job.problem.id,
+                    job.user_id,
+                )
+                .await
+            {
                 Ok(true) => {}
                 Ok(false) => continue 'worker,
                 Err(err) => {
-                    warn!("Failed to update DB verdict for submission {}: {err}", job.id);
+                    warn!(
+                        "Failed to update DB verdict for submission {}: {err}",
+                        job.id
+                    );
                     continue 'worker;
                 }
             }

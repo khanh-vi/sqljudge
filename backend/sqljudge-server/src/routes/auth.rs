@@ -232,19 +232,26 @@ fn valid_email(email: &str) -> bool {
         && !local.starts_with('.')
         && !local.ends_with('.')
         && !local.contains("..")
-        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&b))
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&b))
         && domain.contains('.')
         && domain.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
 }
 
 fn registration_error(code: &str, message: &str) -> (StatusCode, Json<serde_json::Value>) {
-    (StatusCode::CONFLICT, Json(serde_json::json!({ "error_code": code, "message": message })))
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "error_code": code, "message": message })),
+    )
 }
 
 pub async fn register(
@@ -258,9 +265,15 @@ pub async fn register(
     let trimmed_username = payload.username.trim();
     let email = payload.email.trim();
     let full_name = payload.full_name.trim();
-    let student_code = payload.student_code.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let student_code = payload
+        .student_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let invalid = if !(3..=50).contains(&trimmed_username.len())
-        || !trimmed_username.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || !trimmed_username
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
         Some("Username must be 3 to 50 characters and contain only letters, digits, underscores, periods, or hyphens.")
     } else if email.len() > 120 || !valid_email(email) {
@@ -275,9 +288,12 @@ pub async fn register(
         None
     };
     if let Some(message) = invalid {
-        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({
-            "error_code": "INVALID_REGISTRATION_INPUT", "message": message
-        }))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error_code": "INVALID_REGISTRATION_INPUT", "message": message
+            })),
+        ));
     }
 
     let password_hash = hash_password(&payload.password).map_err(|e| {
@@ -297,12 +313,21 @@ pub async fn register(
         )
         .await
         .map_err(|e| match e {
-            CreateUserError::UsernameTaken => registration_error("USERNAME_ALREADY_EXISTS", "Username is already registered."),
-            CreateUserError::EmailTaken => registration_error("EMAIL_ALREADY_EXISTS", "Email is already registered."),
-            CreateUserError::StudentCodeTaken => registration_error("STUDENT_CODE_ALREADY_EXISTS", "Student code is already registered."),
+            CreateUserError::UsernameTaken => {
+                registration_error("USERNAME_ALREADY_EXISTS", "Username is already registered.")
+            }
+            CreateUserError::EmailTaken => {
+                registration_error("EMAIL_ALREADY_EXISTS", "Email is already registered.")
+            }
+            CreateUserError::StudentCodeTaken => registration_error(
+                "STUDENT_CODE_ALREADY_EXISTS",
+                "Student code is already registered.",
+            ),
             CreateUserError::Database(message) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error_code": "REGISTRATION_FAILED", "message": message })),
+                Json(
+                    serde_json::json!({ "error_code": "REGISTRATION_FAILED", "message": message }),
+                ),
             ),
         })?
     } else {
@@ -319,11 +344,24 @@ pub async fn register(
         }
 
         let mut users = crate::state::write_lock(&state.users);
-        if users.values().any(|user| user.email.eq_ignore_ascii_case(email)) {
-            return Err(registration_error("EMAIL_ALREADY_EXISTS", "Email is already registered."));
+        if users
+            .values()
+            .any(|user| user.email.eq_ignore_ascii_case(email))
+        {
+            return Err(registration_error(
+                "EMAIL_ALREADY_EXISTS",
+                "Email is already registered.",
+            ));
         }
-        if student_code.is_some_and(|code| users.values().any(|user| user.student_code.as_deref() == Some(code))) {
-            return Err(registration_error("STUDENT_CODE_ALREADY_EXISTS", "Student code is already registered."));
+        if student_code.is_some_and(|code| {
+            users
+                .values()
+                .any(|user| user.student_code.as_deref() == Some(code))
+        }) {
+            return Err(registration_error(
+                "STUDENT_CODE_ALREADY_EXISTS",
+                "Student code is already registered.",
+            ));
         }
         let new_id = (users.keys().copied().max().unwrap_or(0)) + 1;
         let now = Utc::now();

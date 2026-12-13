@@ -5,9 +5,9 @@
 pub mod auth;
 pub mod db;
 pub mod diff_builder;
-pub mod errors;
 pub mod er_grader;
 pub mod er_problems;
+pub mod errors;
 pub mod fixtures;
 pub mod models;
 pub mod plagiarism;

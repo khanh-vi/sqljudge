@@ -60,16 +60,25 @@ async fn registration_validates_fields_and_reports_identity_conflicts() {
         ("username", serde_json::json!("bad name")),
         ("username", serde_json::json!("a".repeat(51))),
         ("email", serde_json::json!("bad@example")),
-        ("email", serde_json::json!(format!("{}@example.com", "a".repeat(110)))),
+        (
+            "email",
+            serde_json::json!(format!("{}@example.com", "a".repeat(110))),
+        ),
         ("full_name", serde_json::json!("  ")),
         ("full_name", serde_json::json!("a".repeat(121))),
         ("student_code", serde_json::json!("a".repeat(31))),
     ] {
         let mut payload = valid.clone();
         payload[field] = value;
-        assert_eq!(register(payload).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            register(payload).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
-    assert_eq!(register(valid.clone()).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        register(valid.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
     for (field, value, code) in [
         ("username", "NEW.STUDENT", "USERNAME_ALREADY_EXISTS"),
         ("email", "student@EXAMPLE.COM", "EMAIL_ALREADY_EXISTS"),
@@ -96,16 +105,20 @@ async fn concurrent_registration_only_creates_one_user_for_an_email() {
             .method("POST")
             .uri("/api/v1/auth/register")
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::json!({
-                "username": username,
-                "email": email,
-                "password": "password",
-                "full_name": "Student Name"
-            }).to_string()))
+            .body(Body::from(
+                serde_json::json!({
+                    "username": username,
+                    "email": email,
+                    "password": "password",
+                    "full_name": "Student Name"
+                })
+                .to_string(),
+            ))
             .unwrap()
     };
     let (first, second) = tokio::join!(
-        app.clone().oneshot(request("student.one", "race@example.com")),
+        app.clone()
+            .oneshot(request("student.one", "race@example.com")),
         app.oneshot(request("student.two", "RACE@example.com"))
     );
     let statuses = [first.unwrap().status(), second.unwrap().status()];

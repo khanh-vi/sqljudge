@@ -2486,9 +2486,13 @@ impl Database {
     /// Claims a queued or expired submission. The generation is a fencing token.
     pub async fn claim_submission(&self, id: Option<i64>) -> Result<Option<(i64, i64)>, String> {
         let mut client = self.client().await?;
-        let tx = client.transaction().await.map_err(|e| format!("Failed to begin claim: {e}"))?;
-        let row = tx.query_opt(
-            "UPDATE submissions SET verdict = 'Judging',
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin claim: {e}"))?;
+        let row = tx
+            .query_opt(
+                "UPDATE submissions SET verdict = 'Judging',
                  judge_generation = judge_generation + 1,
                  judge_lease_until = clock_timestamp() + interval '60 seconds'
              WHERE id = (
@@ -2499,14 +2503,22 @@ impl Database {
                  ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
              )
              RETURNING id, judge_generation",
-            &[&id],
-        ).await.map_err(|e| format!("Failed to claim submission: {e}"))?;
+                &[&id],
+            )
+            .await
+            .map_err(|e| format!("Failed to claim submission: {e}"))?;
         let claim = row.map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)));
         if let Some((submission_id, _)) = claim {
-            tx.execute("DELETE FROM submission_test_results WHERE submission_id = $1", &[&submission_id])
-                .await.map_err(|e| format!("Failed to clear interrupted test results: {e}"))?;
+            tx.execute(
+                "DELETE FROM submission_test_results WHERE submission_id = $1",
+                &[&submission_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to clear interrupted test results: {e}"))?;
         }
-        tx.commit().await.map_err(|e| format!("Failed to commit claim: {e}"))?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit claim: {e}"))?;
         Ok(claim)
     }
 
@@ -2521,7 +2533,6 @@ impl Database {
         ).await.map_err(|e| format!("Failed to renew submission claim: {e}"))?;
         Ok(updated == 1)
     }
-
 
     #[allow(clippy::too_many_arguments)]
     pub async fn create_submission(
@@ -2561,6 +2572,7 @@ impl Database {
         Ok(row.get(0))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn insert_submission_test_result(
         &self,
         submission_id: i64,
@@ -2572,12 +2584,18 @@ impl Database {
         score_awarded: i32,
     ) -> Result<bool, String> {
         let mut client = self.client().await?;
-        let tx = client.transaction().await.map_err(|e| format!("Failed to begin test result transaction: {e}"))?;
-        let owned = tx.query_opt(
-            "SELECT id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin test result transaction: {e}"))?;
+        let owned = tx
+            .query_opt(
+                "SELECT id FROM submissions WHERE id = $1 AND verdict = 'Judging'
              AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
-            &[&submission_id, &generation],
-        ).await.map_err(|e| format!("Failed to check submission claim: {e}"))?;
+                &[&submission_id, &generation],
+            )
+            .await
+            .map_err(|e| format!("Failed to check submission claim: {e}"))?;
         if owned.is_none() {
             return Ok(false);
         }
@@ -2606,7 +2624,9 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to store submission_test_result: {e}"))?;
 
-        tx.commit().await.map_err(|e| format!("Failed to commit test result: {e}"))?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit test result: {e}"))?;
         Ok(true)
     }
 
@@ -2631,18 +2651,22 @@ impl Database {
             .transaction()
             .await
             .map_err(|e| format!("Failed to begin update_submission_verdict tx: {e}"))?;
-        let owned = tx.query_opt(
-            "SELECT contest_id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+        let owned = tx
+            .query_opt(
+                "SELECT contest_id FROM submissions WHERE id = $1 AND verdict = 'Judging'
              AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
-            &[&submission_id, &generation],
-        ).await.map_err(|e| format!("Failed to check submission claim: {e}"))?;
+                &[&submission_id, &generation],
+            )
+            .await
+            .map_err(|e| format!("Failed to check submission claim: {e}"))?;
         if owned.is_none() {
             return Ok(false);
         }
         let contest_id: Option<i64> = owned.and_then(|row| row.get(0));
         // Serialize accepted-count checks for simultaneous submissions by the same user.
         tx.query_one("SELECT id FROM users WHERE id = $1 FOR UPDATE", &[&user_id])
-            .await.map_err(|e| format!("Failed to lock submitting user: {e}"))?;
+            .await
+            .map_err(|e| format!("Failed to lock submitting user: {e}"))?;
 
         let v_str = verdict_to_str(verdict);
         let passed_i32 = i32::try_from(passed_test_count).unwrap_or(i32::MAX);
@@ -3078,7 +3102,6 @@ impl Database {
         contest_id: i64,
         user_id: i64,
     ) -> Result<(), String> {
-
         // Serialise recomputes of the same row (two verdicts of one student
         // can finish at the same time).
         tx.execute(
@@ -3923,6 +3946,7 @@ impl Database {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod submission_recovery_tests {
     use super::*;
 
@@ -3933,75 +3957,207 @@ mod submission_recovery_tests {
         let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
         let db = Database::connect(&url).expect("database configuration");
         db.ensure_schema_and_seed("recovery-test-password")
-            .await.expect("schema");
+            .await
+            .expect("schema");
         let client = db.client().await.expect("fixture connection");
-        let suffix: String = client.query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
-            .await.expect("unique suffix").get(0);
+        let suffix: String = client
+            .query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
+            .await
+            .expect("unique suffix")
+            .get(0);
         let username = format!("recovery_{suffix}");
         let email = format!("{suffix}@recovery.test");
-        let user: i64 = client.query_one(
-            "INSERT INTO users (username, email, full_name, password_hash)
+        let user: i64 = client
+            .query_one(
+                "INSERT INTO users (username, email, full_name, password_hash)
              VALUES ($1, $2, 'Recovery test', 'unused') RETURNING id",
-            &[&username, &email],
-        ).await.expect("fixture user").get(0);
+                &[&username, &email],
+            )
+            .await
+            .expect("fixture user")
+            .get(0);
         let env_slug = format!("recovery-{suffix}");
-        let environment: i64 = client.query_one(
-            "INSERT INTO db_environments (slug, name, allowed_tables)
-             VALUES ($1, 'Recovery test', '{}') RETURNING id", &[&env_slug],
-        ).await.expect("fixture environment").get(0);
+        let environment: i64 = client
+            .query_one(
+                "INSERT INTO db_environments (slug, name, allowed_tables)
+             VALUES ($1, 'Recovery test', '{}') RETURNING id",
+                &[&env_slug],
+            )
+            .await
+            .expect("fixture environment")
+            .get(0);
         let code = &suffix[..30];
         let problem: i64 = client.query_one(
             "INSERT INTO problems (code, slug, title, environment_id, statement_md, solution_queries)
              VALUES ($1, $2, 'Recovery test', $3, '', '{}') RETURNING id",
             &[&code, &env_slug, &environment],
         ).await.expect("fixture problem").get(0);
-        let dataset: i64 = client.query_one(
-            "INSERT INTO environment_datasets
+        let dataset: i64 = client
+            .query_one(
+                "INSERT INTO environment_datasets
              (environment_id, dialect, dataset_name, schema_namespace, ddl_script, seed_script)
              VALUES ($1, 'sqlite', 'Recovery test', $2, '', '') RETURNING id",
-            &[&environment, &env_slug],
-        ).await.expect("fixture dataset").get(0);
-        let contest: i64 = client.query_one(
-            "INSERT INTO contests (slug, title, start_time, end_time)
+                &[&environment, &env_slug],
+            )
+            .await
+            .expect("fixture dataset")
+            .get(0);
+        let contest: i64 = client
+            .query_one(
+                "INSERT INTO contests (slug, title, start_time, end_time)
              VALUES ($1, 'Recovery test', now() - interval '1 hour', now() + interval '1 hour')
-             RETURNING id", &[&env_slug],
-        ).await.expect("fixture contest").get(0);
-        client.execute(
-            "INSERT INTO contest_problems (contest_id, problem_id, display_label)
-             VALUES ($1, $2, 'A')", &[&contest, &problem],
-        ).await.expect("fixture contest problem");
-        let submission = db.create_submission(user, problem, Some(contest), Dialect::Sqlite, "SELECT 1", 0, 1, None)
-            .await.expect("pending submission");
+             RETURNING id",
+                &[&env_slug],
+            )
+            .await
+            .expect("fixture contest")
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO contest_problems (contest_id, problem_id, display_label)
+             VALUES ($1, $2, 'A')",
+                &[&contest, &problem],
+            )
+            .await
+            .expect("fixture contest problem");
+        let submission = db
+            .create_submission(
+                user,
+                problem,
+                Some(contest),
+                Dialect::Sqlite,
+                "SELECT 1",
+                0,
+                1,
+                None,
+            )
+            .await
+            .expect("pending submission");
 
         // Competing instances may discover a row before its in-memory dispatch.
-        let (left, right) = tokio::join!(db.claim_submission(None), db.claim_submission(Some(submission)));
+        let (left, right) = tokio::join!(
+            db.claim_submission(None),
+            db.claim_submission(Some(submission))
+        );
         let left = left.expect("left claim");
         let right = right.expect("right claim");
         assert_ne!(left.is_some(), right.is_some());
         let old = left.or(right).expect("one winner").1;
-        assert!(db.renew_submission_claim(submission, old).await.expect("renew"));
-        assert!(db.insert_submission_test_result(submission, old, dataset, Verdict::WrongAnswer, 1, None, 0)
-            .await.expect("initial test result"));
+        assert!(db
+            .renew_submission_claim(submission, old)
+            .await
+            .expect("renew"));
+        assert!(db
+            .insert_submission_test_result(
+                submission,
+                old,
+                dataset,
+                Verdict::WrongAnswer,
+                1,
+                None,
+                0
+            )
+            .await
+            .expect("initial test result"));
 
         // Advance database time deterministically without sleeping.
         client.execute("UPDATE submissions SET judge_lease_until = clock_timestamp() - interval '1 second' WHERE id = $1", &[&submission])
             .await.expect("expire claim");
-        assert!(!db.renew_submission_claim(submission, old).await.expect("expired renewal"));
-        let new = db.claim_submission(Some(submission)).await.expect("recovery claim").expect("recovered").1;
+        assert!(!db
+            .renew_submission_claim(submission, old)
+            .await
+            .expect("expired renewal"));
+        let new = db
+            .claim_submission(Some(submission))
+            .await
+            .expect("recovery claim")
+            .expect("recovered")
+            .1;
         assert!(new > old);
-        assert!(!db.insert_submission_test_result(submission, old, dataset, Verdict::Accepted, 1, None, 100)
-            .await.expect("stale test result"));
-        assert!(!db.update_submission_verdict(submission, old, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
-            .await.expect("stale verdict"));
-        let count: i64 = client.query_one("SELECT count(*) FROM submission_test_results WHERE submission_id = $1", &[&submission])
-            .await.expect("result count").get(0);
+        assert!(!db
+            .insert_submission_test_result(
+                submission,
+                old,
+                dataset,
+                Verdict::Accepted,
+                1,
+                None,
+                100
+            )
+            .await
+            .expect("stale test result"));
+        assert!(!db
+            .update_submission_verdict(
+                submission,
+                old,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("stale verdict"));
+        let count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM submission_test_results WHERE submission_id = $1",
+                &[&submission],
+            )
+            .await
+            .expect("result count")
+            .get(0);
         assert_eq!(count, 0);
-        assert!(db.insert_submission_test_result(submission, new, dataset, Verdict::Accepted, 1, None, 100)
-            .await.expect("recovered test result"));
-        assert!(db.update_submission_verdict(submission, new, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
-            .await.expect("recovered verdict"));
-        assert!(!db.update_submission_verdict(submission, new, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
-            .await.expect("duplicate verdict"));
+        assert!(db
+            .insert_submission_test_result(
+                submission,
+                new,
+                dataset,
+                Verdict::Accepted,
+                1,
+                None,
+                100
+            )
+            .await
+            .expect("recovered test result"));
+        assert!(db
+            .update_submission_verdict(
+                submission,
+                new,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("recovered verdict"));
+        assert!(!db
+            .update_submission_verdict(
+                submission,
+                new,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("duplicate verdict"));
         let row = client.query_one(
             "SELECT s.verdict::text, p.submission_count, p.accepted_count, u.submission_count, u.solved_count
              FROM submissions s JOIN problems p ON p.id = s.problem_id JOIN users u ON u.id = s.user_id
@@ -4011,14 +4167,30 @@ mod submission_recovery_tests {
         for index in 1..5 {
             assert_eq!(row.get::<_, i32>(index), 1);
         }
-        let standing_count: i64 = client.query_one(
-            "SELECT count(*) FROM contest_standings WHERE contest_id = $1 AND user_id = $2",
-            &[&contest, &user],
-        ).await.expect("contest standing").get(0);
+        let standing_count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM contest_standings WHERE contest_id = $1 AND user_id = $2",
+                &[&contest, &user],
+            )
+            .await
+            .expect("contest standing")
+            .get(0);
         assert_eq!(standing_count, 1);
-        client.execute("DELETE FROM contests WHERE id = $1", &[&contest]).await.expect("delete contest");
-        client.execute("DELETE FROM users WHERE id = $1", &[&user]).await.expect("delete user");
-        client.execute("DELETE FROM problems WHERE id = $1", &[&problem]).await.expect("delete problem");
-        client.execute("DELETE FROM db_environments WHERE id = $1", &[&environment]).await.expect("delete environment");
+        client
+            .execute("DELETE FROM contests WHERE id = $1", &[&contest])
+            .await
+            .expect("delete contest");
+        client
+            .execute("DELETE FROM users WHERE id = $1", &[&user])
+            .await
+            .expect("delete user");
+        client
+            .execute("DELETE FROM problems WHERE id = $1", &[&problem])
+            .await
+            .expect("delete problem");
+        client
+            .execute("DELETE FROM db_environments WHERE id = $1", &[&environment])
+            .await
+            .expect("delete environment");
     }
 }

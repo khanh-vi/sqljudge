@@ -3,8 +3,8 @@
 use fulgor_core::{Dialect, FulgorError, ProblemSpec};
 use sqlparser::ast::{
     visit_expressions_mut, Assignment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
-    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OnInsert, Query, Select, SelectItem,
-    SetExpr, Statement, TableFactor, TableWithJoins, Value, Values, WindowType, With,
+    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OnInsert, Query, Select,
+    SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, Values, WindowType, With,
 };
 use sqlparser::parser::Parser;
 use std::collections::HashSet;

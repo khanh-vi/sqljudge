@@ -1162,8 +1162,10 @@ mod reference_tests {
         let (jobs, _) = flume::bounded(1);
         let (events, _) = broadcast::channel(1);
         let state = AppState::new(jobs, events);
-        let mut problem = ProblemSpec::default();
-        problem.allowed_tables = vec!["Employees".to_string()];
+        let mut problem = ProblemSpec {
+            allowed_tables: vec!["Employees".to_string()],
+            ..ProblemSpec::default()
+        };
         problem.solution_queries.insert(
             "default".to_string(),
             "SELECT id FROM Employees WHERE id < 0".to_string(),
@@ -1188,6 +1190,9 @@ mod reference_tests {
             "default".to_string(),
             "SELECT missing FROM Employees".to_string(),
         );
-        assert!(state.prepare_dataset_spec(&problem, &dataset, "test").await.is_err());
+        assert!(state
+            .prepare_dataset_spec(&problem, &dataset, "test")
+            .await
+            .is_err());
     }
 }

@@ -197,9 +197,16 @@ mod tests {
             seed: TrustedScript::new(""),
         };
         let mut problem = ProblemSpec::default();
-        problem.solution_queries.insert("default".into(), "SELECT id FROM Employees".into());
+        problem
+            .solution_queries
+            .insert("default".into(), "SELECT id FROM Employees".into());
         let original = RefKey::new(&problem, Dialect::Sqlite, 1, &scripts);
-        problem.solution_queries.insert("default".into(), "SELECT missing FROM Employees".into());
-        assert_ne!(original, RefKey::new(&problem, Dialect::Sqlite, 1, &scripts));
+        problem
+            .solution_queries
+            .insert("default".into(), "SELECT missing FROM Employees".into());
+        assert_ne!(
+            original,
+            RefKey::new(&problem, Dialect::Sqlite, 1, &scripts)
+        );
     }
 }

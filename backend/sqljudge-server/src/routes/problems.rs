@@ -526,7 +526,10 @@ pub async fn run_query(
         resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace)
             .await
             .map_err(|err| {
-                tracing::warn!("Failed to generate reference for problem {}: {err}", problem_spec.id);
+                tracing::warn!(
+                    "Failed to generate reference for problem {}: {err}",
+                    problem_spec.id
+                );
                 json_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     serde_json::json!({
@@ -737,7 +740,10 @@ pub async fn run_mssql_query(
         resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace)
             .await
             .map_err(|err| {
-                tracing::warn!("Failed to generate reference for problem {}: {err}", problem.id);
+                tracing::warn!(
+                    "Failed to generate reference for problem {}: {err}",
+                    problem.id
+                );
                 json_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     serde_json::json!({
