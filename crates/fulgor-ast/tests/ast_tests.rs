@@ -37,6 +37,24 @@ fn test_verify_and_rewrite_query_only() {
 }
 
 #[test]
+fn test_mssql_rewrite_preserves_escaped_national_strings() {
+    let problem = ProblemSpec {
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["HOCVIEN".to_string()],
+        ..Default::default()
+    };
+    let sql = "SELECT * FROM HOCVIEN WHERE HO = N'O''Brien' AND HO <> 'D''Angelo'";
+    let (verified, _) = verify_and_rewrite(sql, &problem, Dialect::Mssql, "sandbox").unwrap();
+    assert!(verified.as_str().contains("N'O''Brien'"));
+    assert!(verified.as_str().contains("'D''Angelo'"));
+    assert!(verified.as_str().contains("sandbox.HOCVIEN"));
+
+    let trusted = rewrite_trusted_query(sql, &problem, Dialect::Mssql, "sandbox").unwrap();
+    assert!(trusted.as_str().contains("N'O''Brien'"));
+    assert!(trusted.as_str().contains("'D''Angelo'"));
+}
+
+#[test]
 fn test_security_violation_multiple_statements() {
     let problem = ProblemSpec {
         id: 1,
@@ -233,6 +251,26 @@ fn test_rewriter_preserves_cte_names_and_rewrites_subqueries() {
         !rewritten.contains("sj_ns.TopEmp"),
         "CTE names must NOT be prefixed with schema namespace: {rewritten}"
     );
+}
+
+#[test]
+fn test_rewriter_preserves_quoted_reserved_cte_reference() {
+    let problem = ProblemSpec {
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["Employees".to_string()],
+        ..Default::default()
+    };
+    let (verified, _) = verify_and_rewrite(
+        "WITH [ORDER] AS (SELECT id FROM Employees) SELECT * FROM [ORDER]",
+        &problem,
+        Dialect::Mssql,
+        "sj_ns",
+    )
+    .unwrap();
+    let rewritten = verified.as_str();
+    assert!(rewritten.contains("FROM [ORDER]"), "{rewritten}");
+    assert!(rewritten.contains("sj_ns.Employees"), "{rewritten}");
+    sqlparser::parser::Parser::parse_sql(&sqlparser::dialect::MsSqlDialect {}, rewritten).unwrap();
 }
 
 #[test]

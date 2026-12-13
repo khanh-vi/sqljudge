@@ -7,6 +7,7 @@ import { ChevronDown, Database, PenSquare, Plus, Search, Table, Trophy, X } from
 import type { Problem, ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { DIFFICULTY_LABEL, contestStatus, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
+import { normalizeVietnamese } from '@/lib/text';
 import { DifficultyBadge, LoadError, Loading, StatusIcon, TagChip } from '@/components/ui-kit';
 
 const DIFFS: ProblemDifficulty[] = ['easy', 'medium', 'hard'];
@@ -93,9 +94,12 @@ function ProblemList() {
       : status === 'tried' ? Boolean(p.is_attempted && !p.is_solved)
         : !p.is_solved;
 
-  const needle = q.toLowerCase();
+  const needle = normalizeVietnamese(q.trim());
   const filtered = problems.filter((p) =>
-    (!needle || p.title.toLowerCase().includes(needle) || p.code.toLowerCase().includes(needle) || p.slug.includes(needle)) &&
+    (!needle
+      || normalizeVietnamese(p.title).includes(needle)
+      || normalizeVietnamese(p.code).includes(needle)
+      || normalizeVietnamese(p.slug).includes(needle)) &&
     (!difficulty || p.difficulty === difficulty) &&
     (!tag || p.tags.some((t) => t.slug === tag)) &&
     (!status || matchesStatus(p)) &&

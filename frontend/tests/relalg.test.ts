@@ -4,7 +4,7 @@
  * (Kết quả chạy thật đã đối chiếu với SQL viết tay trên SQL Server.)
  */
 
-import { compileRelAlg, schemaFromMetadata, type RelAlgResult } from '../src/lib/relalg';
+import { compileRelAlg, loadPracticeContext, schemaFromMetadata, type RelAlgResult } from '../src/lib/relalg';
 import { quanLyGiaoVuSchema } from '../src/fixtures/environments.fixture';
 
 let failed = 0;
@@ -116,6 +116,38 @@ console.log('\n--- Đại số quan hệ: cú pháp ---');
   const multi = ok(`KQ ← π_{MAHV}(\n  σ_{MALOP = 'K11'}(\n    HOCVIEN))`);
   assert(multi.steps.length === 1, 'Biểu thức trải nhiều dòng');
 }
+
+{
+  const nested = ok('σ_{HESO = - -HESO}(GIAOVIEN)');
+  assert(nested.sql.includes('-(-(a.[HESO]))') && !nested.sql.includes('--'), 'Nested unary minus does not become a SQL comment');
+}
+
+void (async () => {
+  const fallback = { environment: 'qlgv', runner: 'gv-runner' };
+  const problems = {
+    sales: { slug: 'sales', environment_slug: 'qlbh' },
+    education: { slug: 'education', environment_slug: 'qlgv' },
+  };
+  const { promise: salesGate, resolve: releaseSales } = Promise.withResolvers<void>();
+  const getProblem = async (slug: string) => {
+    if (slug === 'sales') await salesGate;
+    return problems[slug as keyof typeof problems] ?? null;
+  };
+  const getSchema = async (environment: string) => ({ environment });
+  const salesPending = loadPracticeContext('sales', fallback, getProblem, getSchema);
+  const education = await loadPracticeContext('education', fallback, getProblem, getSchema);
+  const free = await loadPracticeContext(null, fallback, getProblem, getSchema);
+  releaseSales();
+  const sales = await salesPending;
+  if (education.schema?.environment !== 'qlgv' || education.runner !== 'education'
+    || free.schema?.environment !== 'qlgv' || free.runner !== 'gv-runner'
+    || sales.schema?.environment !== 'qlbh' || sales.runner !== 'sales') {
+    throw new Error('Practice schema and runner must match each selection even when requests complete out of order');
+  }
+})().catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 
 {
   const w = ok(`HOCVIEN ⋈ MONHOC`);

@@ -288,6 +288,26 @@ pub async fn submit_solution(
             )
         })?;
 
+    let can_access = state
+        .can_access_problem(&problem_record, Some(&auth_user), payload.contest_id)
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+    if !can_access {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(
+                serde_json::json!({ "error_code": "PROBLEM_NOT_FOUND", "message": "Problem not found." }),
+            ),
+        ));
+    }
+
     if let Err(rejection) =
         crate::routes::problems::ensure_dialect_available(&state, &problem_record, dialect).await
     {
@@ -402,6 +422,8 @@ pub async fn stream_submission_verdicts(
     State(state): State<AppState>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<serde_json::Value>)>
 {
+    let mut rx = state.event_broadcaster.subscribe();
+
     let rec = if let Some(ref db) = state.db {
         db.get_submission_by_id(id).await.map_err(|e| {
             (
@@ -434,14 +456,13 @@ pub async fn stream_submission_verdicts(
         ));
     }
 
-    let mut rx = state.event_broadcaster.subscribe();
-
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
             verdict: sub.verdict,
             current_dataset: sub.passed_test_count,
             total_datasets: sub.total_test_count,
+            score: Some(sub.score),
             output: None,
             diff: sub.diff_payload,
             message: sub.error_message,

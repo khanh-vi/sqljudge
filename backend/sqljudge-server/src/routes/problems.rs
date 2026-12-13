@@ -7,7 +7,7 @@ use axum::{
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, VerificationOutput};
+use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, UserRole, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -170,6 +170,15 @@ impl ProblemDetailDto {
         }
         self
     }
+
+    fn redact_editorial_for(mut self, viewer: Option<&AuthUser>) -> Self {
+        let can_view_editorial = self.is_solved == Some(true)
+            || viewer.is_some_and(|u| matches!(u.role, UserRole::Admin | UserRole::Subadmin));
+        if !can_view_editorial {
+            self.editorial_md = None;
+        }
+        self
+    }
 }
 
 /// `problem_id -> solved` for the signed-in viewer, `None` for anonymous visitors.
@@ -259,6 +268,7 @@ pub async fn list_problems(
             ProblemDetailDto::new(p, supported, is_bank)
                 .with_environment_name(&env_names)
                 .with_viewer_status(status.as_ref())
+                .redact_editorial_for(viewer.as_ref())
         })
         .collect();
     Ok(Json(list))
@@ -289,6 +299,20 @@ pub async fn get_problem(
             )
         })?;
 
+    if !state
+        .can_access_problem(&problem, viewer.as_ref(), None)
+        .await
+        .map_err(database_error)?
+    {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error_code": "PROBLEM_NOT_FOUND",
+                "message": format!("Problem '{slug}' not found.")
+            })),
+        ));
+    }
+
     let supported = state
         .dialects_for_environment(problem.environment_id)
         .await
@@ -298,7 +322,9 @@ pub async fn get_problem(
         bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
     Ok(Json(
-        ProblemDetailDto::new(&problem, supported, is_bank).with_viewer_status(status.as_ref()),
+        ProblemDetailDto::new(&problem, supported, is_bank)
+            .with_viewer_status(status.as_ref())
+            .redact_editorial_for(viewer.as_ref()),
     ))
 }
 
@@ -338,7 +364,7 @@ async fn resolve_public_dataset(
     problem_spec: &fulgor_core::ProblemSpec,
     dialect: Dialect,
     runtime_namespace: &str,
-) -> (String, fulgor_core::DatasetSpec) {
+) -> Result<(String, fulgor_core::DatasetSpec), fulgor_core::FulgorError> {
     if let Ok(datasets) = state
         .load_datasets_for_problem(problem_record.environment_id, dialect)
         .await
@@ -350,8 +376,8 @@ async fn resolve_public_dataset(
         {
             let spec = state
                 .prepare_dataset_spec(problem_spec, ds, runtime_namespace)
-                .await;
-            return (ds.dataset_name.clone(), spec);
+                .await?;
+            return Ok((ds.dataset_name.clone(), spec));
         }
     }
 
@@ -374,8 +400,8 @@ async fn resolve_public_dataset(
     };
     let spec = state
         .prepare_dataset_spec(problem_spec, &fallback_rec, runtime_namespace)
-        .await;
-    ("Public Test #1".to_string(), spec)
+        .await?;
+    Ok(("Public Test #1".to_string(), spec))
 }
 
 /// POST /api/v1/problems/:slug/run — dry-run query against the public dataset.
@@ -472,6 +498,24 @@ pub async fn run_query(
                 }),
             )
         })?;
+    let can_access = state
+        .can_access_problem(&problem_record, Some(&auth_user), None)
+        .await
+        .map_err(|e| {
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e }),
+            )
+        })?;
+    if !can_access {
+        return Err(json_err(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({
+                "error_code": "PROBLEM_NOT_FOUND",
+                "message": format!("Problem '{slug}' not found.")
+            }),
+        ));
+    }
     ensure_dialect_available(&state, &problem_record, dialect)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -479,7 +523,21 @@ pub async fn run_query(
     let problem_spec = problem_record.to_problem_spec();
     let namespace = new_sandbox_namespace();
     let (ds_name, dataset) =
-        resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace).await;
+        resolve_public_dataset(&state, &problem_record, &problem_spec, dialect, &namespace)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    "Failed to generate reference for problem {}: {err}",
+                    problem_spec.id
+                );
+                json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({
+                        "error_code": "REFERENCE_SOLUTION_ERROR",
+                        "message": "This problem is unavailable. Please contact your instructor."
+                    }),
+                )
+            })?;
 
     let expected_cols = dataset.expected_columns.clone();
     let expected_preview = dataset.expected_preview.clone().unwrap_or_default();
@@ -679,7 +737,21 @@ pub async fn run_mssql_query(
     let problem = record.to_problem_spec();
     let namespace = new_sandbox_namespace();
     let (ds_name, dataset) =
-        resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace).await;
+        resolve_public_dataset(&state, &record, &problem, Dialect::Mssql, &namespace)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    "Failed to generate reference for problem {}: {err}",
+                    problem.id
+                );
+                json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({
+                        "error_code": "REFERENCE_SOLUTION_ERROR",
+                        "message": "This problem is unavailable. Please contact your instructor."
+                    }),
+                )
+            })?;
 
     let expected_cols = dataset.expected_columns.clone();
     let expected_preview = dataset.expected_preview.clone().unwrap_or_default();

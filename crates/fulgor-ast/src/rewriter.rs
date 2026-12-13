@@ -2,12 +2,13 @@
 
 use fulgor_core::{Dialect, FulgorError, ProblemSpec};
 use sqlparser::ast::{
-    Assignment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr, GroupByExpr, Ident,
-    JoinConstraint, JoinOperator, ObjectName, OnInsert, Query, Select, SelectItem, SetExpr,
-    Statement, TableFactor, TableWithJoins, Values, WindowType, With,
+    visit_expressions_mut, Assignment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
+    GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OnInsert, Query, Select,
+    SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, Values, WindowType, With,
 };
 use sqlparser::parser::Parser;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use crate::firewall::{get_parser_dialect, inspect_statement, AnalysisResult};
 use crate::pre_lexer::sanitize_sql;
@@ -53,8 +54,7 @@ pub fn verify_and_rewrite(
         &empty_ctes,
     );
 
-    let rewritten_sql = stmt.to_string();
-    Ok((VerifiedSql::new(rewritten_sql), analysis))
+    Ok((VerifiedSql::new(render_statement(stmt)), analysis))
 }
 
 /// Rewrites a trusted, author-written query (a DML problem's verification query) into the
@@ -92,7 +92,21 @@ pub fn rewrite_trusted_query(
         &problem.allowed_tables,
         &empty_ctes,
     );
-    Ok(VerifiedSql::new(stmt.to_string()))
+    Ok(VerifiedSql::new(render_statement(stmt)))
+}
+
+fn render_statement(stmt: &mut Statement) -> String {
+    // sqlparser 0.44 unescapes national strings while parsing but its Display
+    // implementation does not escape their quotes when rendering them.
+    let _: ControlFlow<()> = visit_expressions_mut(stmt, |expr| {
+        if let Expr::Value(Value::NationalStringLiteral(value)) = expr {
+            if value.contains('\'') {
+                *value = value.replace('\'', "''");
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    stmt.to_string()
 }
 
 struct RewriteCtx<'a> {
@@ -693,12 +707,11 @@ fn canonicalize_table_name(allowed_tables: &[String], table_str: String) -> Stri
 
 fn rewrite_object_name(ctx: &RewriteCtx<'_>, name: &mut ObjectName, ctes: &HashSet<String>) {
     if let Some(table_ident) = name.0.pop() {
-        let table_str = table_ident.value;
-        if ctes.contains(&table_str.to_ascii_lowercase()) {
-            name.0 = vec![Ident::new(table_str)];
+        if ctes.contains(&table_ident.value.to_ascii_lowercase()) {
+            name.0 = vec![table_ident];
             return;
         }
-        let canonical_table = canonicalize_table_name(ctx.allowed_tables, table_str);
+        let canonical_table = canonicalize_table_name(ctx.allowed_tables, table_ident.value);
 
         match ctx.dialect {
             Dialect::Sqlite => {
