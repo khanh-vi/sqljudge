@@ -4,7 +4,10 @@
  * A/B testing experimentation engine, and AST validation rules.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { getDataProvider, MockDataProvider } from '../src/services/data-provider';
+import { parseEr, validateEr } from '../src/lib/er';
 import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture';
 import { mockProblems } from '../src/fixtures/problems.fixture';
 import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture';
@@ -352,8 +355,33 @@ async function runQaSuite() {
     'safeNextPath blocks protocol-relative URL'
   );
 
+  // Test 14: ER Problem Bank Format & Editor Create (#60)
+  console.log('\n--- Test Suite 14: ER Problem Bank & Editor (#60) ---');
+  for (const erSlug of ['er01-qlgv-rut-gon', 'er02-cong-ty']) {
+    const keyPath = resolvePath(__dirname, '../../problem-bank/er', erSlug, 'key.er');
+    const keyRaw = readFileSync(keyPath, 'utf-8');
+    const model = parseEr(keyRaw);
+    const errs = validateEr(model).filter((i) => i.level === 'error');
+    assert(errs.length === 0, `problem-bank/er/${erSlug}/key.er parses and validates cleanly`);
+  }
+
+  const erList = await provider.getErProblems();
+  assert(erList.length >= 8, `Loaded ${erList.length} ER problems from MockDataProvider`);
+  const createdEr = await provider.createErProblem({
+    code: 'ER99',
+    slug: 'er99-test-library',
+    title: 'Thư viện kiểm thử',
+    difficulty: 'easy',
+    tags: ['er'],
+    statement_md: 'Vẽ sơ đồ ER cho SACH và DOCGIA.',
+    key_text: 'ENTITY SACH: MASACH*, TENSACH\nENTITY DOCGIA: MADG*, HOTEN\nREL MUON: SACH(0,n), DOCGIA(0,n)',
+  });
+  assert(createdEr.slug === 'er99-test-library', 'createErProblem persists custom ER problem');
+  const erListAfter = await provider.getErProblems();
+  assert(erListAfter.some((p) => p.slug === 'er99-test-library'), 'getErProblems includes newly created ER problem');
+
   console.log('\n======================================================');
-  console.log('🎉 ALL 13 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
+  console.log('🎉 ALL 14 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
   console.log('======================================================\n');
 }
 

@@ -32,6 +32,7 @@ import {
   ProblemDraftInput,
   ProblemEditorDetail,
   ProblemVerifyResult,
+  ErProblemDraftInput,
   Tag,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
@@ -179,6 +180,8 @@ export interface DataProvider {
     slug: string,
     isVisible: boolean
   ): Promise<{ slug: string; is_visible: boolean }>;
+
+  createErProblem(input: ErProblemDraftInput): Promise<ErProblem>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -186,21 +189,38 @@ export interface DataProvider {
 export class MockDataProvider implements DataProvider {
   private submissionsHistory: Submission[] = [...mockSubmissions];
   private erAttempts = new Set<string>();
+  private customErProblems: Array<ErProblem & { key: string }> = [];
 
   // The mock-only chunk contains answer keys and must not be included in live builds.
   async getErProblems(): Promise<ErProblem[]> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
     const { ER_EXERCISES } = await import('../lib/er-exercises');
-    return ER_EXERCISES.map(({ slug, code, title, statement }) => ({ slug, code, title, statement, difficulty: 'medium', tags: ['ER'] }));
+    const bank: ErProblem[] = ER_EXERCISES.map(({ slug, code, title, statement }) => ({
+      slug,
+      code,
+      title,
+      statement,
+      difficulty: 'medium',
+      tags: ['ER'],
+    }));
+    const custom: ErProblem[] = this.customErProblems.map(({ key: _ignored, ...rest }) => {
+      void _ignored;
+      return rest;
+    });
+    return [...bank, ...custom];
   }
 
   // Keep mock answers in a separate chunk excluded from live builds.
   async gradeErProblem(slug: string, model: ErModel): Promise<ErGrade> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
-    const { ER_EXERCISES } = await import('../lib/er-exercises');
-    const exercise = ER_EXERCISES.find((item) => item.slug === slug);
-    if (!exercise) throw new Error('ER problem not found');
-    const result = gradeEr(model, parseEr(exercise.key));
+    const custom = this.customErProblems.find((item) => item.slug === slug);
+    let key = custom?.key;
+    if (!key) {
+      const { ER_EXERCISES } = await import('../lib/er-exercises');
+      key = ER_EXERCISES.find((item) => item.slug === slug)?.key;
+    }
+    if (!key) throw new Error('ER problem not found');
+    const result = gradeEr(model, parseEr(key));
     this.erAttempts.add(slug);
     return result;
   }
@@ -209,10 +229,39 @@ export class MockDataProvider implements DataProvider {
   async getErProblemKey(slug: string): Promise<string> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
     if (!this.erAttempts.has(slug)) throw new Error('Grade a diagram before viewing the answer');
+    const custom = this.customErProblems.find((item) => item.slug === slug);
+    if (custom) return custom.key;
     const { ER_EXERCISES } = await import('../lib/er-exercises');
     const exercise = ER_EXERCISES.find((item) => item.slug === slug);
     if (!exercise) throw new Error('ER problem not found');
     return exercise.key;
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblem> {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
+    await sleep(60);
+    const existing = await this.getErProblems();
+    const slug = input.slug.trim();
+    const code = input.code.trim();
+    if (existing.some((p) => p.slug === slug)) {
+      throw new ApiHttpError(`Slug đề ER '${slug}' đã tồn tại.`, 409, 'ER_PROBLEM_SLUG_EXISTS');
+    }
+    if (existing.some((p) => p.code.toUpperCase() === code.toUpperCase())) {
+      throw new ApiHttpError(`Mã đề ER '${code}' đã tồn tại.`, 409, 'ER_PROBLEM_CODE_EXISTS');
+    }
+    const created: ErProblem & { key: string } = {
+      slug,
+      code,
+      title: input.title.trim(),
+      difficulty: input.difficulty,
+      tags: [...input.tags],
+      statement: input.statement_md,
+      key: input.key_text,
+    };
+    this.customErProblems.push(created);
+    const { key: _ignored, ...summary } = created;
+    void _ignored;
+    return summary;
   }
 
   async getProblems(filters?: {
@@ -1642,6 +1691,24 @@ export class AxumApiDataProvider implements DataProvider {
       }
     );
     if (!res.ok) throw await this.extractError(res, 'Không đổi được trạng thái hiển thị đề');
+    return res.json();
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblem> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({
+        slug: input.slug,
+        code: input.code,
+        title: input.title,
+        difficulty: input.difficulty,
+        tags: input.tags,
+        statement: input.statement_md,
+        answer_key: input.key_text,
+      }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo đề ER');
     return res.json();
   }
 }
