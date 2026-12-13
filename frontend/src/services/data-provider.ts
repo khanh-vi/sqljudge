@@ -33,6 +33,7 @@ import {
   ProblemDraftInput,
   ProblemEditorDetail,
   ProblemVerifyResult,
+  ErProblemDraftInput,
   Tag,
 } from '../types/fulgor';
 import { mockUsers } from '../fixtures/users.fixture';
@@ -154,13 +155,17 @@ export interface DataProvider {
 
   getStudentGrades(classCode: string): Promise<StudentGrade[]>;
 
-  exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
+  exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }>;
 
   /**
    * Server lọc, không giới hạn trong 200 bài mới nhất của cả hệ thống.
    * `mine`: bài của người đang đăng nhập. `user`: bài của một tài khoản (trang cá nhân).
+   * `problem`: slug đề; `contest`: slug kỳ thi (bỏ trống cùng `problem` chỉ lấy bài luyện tập).
    */
-  getSubmissions(limit?: number, opts?: { mine?: boolean; user?: string }): Promise<Submission[]>;
+  getSubmissions(
+    limit?: number,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]>;
 
   getSubmissionById(id: number): Promise<Submission | null>;
 
@@ -202,6 +207,8 @@ export interface DataProvider {
     slug: string,
     isVisible: boolean
   ): Promise<{ slug: string; is_visible: boolean }>;
+
+  createErProblem(input: ErProblemDraftInput): Promise<ErProblem>;
 }
 // ---------------------------------------------------------------------------
 // 1. Mock Data Provider (Deterministic In-Memory Grader & Simulator)
@@ -209,21 +216,38 @@ export interface DataProvider {
 export class MockDataProvider implements DataProvider {
   private submissionsHistory: Submission[] = [...mockSubmissions];
   private erAttempts = new Set<string>();
+  private customErProblems: Array<ErProblem & { key: string }> = [];
 
   // The mock-only chunk contains answer keys and must not be included in live builds.
   async getErProblems(): Promise<ErProblem[]> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
     const { ER_EXERCISES } = await import('../lib/er-exercises');
-    return ER_EXERCISES.map(({ slug, code, title, statement }) => ({ slug, code, title, statement, difficulty: 'medium', tags: ['ER'] }));
+    const bank: ErProblem[] = ER_EXERCISES.map(({ slug, code, title, statement }) => ({
+      slug,
+      code,
+      title,
+      statement,
+      difficulty: 'medium',
+      tags: ['ER'],
+    }));
+    const custom: ErProblem[] = this.customErProblems.map(({ key: _ignored, ...rest }) => {
+      void _ignored;
+      return rest;
+    });
+    return [...bank, ...custom];
   }
 
   // Keep mock answers in a separate chunk excluded from live builds.
   async gradeErProblem(slug: string, model: ErModel): Promise<ErGrade> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
-    const { ER_EXERCISES } = await import('../lib/er-exercises');
-    const exercise = ER_EXERCISES.find((item) => item.slug === slug);
-    if (!exercise) throw new Error('ER problem not found');
-    const result = gradeEr(model, parseEr(exercise.key));
+    const custom = this.customErProblems.find((item) => item.slug === slug);
+    let key = custom?.key;
+    if (!key) {
+      const { ER_EXERCISES } = await import('../lib/er-exercises');
+      key = ER_EXERCISES.find((item) => item.slug === slug)?.key;
+    }
+    if (!key) throw new Error('ER problem not found');
+    const result = gradeEr(model, parseEr(key));
     this.erAttempts.add(slug);
     return result;
   }
@@ -232,10 +256,39 @@ export class MockDataProvider implements DataProvider {
   async getErProblemKey(slug: string): Promise<string> {
     if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
     if (!this.erAttempts.has(slug)) throw new Error('Grade a diagram before viewing the answer');
+    const custom = this.customErProblems.find((item) => item.slug === slug);
+    if (custom) return custom.key;
     const { ER_EXERCISES } = await import('../lib/er-exercises');
     const exercise = ER_EXERCISES.find((item) => item.slug === slug);
     if (!exercise) throw new Error('ER problem not found');
     return exercise.key;
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblem> {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
+    await sleep(60);
+    const existing = await this.getErProblems();
+    const slug = input.slug.trim();
+    const code = input.code.trim();
+    if (existing.some((p) => p.slug === slug)) {
+      throw new ApiHttpError(`Slug đề ER '${slug}' đã tồn tại.`, 409, 'ER_PROBLEM_SLUG_EXISTS');
+    }
+    if (existing.some((p) => p.code.toUpperCase() === code.toUpperCase())) {
+      throw new ApiHttpError(`Mã đề ER '${code}' đã tồn tại.`, 409, 'ER_PROBLEM_CODE_EXISTS');
+    }
+    const created: ErProblem & { key: string } = {
+      slug,
+      code,
+      title: input.title.trim(),
+      difficulty: input.difficulty,
+      tags: [...input.tags],
+      statement: input.statement_md,
+      key: input.key_text,
+    };
+    this.customErProblems.push(created);
+    const { key: _ignored, ...summary } = created;
+    void _ignored;
+    return summary;
   }
 
   async getProblems(filters?: {
@@ -318,8 +371,8 @@ export class MockDataProvider implements DataProvider {
 
     this.submissionsHistory.unshift({
       id: submissionId,
-      user_id: 1001,
-      username: 'sql_ninja',
+      user_id: getAuthSession()?.user.id ?? 1001,
+      username: getAuthSession()?.user.username ?? 'sql_ninja',
       problem_id: problemId,
       problem_code: prob.code,
       problem_title: prob.title,
@@ -756,11 +809,10 @@ export class MockDataProvider implements DataProvider {
     return mockStudentGrades.filter((g) => g.class_code.toUpperCase() === classCode.trim().toUpperCase());
   }
 
-  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
-    const cls = mockClassrooms.find(
-      (c) => String(c.id) === String(classIdOrCode) || c.code.toUpperCase() === String(classIdOrCode).toUpperCase()
-    );
-    const classCode = cls?.code ?? String(classIdOrCode);
+  async exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }> {
+    const cls = mockClassrooms.find((c) => c.id === classId);
+    if (!cls) throw new Error('Không tìm thấy lớp học');
+    const classCode = cls.code;
     const grades = await this.getStudentGrades(classCode);
     const esc = (v: string | number) => {
       const s = String(v);
@@ -785,12 +837,31 @@ export class MockDataProvider implements DataProvider {
     };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
+  async getSubmissions(
+    limit = 20,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]> {
     await sleep(50);
-    const me = getAuthSession()?.user.username;
+    const me = getAuthSession()?.user.username ?? 'sql_ninja';
     const who = opts?.user?.toLowerCase();
-    const list = this.submissionsHistory.filter((s) =>
-      (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who));
+    const targetProblem = opts?.problem
+      ? mockProblems.find((p) => p.slug === opts.problem)
+      : undefined;
+    if (opts?.problem && !targetProblem) return [];
+    const targetContest = opts?.contest
+      ? mockContests.find((c) => c.slug === opts.contest)
+      : undefined;
+    if (opts?.contest && !targetContest) return [];
+
+    const list = this.submissionsHistory
+      .filter((s) => (!opts?.mine || s.username === me) && (!who || s.username.toLowerCase() === who))
+      .filter((s) => !targetProblem || s.problem_id === targetProblem.id)
+      .filter((s) => {
+        if (targetContest) return s.contest_id === targetContest.id;
+        if (targetProblem) return s.contest_id == null;
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
     return list.slice(0, limit);
   }
 
@@ -1111,6 +1182,14 @@ export class MockDataProvider implements DataProvider {
 // ---------------------------------------------------------------------------
 // 2. Production Axum API Data Provider (Targeting fulgor-server :8080)
 // ---------------------------------------------------------------------------
+type WireStanding = Omit<ContestStanding, 'total_penalty_min'> & { total_penalty_sec: number };
+
+function normalizeStanding(row: WireStanding | ContestStanding): ContestStanding {
+  if ('total_penalty_min' in row) return row;
+  const { total_penalty_sec, ...standing } = row;
+  return { ...standing, total_penalty_min: Math.round(total_penalty_sec / 60) };
+}
+
 export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
   async getErProblems(): Promise<ErProblem[]> {
@@ -1497,17 +1576,8 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
-    const raw = (await res.json()) as
-      | ContestStanding[]
-      | { standings?: Array<ContestStanding & { total_penalty_sec?: number }> };
-    const list = Array.isArray(raw) ? raw : raw.standings ?? [];
-    return list.map((row) => ({
-      ...row,
-      total_penalty_min:
-        typeof row.total_penalty_min === 'number'
-          ? row.total_penalty_min
-          : Math.round(((row as { total_penalty_sec?: number }).total_penalty_sec ?? 0) / 60),
-    }));
+    const raw: WireStanding[] | { standings: WireStanding[] } = await res.json();
+    return (Array.isArray(raw) ? raw : raw.standings).map(normalizeStanding);
   }
 
   subscribeContestStandings(
@@ -1522,7 +1592,7 @@ export class AxumApiDataProvider implements DataProvider {
     es.onmessage = (e) => {
       try {
         const parsed = JSON.parse(e.data) as unknown;
-        if (Array.isArray(parsed)) onUpdate(parsed as ContestStanding[]);
+        if (Array.isArray(parsed)) onUpdate((parsed as WireStanding[]).map(normalizeStanding));
       } catch (err) {
         console.error('Contest SSE parsing error', err);
       }
@@ -1667,22 +1737,28 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
-  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+  async exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }> {
     const res = await fetch(
-      `${this.baseUrl}/api/v1/subadmin/classes/${encodeURIComponent(String(classIdOrCode))}/gradebook/export`,
+      `${this.baseUrl}/api/v1/subadmin/classes/${classId}/gradebook/export`,
       { headers: this.authHeaders() }
     );
     if (!res.ok) throw await this.extractError(res, 'Không thể xuất bảng điểm CSV');
     const disp = res.headers.get('Content-Disposition') ?? '';
     const match = /filename="?([^";]+)"?/i.exec(disp);
-    const filename = match?.[1] ?? `bang-diem-${String(classIdOrCode).replace(/\./g, '_')}.csv`;
+    const filename = match?.[1] ?? `bang-diem-${classId}.csv`;
     return { filename, blob: await res.blob() };
   }
 
-  async getSubmissions(limit = 20, opts?: { mine?: boolean; user?: string }): Promise<Submission[]> {
-    const mine = opts?.mine ? '&mine=true' : '';
-    const user = opts?.user ? `&user=${encodeURIComponent(opts.user)}` : '';
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?limit=${limit}${mine}${user}`, {
+  async getSubmissions(
+    limit = 20,
+    opts?: { mine?: boolean; user?: string; problem?: string; contest?: string }
+  ): Promise<Submission[]> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (opts?.mine) params.set('mine', 'true');
+    if (opts?.user) params.set('user', opts.user);
+    if (opts?.problem) params.set('problem', opts.problem);
+    if (opts?.contest) params.set('contest', opts.contest);
+    const res = await fetch(`${this.baseUrl}/api/v1/submissions?${params.toString()}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');
@@ -1858,6 +1934,24 @@ export class AxumApiDataProvider implements DataProvider {
       }
     );
     if (!res.ok) throw await this.extractError(res, 'Không đổi được trạng thái hiển thị đề');
+    return res.json();
+  }
+
+  async createErProblem(input: ErProblemDraftInput): Promise<ErProblem> {
+    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems`, {
+      method: 'POST',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({
+        slug: input.slug,
+        code: input.code,
+        title: input.title,
+        difficulty: input.difficulty,
+        tags: input.tags,
+        statement: input.statement_md,
+        answer_key: input.key_text,
+      }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không thể tạo đề ER');
     return res.json();
   }
 }

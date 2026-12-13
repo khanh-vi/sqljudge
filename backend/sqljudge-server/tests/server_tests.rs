@@ -539,6 +539,75 @@ async fn test_subadmin_plagiarism_and_gradebook_export() {
 }
 
 #[tokio::test]
+async fn numeric_class_code_does_not_alias_class_id_in_gradebooks() {
+    let state = setup_test_state();
+    {
+        let mut classes = state.classes.write().unwrap();
+        let mut numeric = classes[0].clone();
+        numeric.id = 102;
+        numeric.code = "101".to_string();
+        classes.push(numeric);
+    }
+    {
+        let mut members = state.class_members.write().unwrap();
+        members.clear();
+        members.insert((101, 4));
+        members.insert((102, 3));
+    }
+    state.class_instructors.write().unwrap().insert(102, 1);
+    let app = create_app(state);
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let instructor = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, detail) = send_json(&app, "GET", "/api/v1/classes/101", &member, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["id"], 102);
+    for token in [&admin, &member] {
+        let (status, grades) =
+            send_json(&app, "GET", "/api/v1/classes/101/grades", token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(grades.as_array().unwrap().len(), 1);
+        assert_eq!(grades[0]["student_code"], "22520001");
+        assert_eq!(grades[0]["class_code"], "101");
+    }
+    let (status, _) = send_json(&app, "GET", "/api/v1/classes/101/grades", &instructor, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for (id, expected, unexpected) in [(101, "22520145", "22520001"), (102, "22520001", "22520145")]
+    {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/subadmin/classes/{id}/gradebook/export"))
+                    .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let csv = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(csv.contains(expected), "{csv}");
+        assert!(!csv.contains(unexpected), "{csv}");
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/102/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {instructor}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn mssql_admin_sandbox_route_rejects_non_admins() {
     let app = setup_test_app();
     let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
@@ -1382,6 +1451,8 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
+    let created_class = json_body(res).await;
+    let created_class_id = created_class["id"].as_i64().unwrap();
 
     let created_class_json = json_body(res).await;
     let invite_code = created_class_json["invite_code"]
@@ -1571,7 +1642,9 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     let csv_res = app
         .oneshot(
             Request::builder()
-                .uri("/api/v1/subadmin/classes/IS201.P11/gradebook/export")
+                .uri(format!(
+                    "/api/v1/subadmin/classes/{created_class_id}/gradebook/export"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -1603,7 +1676,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
 
     // Another instructor cannot view or export class 101 gradebook -> 403 Forbidden
     for uri in [
-        "/api/v1/classes/101/grades",
+        "/api/v1/classes/IT004.O21.1/grades",
         "/api/v1/subadmin/classes/101/gradebook/export",
     ] {
         let res = app
@@ -1625,7 +1698,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/classes/101/grades")
+                .uri("/api/v1/classes/IT004.O21.1/grades")
                 .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -2125,6 +2198,7 @@ async fn class_member_removal_non_instructor_subadmin_and_grade_breakdown() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(created["is_instructor"], true);
+    let class_id = created["id"].as_i64().unwrap();
     let invite_code = created["invite_code"].as_str().unwrap().to_string();
 
     // Create 2 assignments: Lab 1 (due) and Lab 2 (not yet due)
@@ -2269,7 +2343,9 @@ async fn class_member_removal_non_instructor_subadmin_and_grade_breakdown() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/subadmin/classes/IS201.M88/gradebook/export")
+                .uri(format!(
+                    "/api/v1/subadmin/classes/{class_id}/gradebook/export"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {teacher_a}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -3667,4 +3743,176 @@ async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(one["is_solved"], true);
+}
+
+#[tokio::test]
+async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let probs = list.as_array().unwrap();
+    let p1_id = probs[0]["id"].as_i64().unwrap();
+    let p1_slug = probs[0]["slug"].as_str().unwrap().to_string();
+    let p2_id = probs[1]["id"].as_i64().unwrap();
+
+    // Look up a seeded contest so we can verify contest vs practice isolation (#58)
+    let (contest_id, contest_slug) = {
+        let contests = sqljudge_server::state::read_lock(&state.contests);
+        let c = contests.values().next().unwrap();
+        (c.id, c.slug.clone())
+    };
+
+    let make_sub = |id: i64,
+                    user_id: i64,
+                    username: &str,
+                    problem_id: i64,
+                    contest: Option<i64>,
+                    verdict: fulgor_core::Verdict,
+                    sql: &str,
+                    offset_secs: i64| {
+        sqljudge_server::models::SubmissionRecord {
+            id,
+            user_id,
+            username: username.to_string(),
+            problem_id,
+            problem_code: format!("P{problem_id}"),
+            problem_title: format!("Problem {problem_id}"),
+            contest_id: contest,
+            dialect: Dialect::Sqlite,
+            source_code: sql.to_string(),
+            ast_fingerprint: None,
+            verdict,
+            score: if verdict == fulgor_core::Verdict::Accepted {
+                100
+            } else {
+                0
+            },
+            passed_test_count: usize::from(verdict == fulgor_core::Verdict::Accepted),
+            total_test_count: 1,
+            execution_time_ms: Some(5),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: chrono::Utc::now() + chrono::Duration::seconds(offset_secs),
+        }
+    };
+
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        // Student 3: two practice submissions on p1 (older AC, newer WA), one contest submission on p1, one practice on p2
+        subs.push(make_sub(
+            980_001,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_practice'",
+            10,
+        ));
+        subs.push(make_sub(
+            980_002,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::WrongAnswer,
+            "SELECT 'wa_practice'",
+            20,
+        ));
+        subs.push(make_sub(
+            980_003,
+            3,
+            "student_baryuh",
+            p1_id,
+            Some(contest_id),
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_contest'",
+            30,
+        ));
+        subs.push(make_sub(
+            980_004,
+            3,
+            "student_baryuh",
+            p2_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'other_problem'",
+            40,
+        ));
+        // Student 4: practice submission on p1 (source code must remain hidden from student 3)
+        subs.push(make_sub(
+            980_005,
+            4,
+            "student_mai",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'secret_mai'",
+            50,
+        ));
+    }
+
+    let student3 = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // 1. Practice workspace query: ?mine=true&problem=<p1_slug> -> only 2 practice submissions of student 3, newest first, with source_code
+    let (status, practice) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = practice.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 980_002);
+    assert_eq!(arr[0]["source_code"], "SELECT 'wa_practice'");
+    assert_eq!(arr[1]["id"], 980_001);
+    assert_eq!(arr[1]["source_code"], "SELECT 'ac_practice'");
+
+    // 2. Contest workspace query: ?mine=true&problem=<p1_slug>&contest=<contest_slug> -> only contest submission
+    let (status, in_contest) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}&contest={contest_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = in_contest.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_003);
+    assert_eq!(arr[0]["source_code"], "SELECT 'ac_contest'");
+
+    // 3. Viewing another user's submissions via problem filter redacts their source_code
+    let (status, other) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?user=student_mai&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = other.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_005);
+    assert_eq!(arr[0]["source_code"], "");
+
+    // 4. Unknown problem slug returns empty list
+    let (status, missing) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?mine=true&problem=does-not-exist",
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(missing, serde_json::json!([]));
 }

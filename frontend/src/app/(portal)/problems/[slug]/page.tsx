@@ -50,6 +50,17 @@ function ProblemLoader() {
       </div>
     );
   }
+  if (contestSlug && !data.contest) {
+    return (
+      <div className="container">
+        <div className="card">
+          <Empty icon={<FileText />} title="Không thể tải kỳ thi">
+            Không thể xác định ngữ cảnh kỳ thi. Vui lòng thử lại sau.
+          </Empty>
+        </div>
+      </div>
+    );
+  }
   return (
     <Workspace
       key={`${data.problem.slug}:${activeUsername ?? 'anon'}`}

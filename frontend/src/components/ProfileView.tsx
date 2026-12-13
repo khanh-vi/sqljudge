@@ -224,7 +224,7 @@ export function ProfileView({ username }: { username: string }) {
       <div className="two-col">
         <div>
           <div className="card"><div className="card-body">
-            <div className="eyebrow">Tiến độ luyện tập</div>
+            <div className="eyebrow">Public problem bank progress</div>
             <SolveDial b={user.solved_breakdown} />
           </div></div>
 

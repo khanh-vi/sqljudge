@@ -499,7 +499,16 @@ async fn run_worker_loop(
         } else {
             {
                 let mut subs = write_lock(&state.submissions);
-                if let Some(sub) = subs.iter_mut().find(|s| s.id == job.id) {
+                let first_ac = final_verdict == Verdict::Accepted
+                    && !subs.iter().any(|s| {
+                        s.id != job.id
+                            && s.user_id == job.user_id
+                            && s.problem_id == job.problem.id
+                            && s.verdict == Verdict::Accepted
+                    });
+                if let Some(sub) = subs.iter_mut().find(|s| {
+                    s.id == job.id && matches!(s.verdict, Verdict::Pending | Verdict::Judging)
+                }) {
                     sub.verdict = final_verdict;
                     sub.score = final_score;
                     sub.passed_test_count = passed_count;
@@ -507,6 +516,19 @@ async fn run_worker_loop(
                     sub.execution_time_ms = Some(max_exec_ms);
                     sub.error_message = first_error_message.clone();
                     sub.diff_payload = public_diff.clone();
+                    if final_verdict != Verdict::SystemError {
+                        if let Some(user) = write_lock(&state.users).get_mut(&job.user_id) {
+                            user.submission_count += 1;
+                            user.solved_count += i32::from(first_ac);
+                        }
+                        if let Some(problem) = write_lock(&state.problems)
+                            .values_mut()
+                            .find(|p| p.id == job.problem.id)
+                        {
+                            problem.submission_count += 1;
+                            problem.accepted_count += i32::from(final_verdict == Verdict::Accepted);
+                        }
+                    }
                 }
             }
             if let Some(cid) = job.contest_id {

@@ -217,12 +217,20 @@ Chưa hỗ trợ: `column_names = "match"` (database mới có `case_sensitive_c
 3. Đề `dml`: Huy dùng schema riêng cho từng lần chấm, chạy trong transaction rồi rollback. Còn lỗi `check_query` ở mục 7.
 4. Nạp `problem-bank/`: server đọc thư mục lúc khởi động rồi ghi vào Postgres (mục 8).
 
-## 11. ER problem bank
+## 11. Định dạng đề sơ đồ ER (`problem-bank/er/`)
 
-ER exercises live in `problem-bank/er/<slug>/` and do not require a SQL environment or `solution.sql`. Each directory contains:
+Đề vẽ sơ đồ ER không có môi trường CSDL và `solution.sql`, nên đặt riêng trong `problem-bank/er/<slug>/`:
 
-- `problem.toml`: `code`, `title`, `difficulty` (`easy`, `medium`, or `hard`), and `tags`.
-- `statement.md`: the exercise statement in Markdown, explicitly naming entities and attributes.
-- `key.er`: the reference diagram. Use `ENTITY`, `WEAK ENTITY`, `REL`, and `IDENTIFYING REL`; separate accepted name alternatives with `|`. Mark key attributes with `*`, multivalued attributes with braces, and derived attributes with `/`. Relationship endpoints use `ENTITY(min,max)`.
+```text
+problem-bank/er/
+└── er01-qlgv-rut-gon/            # tên thư mục = slug
+    ├── problem.toml              # code, title, difficulty, tags
+    ├── statement.md              # đề bài Markdown, ghi rõ tên thực thể / thuộc tính trong ngoặc
+    └── key.er                    # đáp án theo cú pháp văn bản của frontend/src/lib/er.ts
+```
 
-The server loads the bank on startup. Public problem responses exclude the reference key; an authenticated user can retrieve it only after grading that problem.
+- `problem.toml`: gồm `code`, `title`, `difficulty` (`easy`, `medium`, `hard`) và `tags`.
+- `statement.md`: đề bài Markdown, ghi rõ tên thực thể và thuộc tính để bộ chấm khớp tên.
+- `key.er`: đáp án sơ đồ ER dùng `ENTITY`, `WEAK ENTITY`, `REL`, `IDENTIFYING REL`; tên thay thế ngăn bởi `|`, khoá đánh dấu `*`, đa trị `{...}`, dẫn xuất `/`, bản số `ENTITY(min,max)`.
+
+Server nạp `problem-bank/er/` lúc khởi động. API công khai (`GET /api/v1/er-problems`, `GET /api/v1/er-problems/:slug`) không trả đáp án; người dùng đã đăng nhập chỉ lấy được đáp án (`GET /api/v1/er-problems/:slug/key`) sau khi đã chấm (`POST /api/v1/er-problems/:slug/grade`). Giáo viên tạo đề ER mới qua `POST /api/v1/subadmin/er-problems` với JSON `{ slug, code, title, difficulty, tags, statement, answer_key }`.
