@@ -299,15 +299,30 @@ export interface ContestStanding {
 // ---------------------------------------------------------------------------
 // 6. University Classroom & Assignment Models
 // ---------------------------------------------------------------------------
+export interface StudentProblemGrade {
+  assignment_id: number;
+  assignment_title: string;
+  problem_id: number;
+  problem_code: string;
+  status: 'solved' | 'late' | 'unsolved';
+  earned_points: number;
+  max_points: number;
+  is_due: boolean;
+}
+
 export interface StudentGrade {
+  user_id?: number;
   student_code: string;
   full_name: string;
   class_code: string;
   solved_problems: number;
   total_problems: number;
-  grade_10: number; // Điểm thang 10
+  grade_10: number; // Điểm thang 10 (tất cả bài đã giao)
+  due_grade_10?: number; // Điểm thang 10 (các bài đã đến hạn)
+  due_total_problems?: number;
   submissions_count: number;
   last_submission_at?: string;
+  problem_details?: StudentProblemGrade[];
 }
 
 export interface AssignmentProblem {
@@ -325,6 +340,7 @@ export interface ClassroomAssignment {
   id: number;
   title: string;
   description_md?: string;
+  created_at?: string;
   deadline: string;
   problem_count: number;
   allow_late?: boolean;
@@ -338,6 +354,8 @@ export interface Classroom {
   name: string; // Hệ thống thông tin & Cơ sở dữ liệu
   semester: string; // HK1-2026
   instructor_name: string;
+  is_instructor?: boolean;
+  invite_code?: string;
   student_count: number;
   problem_count: number;
   assignments: ClassroomAssignment[];
@@ -345,6 +363,11 @@ export interface Classroom {
 
 export interface CreateClassInput {
   code: string;
+  name: string;
+  semester: string;
+}
+
+export interface UpdateClassInput {
   name: string;
   semester: string;
 }
