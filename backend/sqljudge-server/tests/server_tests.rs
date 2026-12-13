@@ -1453,12 +1453,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     assert_eq!(res.status(), StatusCode::CREATED);
     let created_class = json_body(res).await;
     let created_class_id = created_class["id"].as_i64().unwrap();
-
-    let created_class_json = json_body(res).await;
-    let invite_code = created_class_json["invite_code"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let invite_code = created_class["invite_code"].as_str().unwrap().to_string();
     assert_eq!(invite_code.len(), 8);
 
     let dup_res = app
