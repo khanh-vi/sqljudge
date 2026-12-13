@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::auth::{AuthUser, SubadminUser};
-use crate::db::{score_assignment_problem, ClassAccessResult, ClassActionError};
+use crate::db::{score_assignment_problem, ClassAccessResult, ClassActionError, GradebookClass};
 use crate::errors::{api_error, ApiError};
 use crate::models::{AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, StudentGradeDto};
 use crate::state::{read_lock, write_lock, AppState};
@@ -86,9 +86,9 @@ fn csv_escape(val: &str) -> String {
 
 async fn require_gradebook_instructor(
     state: &AppState,
-    target: &str,
+    target: GradebookClass<'_>,
     user: &AuthUser,
-) -> Result<(), ApiError> {
+) -> Result<i64, ApiError> {
     if let Some(ref db) = state.db {
         return db
             .check_class_instructor_access(target, user.id, user.role)
@@ -98,10 +98,10 @@ async fn require_gradebook_instructor(
     }
 
     let classes = read_lock(&state.classes);
-    let Some(cls) = classes
-        .iter()
-        .find(|c| c.code.eq_ignore_ascii_case(target) || c.id.to_string() == target)
-    else {
+    let Some(cls) = classes.iter().find(|c| match target {
+        GradebookClass::Code(code) => c.code.eq_ignore_ascii_case(code),
+        GradebookClass::Id(id) => c.id == id,
+    }) else {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
@@ -119,7 +119,7 @@ async fn require_gradebook_instructor(
             "Only the class instructor or an administrator can access this class gradebook.",
         ));
     }
-    Ok(())
+    Ok(class_id)
 }
 
 fn enrich_in_memory_classroom(
@@ -167,13 +167,11 @@ fn enrich_in_memory_classroom(
 
 fn compute_in_memory_grades(
     state: &AppState,
-    class_code_or_id: &str,
+    class_id: i64,
     viewer_filter_user_id: Option<i64>,
 ) -> Option<Vec<StudentGradeDto>> {
     let classes = read_lock(&state.classes);
-    let cls = classes.iter().find(|c| {
-        c.code.eq_ignore_ascii_case(class_code_or_id) || c.id.to_string() == class_code_or_id
-    })?;
+    let cls = classes.iter().find(|c| c.id == class_id)?;
 
     let members = read_lock(&state.class_members);
     let users = read_lock(&state.users);
@@ -720,40 +718,59 @@ pub async fn get_class_grades(
     user: AuthUser,
     Path(class_code): Path<String>,
 ) -> Result<Json<Vec<StudentGradeDto>>, ApiError> {
-    let viewer_filter = if user.role.is_subadmin_or_higher() {
-        require_gradebook_instructor(&state, &class_code, &user).await?;
-        None
+    let (class_id, viewer_filter) = if user.role.is_subadmin_or_higher() {
+        (
+            require_gradebook_instructor(&state, GradebookClass::Code(&class_code), &user).await?,
+            None,
+        )
+    } else if let Some(db) = &state.db {
+        let class_id = match db
+            .get_class_detail(&class_code, user.id, user.role)
+            .await
+            .map_err(db_err)?
+        {
+            ClassAccessResult::NotFound => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "CLASS_NOT_FOUND",
+                    format!("Class '{class_code}' not found."),
+                ));
+            }
+            ClassAccessResult::Forbidden => {
+                return Err(api_error(
+                    StatusCode::FORBIDDEN,
+                    "CLASS_ACCESS_DENIED",
+                    "You must join this class to view your grades.",
+                ));
+            }
+            ClassAccessResult::Allowed(cls) => cls.id,
+        };
+        (class_id, Some(user.id))
     } else {
-        Some(user.id)
+        let classes = read_lock(&state.classes);
+        let cls = classes
+            .iter()
+            .find(|c| c.code.eq_ignore_ascii_case(&class_code))
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::NOT_FOUND,
+                    "CLASS_NOT_FOUND",
+                    format!("Class '{class_code}' not found."),
+                )
+            })?;
+        if !read_lock(&state.class_members).contains(&(cls.id, user.id)) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "CLASS_ACCESS_DENIED",
+                "You must join this class to view your grades.",
+            ));
+        }
+        (cls.id, Some(user.id))
     };
 
-    if let Some(ref db) = state.db {
-        if let Some(uid) = viewer_filter {
-            match db
-                .get_class_detail(&class_code, uid, user.role)
-                .await
-                .map_err(db_err)?
-            {
-                ClassAccessResult::NotFound => {
-                    return Err(api_error(
-                        StatusCode::NOT_FOUND,
-                        "CLASS_NOT_FOUND",
-                        format!("Class '{class_code}' not found."),
-                    ));
-                }
-                ClassAccessResult::Forbidden => {
-                    return Err(api_error(
-                        StatusCode::FORBIDDEN,
-                        "CLASS_ACCESS_DENIED",
-                        "You must join this class to view your grades.",
-                    ));
-                }
-                ClassAccessResult::Allowed(_) => {}
-            }
-        }
-
+    if let Some(db) = &state.db {
         let grades = db
-            .get_class_grades(&class_code, viewer_filter)
+            .get_class_grades(class_id, viewer_filter)
             .await
             .map_err(db_err)?
             .ok_or_else(|| {
@@ -766,29 +783,7 @@ pub async fn get_class_grades(
         return Ok(Json(grades));
     }
 
-    if let Some(uid) = viewer_filter {
-        let classes = read_lock(&state.classes);
-        let Some(cls) = classes
-            .iter()
-            .find(|c| c.code.eq_ignore_ascii_case(&class_code) || c.id.to_string() == class_code)
-        else {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "CLASS_NOT_FOUND",
-                format!("Class '{class_code}' not found."),
-            ));
-        };
-        let members = read_lock(&state.class_members);
-        if !members.contains(&(cls.id, uid)) {
-            return Err(api_error(
-                StatusCode::FORBIDDEN,
-                "CLASS_ACCESS_DENIED",
-                "You must join this class to view your grades.",
-            ));
-        }
-    }
-
-    let grades = compute_in_memory_grades(&state, &class_code, viewer_filter).ok_or_else(|| {
+    let grades = compute_in_memory_grades(&state, class_id, viewer_filter).ok_or_else(|| {
         api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
@@ -802,22 +797,21 @@ pub async fn get_class_grades(
 pub async fn export_class_gradebook(
     State(state): State<AppState>,
     subadmin: SubadminUser,
-    Path(class_id_or_code): Path<String>,
+    Path(class_id): Path<i64>,
 ) -> Result<Response, ApiError> {
-    require_gradebook_instructor(&state, &class_id_or_code, &subadmin.0).await?;
+    let class_id =
+        require_gradebook_instructor(&state, GradebookClass::Id(class_id), &subadmin.0).await?;
 
-    let grades = if let Some(ref db) = state.db {
-        db.get_class_grades(&class_id_or_code, None)
-            .await
-            .map_err(db_err)?
+    let grades = if let Some(db) = &state.db {
+        db.get_class_grades(class_id, None).await.map_err(db_err)?
     } else {
-        compute_in_memory_grades(&state, &class_id_or_code, None)
+        compute_in_memory_grades(&state, class_id, None)
     }
     .ok_or_else(|| {
         api_error(
             StatusCode::NOT_FOUND,
             "CLASS_NOT_FOUND",
-            format!("Class '{class_id_or_code}' not found."),
+            format!("Class '{class_id}' not found."),
         )
     })?;
 
@@ -841,10 +835,11 @@ pub async fn export_class_gradebook(
         ));
     }
 
+    let fallback_label = class_id.to_string();
     let safe_label: String = grades
         .first()
         .map(|g| g.class_code.as_str())
-        .unwrap_or(&class_id_or_code)
+        .unwrap_or(&fallback_label)
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' {

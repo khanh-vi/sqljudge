@@ -31,6 +31,8 @@ const USER_IDENTITY_UNIQUENESS_SQL: &str =
     include_str!("../../../migrations/0006_user_identity_uniqueness.sql");
 const ER_PROBLEMS_SQL: &str = include_str!("../../../migrations/0007_er_problems.sql");
 const SUBMISSION_LEASES_SQL: &str = include_str!("../../../migrations/0008_submission_leases.sql");
+const RECONCILE_SUBMISSION_COUNTERS_SQL: &str =
+    include_str!("../../../migrations/0009_reconcile_submission_counters.sql");
 
 #[derive(Debug)]
 pub enum CreateUserError {
@@ -63,6 +65,21 @@ pub enum ClassActionError {
     Forbidden(String),
     Conflict(String),
     BadRequest(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum GradebookClass<'a> {
+    Code(&'a str),
+    Id(i64),
+}
+
+impl std::fmt::Display for GradebookClass<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(code) => write!(f, "{code}"),
+            Self::Id(id) => write!(f, "{id}"),
+        }
+    }
 }
 
 /// Scores a single assigned problem based on first `Accepted` timestamp vs deadline and late policy.
@@ -407,6 +424,10 @@ impl Database {
             .batch_execute(SUBMISSION_LEASES_SQL)
             .await
             .map_err(|e| format!("Failed to apply submission leases migration: {e}"))?;
+        client
+            .batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL)
+            .await
+            .map_err(|e| format!("Failed to reconcile submission counters: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -420,7 +441,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('admin', 'admin@sqljudge.uit.edu.vn', NULL, 'Super Administrator', $1, 'admin', 2400, 2400, 50, 120)
+                 VALUES ('admin', 'admin@sqljudge.uit.edu.vn', NULL, 'Super Administrator', $1, 'admin', 2400, 2400, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&admin_hash],
             )
@@ -438,7 +459,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, promoted_by, promoted_at, rating, max_rating, solved_count, submission_count)
-                 VALUES ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'GV202401', 'Dr. Khanh Vi', $1, 'subadmin', 1, NOW(), 2100, 2100, 40, 85)
+                 VALUES ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'GV202401', 'Dr. Khanh Vi', $1, 'subadmin', 1, NOW(), 2100, 2100, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -448,7 +469,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('student_baryuh', 'baryuh@student.uit.edu.vn', '22520001', 'Nguyen Gia Huy', $1, 'member', 1650, 1680, 15, 32)
+                 VALUES ('student_baryuh', 'baryuh@student.uit.edu.vn', '22520001', 'Nguyen Gia Huy', $1, 'member', 1650, 1680, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -458,7 +479,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('student_mai', 'mai@student.uit.edu.vn', '22520145', 'Tran Thi Mai', $1, 'member', 1580, 1610, 14, 28)
+                 VALUES ('student_mai', 'mai@student.uit.edu.vn', '22520145', 'Tran Thi Mai', $1, 'member', 1580, 1610, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -784,7 +805,7 @@ impl Database {
                  VALUES ('QLGV00', 'engineering-staff-roster', 'Danh sách nhân viên phòng Engineering', $1, 'easy', 'query_only',
                          'Liệt kê `id`, `name`, `Department` của tất cả nhân viên thuộc phòng `Engineering`, sắp xếp theo `id` tăng dần.',
                          'Lọc dòng bằng `WHERE Department = ''Engineering''`.',
-                         TRUE, $2, 100, 15, 22, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&hr_env_id, &Json(&hr_solution), &admin_id],
@@ -801,7 +822,7 @@ impl Database {
                  VALUES ('QLGV01', 'student-highest-gpa-by-class', 'Học viên có GPA cao nhất mỗi lớp', $1, 'medium', 'query_only',
                          'Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.',
                          'So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (correlated subquery).',
-                         TRUE, $2, 100, 28, 45, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv01_solution), &admin_id],
@@ -818,7 +839,7 @@ impl Database {
                  VALUES ('QLGV02', 'high-gpa-students', 'Học viên giỏi (GPA >= 8.0)', $1, 'easy', 'query_only',
                          'Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.',
                          '`JOIN` bảng `HOCVIEN` với `LOP` theo `MALOP`.',
-                         TRUE, $2, 100, 41, 58, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv02_solution), &admin_id],
@@ -3761,44 +3782,49 @@ impl Database {
     /// Ensures the class exists and the actor is either its instructor or an administrator.
     pub async fn check_class_instructor_access(
         &self,
-        class_code_or_id: &str,
+        target: GradebookClass<'_>,
         actor_id: i64,
         actor_role: UserRole,
-    ) -> Result<Result<(), ClassActionError>, String> {
+    ) -> Result<Result<i64, ClassActionError>, String> {
         let client = self.client().await?;
-        let row = client
-            .query_opt(
-                "SELECT instructor_id FROM classes WHERE (UPPER(code) = UPPER($1) OR id::text = $1) AND is_archived = FALSE",
-                &[&class_code_or_id],
-            )
-            .await
-            .map_err(|e| format!("Failed to check class instructor access: {e}"))?;
+        let row = match target {
+            GradebookClass::Code(code) => client.query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&code],
+            ).await,
+            GradebookClass::Id(id) => client.query_opt(
+                "SELECT id, instructor_id FROM classes WHERE id = $1 AND is_archived = FALSE",
+                &[&id],
+            ).await,
+        }
+        .map_err(|e| format!("Failed to check class instructor access: {e}"))?;
 
         let Some(r) = row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code_or_id}' not found."
+                "Class '{target}' not found."
             ))));
         };
-        let instructor_id: i64 = r.get(0);
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
                 "Only the class instructor or an administrator can access this class gradebook."
                     .to_string(),
             )));
         }
-        Ok(Ok(()))
+        Ok(Ok(class_id))
     }
 
     pub async fn get_class_grades(
         &self,
-        class_code_or_id: &str,
+        class_id: i64,
         viewer_filter_user_id: Option<i64>,
     ) -> Result<Option<Vec<StudentGradeDto>>, String> {
         let client = self.client().await?;
         let class_row = client
             .query_opt(
-                "SELECT id, code FROM classes WHERE (UPPER(code) = UPPER($1) OR id::text = $1) AND is_archived = FALSE",
-                &[&class_code_or_id],
+                "SELECT id, code FROM classes WHERE id = $1 AND is_archived = FALSE",
+                &[&class_id],
             )
             .await
             .map_err(|e| format!("Query class lookup failed: {e}"))?;
@@ -4195,6 +4221,136 @@ mod submission_recovery_tests {
         for index in 1..5 {
             assert_eq!(row.get::<_, i32>(index), 1);
         }
+        let repeated = db
+            .create_submission(user, problem, None, Dialect::Sqlite, "SELECT 1", 0, 1, None)
+            .await
+            .expect("repeated submission");
+        let system_error = db
+            .create_submission(user, problem, None, Dialect::Sqlite, "SELECT 1", 0, 1, None)
+            .await
+            .expect("system-error submission");
+        let (_, repeated_generation) = db
+            .claim_submission(Some(repeated))
+            .await
+            .expect("claim repeated")
+            .expect("repeated claim");
+        let (_, error_generation) = db
+            .claim_submission(Some(system_error))
+            .await
+            .expect("claim error")
+            .expect("error claim");
+        let (ac_result, error_result) = tokio::join!(
+            db.update_submission_verdict(
+                repeated,
+                repeated_generation,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            ),
+            db.update_submission_verdict(
+                system_error,
+                error_generation,
+                Verdict::SystemError,
+                0,
+                0,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            ),
+        );
+        assert!(ac_result.expect("repeated verdict"));
+        assert!(error_result.expect("system-error verdict"));
+        let counts = client
+            .query_one(
+                "SELECT u.submission_count, u.solved_count, p.submission_count, p.accepted_count
+             FROM users u CROSS JOIN problems p WHERE u.id = $1 AND p.id = $2",
+                &[&user, &problem],
+            )
+            .await
+            .expect("counts");
+        assert_eq!(
+            (
+                counts.get::<_, i32>(0),
+                counts.get::<_, i32>(1),
+                counts.get::<_, i32>(2),
+                counts.get::<_, i32>(3)
+            ),
+            (2, 1, 2, 2)
+        );
+        client
+            .execute(
+                "UPDATE users SET submission_count = 42, solved_count = 60 WHERE id = $1",
+                &[&user],
+            )
+            .await
+            .expect("corrupt user counters");
+        client
+            .execute(
+                "UPDATE problems SET submission_count = 42, accepted_count = 60 WHERE id = $1",
+                &[&problem],
+            )
+            .await
+            .expect("corrupt problem counters");
+        client
+            .execute(
+                "DELETE FROM sqljudge_migrations WHERE name = '0009_reconcile_submission_counters'",
+                &[],
+            )
+            .await
+            .expect("reset migration marker in isolated database");
+        let second_client = db.client().await.expect("second migration connection");
+        let (first, second) = tokio::join!(
+            client.batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL),
+            second_client.batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL),
+        );
+        first.expect("first reconciliation");
+        second.expect("concurrent reconciliation");
+        drop(second_client);
+        db.ensure_schema_and_seed("recovery-test-password")
+            .await
+            .expect("repeated startup");
+        let counts = client
+            .query_one(
+                "SELECT u.submission_count, u.solved_count, p.submission_count, p.accepted_count
+             FROM users u CROSS JOIN problems p WHERE u.id = $1 AND p.id = $2",
+                &[&user, &problem],
+            )
+            .await
+            .expect("reconciled counts");
+        assert_eq!(
+            (
+                counts.get::<_, i32>(0),
+                counts.get::<_, i32>(1),
+                counts.get::<_, i32>(2),
+                counts.get::<_, i32>(3)
+            ),
+            (2, 1, 2, 2)
+        );
+        client
+            .execute("UPDATE users SET solved_count = 60 WHERE id = $1", &[&user])
+            .await
+            .expect("change after repair");
+        client
+            .batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL)
+            .await
+            .expect("repeat migration");
+        let solved: i32 = client
+            .query_one("SELECT solved_count FROM users WHERE id = $1", &[&user])
+            .await
+            .expect("one-time marker")
+            .get(0);
+        assert_eq!(solved, 60);
         let standing_count: i64 = client
             .query_one(
                 "SELECT count(*) FROM contest_standings WHERE contest_id = $1 AND user_id = $2",

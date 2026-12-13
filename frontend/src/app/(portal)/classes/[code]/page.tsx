@@ -17,12 +17,8 @@ import {
   useNow,
   useRole,
 } from '@/lib/ui';
+import { defaultAssignmentDeadline, parseVietnamDateTimeLocal } from '@/lib/assignment-deadline';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
-
-function toLocalInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 interface LoadedClassState {
   cls: Classroom | null;
@@ -73,9 +69,7 @@ export default function ClassDetailPage() {
   const [assignError, setAssignError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    const d = new Date(Date.now() + 7 * 24 * 3600 * 1000);
-    d.setHours(23, 59, 0, 0);
-    setAssignDeadline(toLocalInput(d));
+    setAssignDeadline(defaultAssignmentDeadline(new Date()));
   }, []);
 
   React.useEffect(() => {
@@ -155,7 +149,7 @@ export default function ClassDetailPage() {
     setExporting(true);
     setActionMsg(null);
     try {
-      const { filename, blob } = await provider.exportClassroomGradebookCsv(cls.code);
+      const { filename, blob } = await provider.exportClassroomGradebookCsv(cls.id);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -179,7 +173,7 @@ export default function ClassDetailPage() {
   const handleCreateAssignment = async (e: React.FormEvent, cls: Classroom) => {
     e.preventDefault();
     const title = assignTitle.trim();
-    const deadlineMs = Date.parse(assignDeadline);
+    const deadlineMs = parseVietnamDateTimeLocal(assignDeadline);
     if (!title) {
       setAssignError('Nhập tiêu đề bài tập.');
       return;
@@ -367,7 +361,7 @@ export default function ClassDetailPage() {
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="assign_deadline">Hạn nộp</label>
+                  <label htmlFor="assign_deadline">Hạn nộp (giờ Việt Nam, UTC+7)</label>
                   <input
                     id="assign_deadline"
                     type="datetime-local"
@@ -501,7 +495,7 @@ export default function ClassDetailPage() {
                     </div>
 
                     <div className="muted small" style={{ marginTop: '.45rem' }}>
-                      Hạn nộp: <strong style={{ color: 'var(--text)' }}>{formatDateTime(a.deadline)}</strong>
+                      Hạn nộp: <strong style={{ color: 'var(--text)' }}>{formatDateTime(a.deadline)}</strong> (giờ Việt Nam)
                       {a.allow_late
                         ? ` · Nộp muộn trừ ${a.late_penalty_pct ?? 0}%`
                         : ' · Không nhận bài sau hạn'}

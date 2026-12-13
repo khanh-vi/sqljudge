@@ -233,7 +233,7 @@ async function runQaSuite() {
   });
   assert(createdAssignment.problem_count === 2 && createdAssignment.late_penalty_pct === 25, 'createAssignment stores problem count and late penalty');
 
-  const exportedCsv = await provider.exportClassroomGradebookCsv('IT004.O21.1');
+  const exportedCsv = await provider.exportClassroomGradebookCsv(classes.find((c) => c.code === 'IT004.O21.1')!.id);
   const csvText = await exportedCsv.blob.text();
   assert(csvText.includes('21520001') && exportedCsv.filename.endsWith('.csv'), 'exportClassroomGradebookCsv produces CSV with MSSV and filename');
 

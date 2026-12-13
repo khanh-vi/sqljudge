@@ -132,7 +132,7 @@ export interface DataProvider {
 
   getStudentGrades(classCode: string): Promise<StudentGrade[]>;
 
-  exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }>;
+  exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }>;
 
   /**
    * Server lọc, không giới hạn trong 200 bài mới nhất của cả hệ thống.
@@ -671,11 +671,10 @@ export class MockDataProvider implements DataProvider {
     return mockStudentGrades.filter((g) => g.class_code.toUpperCase() === classCode.trim().toUpperCase());
   }
 
-  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
-    const cls = mockClassrooms.find(
-      (c) => String(c.id) === String(classIdOrCode) || c.code.toUpperCase() === String(classIdOrCode).toUpperCase()
-    );
-    const classCode = cls?.code ?? String(classIdOrCode);
+  async exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }> {
+    const cls = mockClassrooms.find((c) => c.id === classId);
+    if (!cls) throw new Error('Không tìm thấy lớp học');
+    const classCode = cls.code;
     const grades = await this.getStudentGrades(classCode);
     const esc = (v: string | number) => {
       const s = String(v);
@@ -1045,6 +1044,14 @@ export class MockDataProvider implements DataProvider {
 // ---------------------------------------------------------------------------
 // 2. Production Axum API Data Provider (Targeting fulgor-server :8080)
 // ---------------------------------------------------------------------------
+type WireStanding = Omit<ContestStanding, 'total_penalty_min'> & { total_penalty_sec: number };
+
+function normalizeStanding(row: WireStanding | ContestStanding): ContestStanding {
+  if ('total_penalty_min' in row) return row;
+  const { total_penalty_sec, ...standing } = row;
+  return { ...standing, total_penalty_min: Math.round(total_penalty_sec / 60) };
+}
+
 export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
   async getErProblems(): Promise<ErProblem[]> {
@@ -1431,17 +1438,8 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
-    const raw = (await res.json()) as
-      | ContestStanding[]
-      | { standings?: Array<ContestStanding & { total_penalty_sec?: number }> };
-    const list = Array.isArray(raw) ? raw : raw.standings ?? [];
-    return list.map((row) => ({
-      ...row,
-      total_penalty_min:
-        typeof row.total_penalty_min === 'number'
-          ? row.total_penalty_min
-          : Math.round(((row as { total_penalty_sec?: number }).total_penalty_sec ?? 0) / 60),
-    }));
+    const raw: WireStanding[] | { standings: WireStanding[] } = await res.json();
+    return (Array.isArray(raw) ? raw : raw.standings).map(normalizeStanding);
   }
 
   subscribeContestStandings(
@@ -1456,7 +1454,7 @@ export class AxumApiDataProvider implements DataProvider {
     es.onmessage = (e) => {
       try {
         const parsed = JSON.parse(e.data) as unknown;
-        if (Array.isArray(parsed)) onUpdate(parsed as ContestStanding[]);
+        if (Array.isArray(parsed)) onUpdate((parsed as WireStanding[]).map(normalizeStanding));
       } catch (err) {
         console.error('Contest SSE parsing error', err);
       }
@@ -1523,15 +1521,15 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
-  async exportClassroomGradebookCsv(classIdOrCode: number | string): Promise<{ filename: string; blob: Blob }> {
+  async exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }> {
     const res = await fetch(
-      `${this.baseUrl}/api/v1/subadmin/classes/${encodeURIComponent(String(classIdOrCode))}/gradebook/export`,
+      `${this.baseUrl}/api/v1/subadmin/classes/${classId}/gradebook/export`,
       { headers: this.authHeaders() }
     );
     if (!res.ok) throw await this.extractError(res, 'Không thể xuất bảng điểm CSV');
     const disp = res.headers.get('Content-Disposition') ?? '';
     const match = /filename="?([^";]+)"?/i.exec(disp);
-    const filename = match?.[1] ?? `bang-diem-${String(classIdOrCode).replace(/\./g, '_')}.csv`;
+    const filename = match?.[1] ?? `bang-diem-${classId}.csv`;
     return { filename, blob: await res.blob() };
   }
 

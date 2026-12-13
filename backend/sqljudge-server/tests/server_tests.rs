@@ -539,6 +539,75 @@ async fn test_subadmin_plagiarism_and_gradebook_export() {
 }
 
 #[tokio::test]
+async fn numeric_class_code_does_not_alias_class_id_in_gradebooks() {
+    let state = setup_test_state();
+    {
+        let mut classes = state.classes.write().unwrap();
+        let mut numeric = classes[0].clone();
+        numeric.id = 102;
+        numeric.code = "101".to_string();
+        classes.push(numeric);
+    }
+    {
+        let mut members = state.class_members.write().unwrap();
+        members.clear();
+        members.insert((101, 4));
+        members.insert((102, 3));
+    }
+    state.class_instructors.write().unwrap().insert(102, 1);
+    let app = create_app(state);
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let instructor = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, detail) = send_json(&app, "GET", "/api/v1/classes/101", &member, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["id"], 102);
+    for token in [&admin, &member] {
+        let (status, grades) =
+            send_json(&app, "GET", "/api/v1/classes/101/grades", token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(grades.as_array().unwrap().len(), 1);
+        assert_eq!(grades[0]["student_code"], "22520001");
+        assert_eq!(grades[0]["class_code"], "101");
+    }
+    let (status, _) = send_json(&app, "GET", "/api/v1/classes/101/grades", &instructor, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for (id, expected, unexpected) in [(101, "22520145", "22520001"), (102, "22520001", "22520145")]
+    {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/subadmin/classes/{id}/gradebook/export"))
+                    .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let csv = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(csv.contains(expected), "{csv}");
+        assert!(!csv.contains(unexpected), "{csv}");
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/102/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {instructor}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn mssql_admin_sandbox_route_rejects_non_admins() {
     let app = setup_test_app();
     let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
@@ -1411,6 +1480,8 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
+    let created_class = json_body(res).await;
+    let created_class_id = created_class["id"].as_i64().unwrap();
 
     let dup_res = app
         .clone()
@@ -1542,7 +1613,9 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     let csv_res = app
         .oneshot(
             Request::builder()
-                .uri("/api/v1/subadmin/classes/IS201.P11/gradebook/export")
+                .uri(format!(
+                    "/api/v1/subadmin/classes/{created_class_id}/gradebook/export"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -1574,7 +1647,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
 
     // Another instructor cannot view or export class 101 gradebook -> 403 Forbidden
     for uri in [
-        "/api/v1/classes/101/grades",
+        "/api/v1/classes/IT004.O21.1/grades",
         "/api/v1/subadmin/classes/101/gradebook/export",
     ] {
         let res = app
@@ -1596,7 +1669,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/classes/101/grades")
+                .uri("/api/v1/classes/IT004.O21.1/grades")
                 .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
                 .body(Body::empty())
                 .unwrap(),

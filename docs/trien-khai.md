@@ -2,18 +2,18 @@
 
 Phụ trách: Trí. Tài liệu này hướng dẫn từng bước, chạy theo thứ tự từ trên xuống.
 
-**Bản đang chạy (29/11/2026):**
+**Canonical deployment for release acceptance:**
 
 | Phần | Địa chỉ |
 | --- | --- |
-| Giao diện (Vercel) | <https://sqljudge-alpha.vercel.app> |
-| Server (Render) | <https://sqljudge-r2wh.onrender.com> (`/health`, `/ready`) |
-| Database chính | Neon, project `Sqljudge`, AWS Singapore |
-| Sandbox T-SQL | Azure SQL `sqljudge.database.windows.net`, database `sqljudge-sandbox` |
+| Web (Vercel) | <https://sqljudge-98ne.vercel.app> |
+| API (Render) | <https://sqljudge.onrender.com> (`/health`, `/ready`) |
+| Application database | Neon PostgreSQL configured on this Render service |
+| T-SQL sandbox | Azure SQL configured on this Render service |
 
-Firewall Azure cho Render: `render-1` 74.220.52.0–74.220.52.255, `render-2` 74.220.60.0–74.220.60.255 (dải Outbound của Render Singapore, dùng chung với các service Render khác cùng vùng). `CORS_ALLOWED_ORIGINS=https://sqljudge-alpha.vercel.app`.
+Set `CORS_ALLOWED_ORIGINS=https://sqljudge-98ne.vercel.app`. Allow the Render service's current outbound addresses in the Azure SQL firewall. Run the student and admin acceptance flows against this same pair. Accounts, contests and results on the older `alpha` deployment do not verify a release here.
 
-Kết quả kiểm tra: [kiem-thu-luu-du-lieu.md](kiem-thu-luu-du-lieu.md), mục "Lần chạy 29/11/2026 trên bản trên mạng".
+Historical persistence results for the November deployment: [kiem-thu-luu-du-lieu.md](kiem-thu-luu-du-lieu.md).
 
 | Phần | Dịch vụ | Vai trò |
 | --- | --- | --- |
