@@ -2,11 +2,13 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Clock, Code, Database, FileText, RefreshCw, Play, Send, Table } from 'lucide-react';
+import { usePathname, useSearchParams } from 'next/navigation';
+import { Clock, Code, Database, FileText, LogIn, RefreshCw, Play, Send, Table } from 'lucide-react';
 import type { Contest, Problem, SchemaMetadata, SqlDialect, TableMetadata } from '@/types/fulgor';
-import { getDataProvider } from '@/services/data-provider';
+import { ApiHttpError, getDataProvider } from '@/services/data-provider';
+import { isLiveApiMode } from '@/services/auth-session';
 import { useSqlValidator } from '@/workers/use-sql-validator';
-import { DEFAULT_DIALECT, DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useNow } from '@/lib/ui';
+import { DEFAULT_DIALECT, DIALECTS, DIALECT_LABEL, MODE_LABEL, contestStatus, useAuthSession, useNow } from '@/lib/ui';
 import { Countdown, DialectBadge, DifficultyBadge, TagChip, tint } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
@@ -34,9 +36,32 @@ function createTableSql(t: TableMetadata): string {
   return `CREATE TABLE ${t.name} (\n${cols.join(',\n')}\n);`;
 }
 
+function workspaceError(error: unknown, fallback: string): string {
+  if (!(error instanceof ApiHttpError)) return fallback;
+  if (error.status === 401) return 'Bạn cần đăng nhập hoặc phiên đăng nhập đã hết hạn.';
+  if (error.code === 'ACTIVE_JUDGING_IN_PROGRESS') return 'Bài nộp trước vẫn đang được chấm. Vui lòng đợi kết quả.';
+  if (error.code === 'RATE_LIMIT_EXCEEDED' || error.code === 'DRY_RUN_RATE_LIMIT_EXCEEDED' || error.code === 'SUBNET_RATE_LIMIT_EXCEEDED') {
+    const seconds = error.message.match(/(\d+)\s*s(?:econds?)?/i)?.[1];
+    return seconds ? `Bạn thao tác quá nhanh. Vui lòng thử lại sau ${seconds} giây.` : 'Bạn thao tác quá nhanh. Vui lòng thử lại sau.';
+  }
+  if (error.code === 'AST_VALIDATION_ERROR' || error.code === 'AST_FIREWALL_VIOLATION') {
+    if (/empty submission/i.test(error.message)) return 'Bạn chưa viết câu SQL nào.';
+    if (/security policy violation/i.test(error.message)) return 'Câu SQL vi phạm chính sách bảo mật. Vui lòng kiểm tra lại câu lệnh.';
+    return 'Câu SQL không hợp lệ. Vui lòng kiểm tra cú pháp và yêu cầu của đề.';
+  }
+  return /[^\x00-\x7F]/.test(error.message) ? error.message : fallback;
+}
+
 export function Workspace({ problem, schema, contest }: { problem: Problem; schema: SchemaMetadata | null; contest?: Contest | null }) {
   const provider = getDataProvider();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const session = useAuthSession();
   const now = useNow();
+  const needsLogin = isLiveApiMode() && session === null;
+  const currentQuery = searchParams.toString();
+  const currentPath = currentQuery ? `${pathname}?${currentQuery}` : pathname;
+  const loginHref = `/login?next=${encodeURIComponent(currentPath)}`;
   const [tab, setTab] = React.useState<'statement' | 'samples'>('statement');
   // Chỉ cho chọn loại SQL mà đề có dữ liệu chấm (đề T-SQL trong problem-bank chỉ có SQL Server).
   const dialects = React.useMemo(() => {
@@ -98,13 +123,22 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
 
   const run = async () => {
     if (busy) return;
-    if (!code.trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
+    if (needsLogin) {
+      setResult({ kind: 'error', message: 'Bạn cần đăng nhập để chạy thử và nộp bài.', loginHref });
+      return;
+    }
+    if (!code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\r\n]*/g, '').trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
     setResult({ kind: 'running', mode: 'run' });
     try {
       const diff = await provider.runQuery(problem.slug, dialect, code);
       setResult({ kind: 'run', diff });
     } catch (e) {
-      setResult({ kind: 'error', message: e instanceof Error ? e.message : 'Chạy thử thất bại.' });
+      const isAuthErr = e instanceof ApiHttpError && e.status === 401;
+      setResult({
+        kind: 'error',
+        message: workspaceError(e, 'Chạy thử thất bại. Vui lòng kiểm tra câu SQL và thử lại.'),
+        loginHref: isAuthErr ? loginHref : undefined,
+      });
     }
   };
 
@@ -113,7 +147,11 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
 
   const submit = async () => {
     if (busy) return;
-    if (!code.trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
+    if (needsLogin) {
+      setResult({ kind: 'error', message: 'Bạn cần đăng nhập để chạy thử và nộp bài.', loginHref });
+      return;
+    }
+    if (!code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\r\n]*/g, '').trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
     setResult({ kind: 'running', mode: 'submit' });
     try {
       const { submissionId } = await provider.submitQuery(problem.id, dialect, code, contest?.id);
@@ -131,7 +169,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           verdict: ev.verdict,
           passed,
           total: ev.total_datasets,
-          score: ok ? 100 : Math.round((passed / Math.max(ev.total_datasets, 1)) * 100),
+          score: ev.score ?? 0,
           diff: ev.diff,
         });
         if (ok) setSolvedNow(true);
@@ -139,7 +177,12 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
         unsubscribeRef.current = null;
       });
     } catch (e) {
-      setResult({ kind: 'error', message: e instanceof Error ? e.message : 'Nộp bài thất bại.' });
+      const isAuthErr = e instanceof ApiHttpError && e.status === 401;
+      setResult({
+        kind: 'error',
+        message: workspaceError(e, 'Nộp bài thất bại. Vui lòng kiểm tra câu SQL và thử lại.'),
+        loginHref: isAuthErr ? loginHref : undefined,
+      });
     }
   };
 
@@ -297,15 +340,15 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
               {dialects.map((d) => <option key={d} value={d}>{DIALECT_LABEL[d]}</option>)}
             </select>
           </div>
-          {contest && contestState === 'running' ? (
+          {contest && contestState === 'running' && (
             <div className="deadline-bar"><Clock /> Còn lại <strong><Countdown target={contest.end_time} /></strong></div>
-          ) : contest && contestState === 'ended' ? (
-            <div className="deadline-bar">Kỳ thi đã kết thúc · không tính điểm</div>
-          ) : (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={reset} title="Trở về câu lệnh gợi ý ban đầu">
-              <RefreshCw />Làm lại
-            </button>
           )}
+          {contest && contestState === 'ended' && (
+            <div className="deadline-bar">Kỳ thi đã kết thúc · không tính điểm</div>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm" onClick={reset} title="Trở về câu lệnh gợi ý ban đầu">
+            <RefreshCw />Làm lại
+          </button>
         </div>
 
         <div className="editor-wrap" style={editorH ? { flex: `0 0 ${editorH}px` } : undefined}>
@@ -323,8 +366,16 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
             : <span className="lint ok hide-sm">Cú pháp hợp lệ</span>)}
           <span className="muted small hide-sm"><span className="kbd">Ctrl</span> + <span className="kbd">Enter</span> chạy thử</span>
           <span className="spacer" />
-          <button type="button" className="btn" onClick={run} disabled={busy}><Play />Chạy thử</button>
-          <button type="button" className="btn btn-success" onClick={submit} disabled={busy}><Send />Nộp bài</button>
+          {needsLogin ? (
+            <Link href={loginHref} className="btn btn-primary">
+              <LogIn />Đăng nhập để chạy thử và nộp bài
+            </Link>
+          ) : (
+            <>
+              <button type="button" className="btn" onClick={run} disabled={busy}><Play />Chạy thử</button>
+              <button type="button" className="btn btn-success" onClick={submit} disabled={busy}><Send />Nộp bài</button>
+            </>
+          )}
         </div>
 
         <div className="result-panel" aria-live="polite">

@@ -56,13 +56,25 @@ const TOPICS: &[Topic] = &[
         slug: "date",
         name: "Date & Time",
         color_hex: "#CA8A04",
-        aliases: &["date"],
+        aliases: &["date", "date-time"],
     },
     Topic {
         slug: "dml",
         name: "INSERT / UPDATE / DELETE",
         color_hex: "#DC2626",
         aliases: &["insert", "update", "delete", "dml"],
+    },
+    Topic {
+        slug: "set-ops",
+        name: "Set Operations",
+        color_hex: "#059669",
+        aliases: &["set-ops", "except", "intersect", "union"],
+    },
+    Topic {
+        slug: "dai-so-quan-he",
+        name: "Relational Algebra",
+        color_hex: "#9333EA",
+        aliases: &["dai-so-quan-he"],
     },
 ];
 
@@ -100,6 +112,29 @@ pub fn canonical_tags(tags: &[TagDto]) -> Vec<TagDto> {
 /// Vị trí của một chủ đề trong danh mục (theo slug đã gộp), `None` nếu không thuộc danh mục.
 pub fn topic_position(slug: &str) -> Option<usize> {
     TOPICS.iter().position(|t| t.slug == slug)
+}
+
+/// Chuẩn hóa một tag thô về slug chủ đề hợp lệ trong danh mục; `None` nếu không thuộc danh mục.
+pub fn canonical_slug(raw: &str) -> Option<&'static str> {
+    let clean = raw.trim().to_ascii_lowercase();
+    TOPICS
+        .iter()
+        .find(|t| t.slug == clean || t.aliases.contains(&clean.as_str()))
+        .map(|t| t.slug)
+}
+
+/// Danh sách chủ đề chuẩn trả cho trang soạn đề.
+pub fn catalog_topics() -> Vec<TagDto> {
+    TOPICS
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TagDto {
+            id: i32::try_from(i).unwrap_or(0) + 1,
+            slug: t.slug.to_string(),
+            name: t.name.to_string(),
+            color_hex: t.color_hex.to_string(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -144,5 +179,30 @@ mod tests {
         let out = canonical_tags(&[tag("window"), tag("window"), tag("update")]);
         let slugs: Vec<&str> = out.iter().map(|t| t.slug.as_str()).collect();
         assert_eq!(slugs, ["dml", "window"]);
+    }
+
+    #[test]
+    fn set_operations_and_relational_algebra_count_as_topics() {
+        let out = canonical_tags(&[
+            tag("dai-so-quan-he"),
+            tag("except"),
+            tag("intersect"),
+            tag("union"),
+        ]);
+        let slugs: Vec<&str> = out.iter().map(|t| t.slug.as_str()).collect();
+        assert_eq!(slugs, ["set-ops", "dai-so-quan-he"]);
+        assert!(slugs.iter().all(|slug| topic_position(slug).is_some()));
+    }
+
+    #[test]
+    fn canonical_slug_validates_aliases_and_rejects_freeform() {
+        assert_eq!(canonical_slug("date-time"), Some("date"));
+        assert_eq!(canonical_slug("division"), Some("division"));
+        assert_eq!(canonical_slug("SELECT"), Some("select"));
+        assert_eq!(canonical_slug("except"), Some("set-ops"));
+        assert_eq!(canonical_slug("intersect"), Some("set-ops"));
+        assert_eq!(canonical_slug("union"), Some("set-ops"));
+        assert_eq!(canonical_slug("dai-so-quan-he"), Some("dai-so-quan-he"));
+        assert_eq!(canonical_slug("Tag Tu Do!!"), None);
     }
 }

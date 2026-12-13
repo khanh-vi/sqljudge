@@ -7,7 +7,7 @@ authors.workspace = true
 
 [dependencies]
 fulgor-core = { workspace = true }
-sqlparser = { workspace = true }
+sqlparser = { workspace = true, features = ["std", "visitor"] }
 thiserror = { workspace = true }
 serde = { workspace = true }
 xxhash-rust = { workspace = true }

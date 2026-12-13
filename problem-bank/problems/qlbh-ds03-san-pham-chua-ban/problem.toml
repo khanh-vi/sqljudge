@@ -1,0 +1,7 @@
+code = "QLBH-DS03"
+title = "Sản phẩm Trung Quốc chưa từng được bán"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "except"]
+source = "Ôn thi: phép hiệu"

@@ -9,7 +9,6 @@ import { Splitter, useStoredSize } from '@/components/Splitter';
 import {
   ErParseError,
   displayName,
-  gradeEr,
   layoutEr,
   parseEr,
   printEr,
@@ -21,7 +20,7 @@ import {
   type ErModel,
   type ErRel,
 } from '@/lib/er';
-import { ER_EXERCISES } from '@/lib/er-exercises';
+import { getDataProvider, type ErProblem } from '@/services/data-provider';
 
 const SANDBOX = 'tu-do';
 const SANDBOX_START = `ENTITY KHOA: MAKHOA*, TENKHOA
@@ -50,10 +49,22 @@ type Sel = ErSelection;
 export function ErPractice() {
   const router = useRouter();
   const params = useSearchParams();
-  const exercise = ER_EXERCISES.find((e) => e.slug === params.get('de')) ?? null;
-  const slug = exercise?.slug ?? SANDBOX;
+  const [exercises, setExercises] = React.useState<ErProblem[]>([]);
+  const [requestError, setRequestError] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const exercise = exercises.find((e) => e.slug === params.get('de')) ?? null;
+  const slug = params.get('de') ?? SANDBOX;
   const draftKey = `er-draft:${slug}`;
-  const key = React.useMemo(() => (exercise ? parseEr(exercise.key) : null), [exercise]);
+
+  React.useEffect(() => {
+    let active = true;
+    getDataProvider().getErProblems().then((items) => {
+      if (active) setExercises(items);
+    }).catch((error: unknown) => {
+      if (active) setRequestError(error instanceof Error ? error.message : 'Could not load ER problems');
+    });
+    return () => { active = false; };
+  }, []);
 
   const [model, setModel] = React.useState<ErModel>(EMPTY);
   const [sel, setSel] = React.useState<Sel>(null);
@@ -240,7 +251,7 @@ export function ErPractice() {
           <button type="button" className={`ra-pick${!exercise ? ' active' : ''}`} onClick={() => go(null)}>
             Vẽ tự do
           </button>
-          {ER_EXERCISES.map((e) => (
+          {exercises.map((e) => (
             <button key={e.slug} type="button" className={`ra-pick${exercise?.slug === e.slug ? ' active' : ''}`} onClick={() => go(e.slug)} title={`${e.code} · ${e.title}`}>
               {e.code.replace(/^ER/, '')}
             </button>
@@ -257,6 +268,7 @@ export function ErPractice() {
           </button>
         </div>
         <div className="er-left-body">
+          {requestError && <p role="alert">{requestError}</p>}
           {leftTab === 'de' ? (
             exercise ? (
               <>
@@ -370,19 +382,40 @@ export function ErPractice() {
                   ))}
                 </ul>
               )}
-              {key ? (
+              {exercise ? (
                 <>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => setGrade(gradeEr(model, key))}>
+                  <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={async () => {
+                    setBusy(true);
+                    setRequestError(null);
+                    try {
+                      setGrade(await getDataProvider().gradeErProblem(exercise.slug, model));
+                    } catch (error: unknown) {
+                      setRequestError(error instanceof Error ? error.message : 'Could not grade ER diagram');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}>
                     <ListChecks />
                     Chấm sơ đồ
                   </button>
                   {grade && <GradeView grade={grade} />}
-                  {grade && grade.passed < grade.total && (
+                  {grade && (
                     <button
                       type="button"
                       className="btn btn-sm btn-ghost er-show-key"
-                      onClick={() => {
-                        if (window.confirm('Thay sơ đồ đang vẽ bằng đáp án? Bản đang vẽ sẽ mất.')) update(() => layoutEr(parseEr(exercise!.key), true));
+                      disabled={busy}
+                      onClick={async () => {
+                        if (!window.confirm('Thay sơ đồ đang vẽ bằng đáp án? Bản đang vẽ sẽ mất.')) return;
+                        setBusy(true);
+                        setRequestError(null);
+                        try {
+                          const answer = await getDataProvider().getErProblemKey(exercise.slug);
+                          update(() => layoutEr(parseEr(answer), true));
+                        } catch (error: unknown) {
+                          setRequestError(error instanceof Error ? error.message : 'Could not load ER answer');
+                        } finally {
+                          setBusy(false);
+                        }
                       }}
                     >
                       Xem đáp án

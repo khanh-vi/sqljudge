@@ -13,10 +13,9 @@ import {
 } from 'lucide-react';
 import type {
   ErProblemDraftInput,
-  ErProblemSummary,
   ProblemDifficulty,
 } from '@/types/fulgor';
-import { getDataProvider } from '@/services/data-provider';
+import { getDataProvider, type ErProblem } from '@/services/data-provider';
 import { slugify } from '@/lib/ui';
 import {
   ErParseError,
@@ -67,10 +66,8 @@ function buildErProblemToml(d: ErProblemDraftInput): string {
 export function ErProblemEditor() {
   const provider = getDataProvider();
 
-  const [erProblems, setErProblems] = React.useState<ErProblemSummary[]>([]);
+  const [erProblems, setErProblems] = React.useState<ErProblem[]>([]);
   const [loadingList, setLoadingList] = React.useState(true);
-  const [editingSlug, setEditingSlug] = React.useState<string | null>(null);
-  const [editingIsBank, setEditingIsBank] = React.useState(false);
 
   const [code, setCode] = React.useState('');
   const [slug, setSlug] = React.useState('');
@@ -102,8 +99,6 @@ export function ErProblemEditor() {
   }, [refreshList]);
 
   const resetForm = () => {
-    setEditingSlug(null);
-    setEditingIsBank(false);
     setCode('');
     setSlug('');
     setSlugTouched(false);
@@ -113,36 +108,6 @@ export function ErProblemEditor() {
     setStatementMd(DEFAULT_STATEMENT);
     setKeyText(DEFAULT_KEY);
     setStatusMsg(null);
-  };
-
-  const loadExisting = async (targetSlug: string) => {
-    if (!targetSlug) {
-      resetForm();
-      return;
-    }
-    setStatusMsg(null);
-    try {
-      const detail = await provider.getErProblemForEditor(targetSlug);
-      if (!detail) {
-        setStatusMsg({ ok: false, text: `Không tìm thấy đề ER '${targetSlug}'.` });
-        return;
-      }
-      setEditingSlug(detail.slug);
-      setEditingIsBank(Boolean(detail.is_bank));
-      setCode(detail.code);
-      setSlug(detail.slug);
-      setSlugTouched(true);
-      setTitle(detail.title);
-      setDifficulty(detail.difficulty);
-      setTags(detail.tags.length > 0 ? detail.tags : ['er']);
-      setStatementMd(detail.statement_md);
-      setKeyText(detail.key_text);
-    } catch (err) {
-      setStatusMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : 'Không thể tải đề ER.',
-      });
-    }
   };
 
   const parsed = React.useMemo<{
@@ -226,17 +191,11 @@ export function ErProblemEditor() {
     setSaving(true);
     setStatusMsg(null);
     try {
-      const saved = editingSlug
-        ? await provider.updateErProblem(editingSlug, draft)
-        : await provider.createErProblem(draft);
-      setEditingSlug(saved.slug);
-      setEditingIsBank(Boolean(saved.is_bank));
-      setSlug(saved.slug);
-      setSlugTouched(true);
+      const saved = await provider.createErProblem(draft);
       await refreshList();
       setStatusMsg({
         ok: true,
-        text: `Đã lưu đề sơ đồ ER "${saved.code} – ${saved.title}".`,
+        text: `Đã tạo đề sơ đồ ER "${saved.code} – ${saved.title}". Sinh viên có thể làm tại /on-thi?phan=er&de=${saved.slug}.`,
       });
     } catch (err) {
       setStatusMsg({
@@ -251,38 +210,26 @@ export function ErProblemEditor() {
   return (
     <div className="form">
       <div className="card">
-        <div className="card-body" style={{ display: 'flex', gap: '.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <label htmlFor="load_existing_er" style={{ fontWeight: 600 }}>Tải đề ER để xem / sửa:</label>
-          {loadingList ? (
-            <Loading text="Đang tải danh sách đề ER…" />
-          ) : (
-            <select
-              id="load_existing_er"
-              value={editingSlug ?? ''}
-              onChange={(e) => void loadExisting(e.target.value)}
-              style={{ minWidth: 260, flex: 1 }}
-            >
-              <option value="">-- Tạo đề sơ đồ ER mới --</option>
-              {erProblems.map((p) => (
-                <option key={p.slug} value={p.slug}>
-                  {p.code} – {p.title}{p.is_bank ? ' (ngân hàng đề)' : ''}
-                </option>
-              ))}
-            </select>
-          )}
-          {editingSlug && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={resetForm}>
-              <Plus /> Tạo đề ER mới
-            </button>
-          )}
+        <div className="card-body" style={{ display: 'flex', gap: '.75rem', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600 }}>Đề sơ đồ ER hiện có:</span>
+            {loadingList ? (
+              <Loading text="Đang tải danh sách đề ER…" />
+            ) : erProblems.length === 0 ? (
+              <span className="muted small">Chưa có đề nào.</span>
+            ) : (
+              erProblems.map((p) => (
+                <span key={p.slug} className="tag" title={p.title}>
+                  {p.code}
+                </span>
+              ))
+            )}
+          </div>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={resetForm}>
+            <Plus /> Tạo mới / Đặt lại mẫu
+          </button>
         </div>
       </div>
-
-      {editingIsBank && (
-        <div className="msg msg-error">
-          Đề <strong>{editingSlug}</strong> thuộc ngân hàng đề <code>problem-bank/er/</code> (chỉ xem). Để tạo bản mới có thể lưu, bấm &ldquo;Tạo đề ER mới&rdquo;.
-        </div>
-      )}
 
       {statusMsg && (
         <div className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
@@ -338,7 +285,6 @@ export function ErProblemEditor() {
                   id="er_slug"
                   className="mono"
                   value={slug}
-                  readOnly={Boolean(editingSlug)}
                   placeholder="er09-quan-ly-thu-vien"
                   onChange={(e) => {
                     setSlugTouched(true);
@@ -578,9 +524,9 @@ export function ErProblemEditor() {
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={saving || editingIsBank || !isKeyValid}
+              disabled={saving || !isKeyValid}
             >
-              <Save /> {saving ? 'Đang lưu…' : editingSlug ? 'Cập nhật đề ER' : 'Lưu đề ER'}
+              <Save /> {saving ? 'Đang lưu…' : 'Lưu đề ER'}
             </button>
             <button
               type="button"

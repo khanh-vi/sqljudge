@@ -6,8 +6,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { BookOpen, Code, Copy, Eye, FileText, ListOrdered, Play, RefreshCw, Send, Sigma, Table } from 'lucide-react';
 import type { Problem, ResultSetDiff, SchemaMetadata } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
-import { useAsync } from '@/lib/ui';
-import { compileRelAlg, schemaFromMetadata, type RelAlgResult } from '@/lib/relalg';
+import { useAsync, useCurrentUser } from '@/lib/ui';
+import { compileRelAlg, loadPracticeContext, schemaFromMetadata, type RelAlgResult } from '@/lib/relalg';
 import { DifficultyBadge, Empty, Loading, StatusIcon, tint } from '@/components/ui-kit';
 import { Splitter, useStoredSize } from '@/components/Splitter';
 import { Markdown } from '@/components/Markdown';
@@ -111,18 +111,16 @@ export function RelAlgPractice() {
   const router = useRouter();
   const params = useSearchParams();
   const slug = params.get('de');
+  const activeUsername = useCurrentUser()?.username ?? null;
+  const [accepted, setAccepted] = React.useState<{ user: string | null; slugs: Set<string> }>({ user: activeUsername, slugs: new Set() });
 
   const base = useAsync(async () => {
     const all = await provider.getProblems();
     const list = all.filter((p) => p.tags.some((t) => t.slug === RA_TAG)).sort((a, b) => a.code.localeCompare(b.code));
-    const env =
-      list[0]?.environment_slug ?? all.find((p) => /qlgv|giao-vu/.test(p.environment_slug))?.environment_slug ?? 'qlgv';
-    const runner = list[0]?.slug ?? all.find((p) => p.environment_slug === env)?.slug ?? null;
-    const schema = await provider.getSchemaMetadata(env);
-    return { list, runner, schema };
-  }, []);
-
-  const current = useAsync(async () => (slug ? provider.getProblemBySlug(slug) : null), [slug]);
+    const env = all.find((p) => /qlgv|giao-vu/.test(p.environment_slug))?.environment_slug ?? list[0]?.environment_slug ?? 'qlgv';
+    const runner = all.find((p) => p.environment_slug === env)?.slug ?? null;
+    return { list, env, runner };
+  }, [activeUsername]);
 
   const select = (next: string | null) => {
     const sp = new URLSearchParams(params.toString());
@@ -144,16 +142,48 @@ export function RelAlgPractice() {
     );
   }
 
-  const problem = slug ? current.data ?? null : null;
+  return <PracticeSelection key={slug ?? 'san-tap'} slug={slug} base={base.data} onSelect={select}
+    accepted={accepted.user === activeUsername ? accepted.slugs : null}
+    onAccepted={(value) => setAccepted((previous) => ({
+      user: activeUsername,
+      slugs: new Set([...(previous.user === activeUsername ? previous.slugs : []), value]),
+    }))}
+  />;
+}
+
+function PracticeSelection({
+  slug,
+  base,
+  onSelect,
+  accepted,
+  onAccepted,
+}: {
+  slug: string | null;
+  base: { list: Problem[]; env: string; runner: string | null };
+  onSelect: (slug: string | null) => void;
+  accepted: Set<string> | null;
+  onAccepted: (slug: string) => void;
+}) {
+  const provider = getDataProvider();
+  const current = useAsync(
+    () => loadPracticeContext(slug, { environment: base.env, runner: base.runner },
+      (value) => provider.getProblemBySlug(value), (environment) => provider.getSchemaMetadata(environment)),
+    [slug, base.env, base.runner],
+  );
+  if (current.loading) return <Loading />;
+  if (current.error || !current.data || (slug && !current.data.problem) || !current.data.schema) {
+    return <div className="container"><div className="card"><Empty icon={<Sigma />} title="Không tải được dữ liệu">{current.error}</Empty></div></div>;
+  }
   return (
     <RaWorkspace
-      key={slug ?? 'san-tap'}
-      list={base.data.list}
-      schema={base.data.schema}
-      problem={problem}
-      loadingProblem={Boolean(slug) && current.loading}
-      runnerSlug={problem?.slug ?? base.data.runner}
-      onSelect={select}
+      list={base.list}
+      schema={current.data.schema}
+      problem={current.data.problem}
+      loadingProblem={false}
+      runnerSlug={current.data.runner}
+      onSelect={onSelect}
+      accepted={accepted}
+      onAccepted={onAccepted}
     />
   );
 }
@@ -165,6 +195,8 @@ function RaWorkspace({
   loadingProblem,
   runnerSlug,
   onSelect,
+  accepted,
+  onAccepted,
 }: {
   list: Problem[];
   schema: SchemaMetadata | null;
@@ -172,6 +204,8 @@ function RaWorkspace({
   loadingProblem: boolean;
   runnerSlug: string | null;
   onSelect: (slug: string | null) => void;
+  accepted: Set<string> | null;
+  onAccepted: (slug: string) => void;
 }) {
   const provider = getDataProvider();
   const editor = React.useRef<RaEditorHandle>(null);
@@ -185,7 +219,8 @@ function RaWorkspace({
   const [result, setResult] = React.useState<ResultState>({ kind: 'idle' });
   const [freeRun, setFreeRun] = React.useState<RunState>({ kind: 'idle' });
   const [stepRuns, setStepRuns] = React.useState<Record<string, RunState>>({});
-  const [solvedNow, setSolvedNow] = React.useState(false);
+  const resultCode = React.useRef('');
+  const stepCode = React.useRef('');
   const busy = result.kind === 'running' || freeRun.kind === 'running';
 
   React.useEffect(() => {
@@ -203,8 +238,7 @@ function RaWorkspace({
     () => (code.replace(/--.*$/gm, '').trim() ? compileRelAlg(code, raSchema) : null),
     [code, raSchema],
   );
-  // kết quả dịch thay đổi thì kết quả từng bước cũ không còn đúng
-  React.useEffect(() => setStepRuns({}), [compiled]);
+  const visibleStepRuns = stepCode.current === code ? stepRuns : {};
 
   const execute = async (sql: string): Promise<ResultSetDiff> => {
     if (!runnerSlug) throw new Error('Chưa có đề nào trên CSDL này để chạy thử.');
@@ -218,12 +252,16 @@ function RaWorkspace({
   const run = async () => {
     if (busy) return;
     setOutTab('ket-qua');
+    resultCode.current = code;
     if (!compiled) {
-      setResult({ kind: 'error', message: 'Bạn chưa viết biểu thức nào.' });
+      if (problem) setResult({ kind: 'error', message: 'Bạn chưa viết biểu thức nào.' });
+      else setFreeRun({ kind: 'error', message: 'Bạn chưa viết biểu thức nào.' });
       return;
     }
     if (!compiled.ok) {
-      setResult({ kind: 'error', message: `Dòng ${compiled.error.line}, cột ${compiled.error.col}: ${compiled.error.message}` });
+      const message = `Dòng ${compiled.error.line}, cột ${compiled.error.col}: ${compiled.error.message}`;
+      if (problem) setResult({ kind: 'error', message });
+      else setFreeRun({ kind: 'error', message });
       return;
     }
     if (!problem) {
@@ -249,6 +287,7 @@ function RaWorkspace({
   const submit = async () => {
     if (busy || !problem) return;
     setOutTab('ket-qua');
+    resultCode.current = code;
     if (!compiled || !compiled.ok) {
       setResult({ kind: 'error', message: compiled && !compiled.ok ? `Dòng ${compiled.error.line}: ${compiled.error.message}` : 'Bạn chưa viết biểu thức nào.' });
       return;
@@ -288,7 +327,7 @@ function RaWorkspace({
           score: ok ? 100 : Math.round((passed / Math.max(ev.total_datasets, 1)) * 100),
           diff: ev.diff,
         });
-        if (ok) setSolvedNow(true);
+        if (ok) onAccepted(problem.slug);
         unsubscribe.current?.();
         unsubscribe.current = null;
       });
@@ -298,12 +337,16 @@ function RaWorkspace({
   };
 
   const runStep = async (sql: string) => {
+    if (stepCode.current !== code) {
+      stepCode.current = code;
+      setStepRuns({});
+    }
     setStepRuns((s) => ({ ...s, [sql]: { kind: 'running' } }));
     try {
       const data = rowsOf(await execute(sql));
-      setStepRuns((s) => ({ ...s, [sql]: { kind: 'rows', data } }));
+      if (stepCode.current === code) setStepRuns((s) => ({ ...s, [sql]: { kind: 'rows', data } }));
     } catch (e) {
-      setStepRuns((s) => ({ ...s, [sql]: { kind: 'error', message: e instanceof Error ? e.message : 'Chạy thất bại.' } }));
+      if (stepCode.current === code) setStepRuns((s) => ({ ...s, [sql]: { kind: 'error', message: e instanceof Error ? e.message : 'Chạy thất bại.' } }));
     }
   };
 
@@ -359,7 +402,7 @@ function RaWorkspace({
                     className={`ra-pick${problem?.slug === p.slug ? ' active' : ''}`}
                     onClick={() => onSelect(p.slug)}
                   >
-                    <StatusIcon state={p.is_solved || (problem?.slug === p.slug && solvedNow) ? 'solved' : null} />
+                    <StatusIcon state={p.is_solved || accepted?.has(p.slug) || (problem?.slug === p.slug && problem.is_solved) ? 'solved' : null} />
                     {p.code.replace(/^.*-DS/, '')}
                   </button>
                 ))}
@@ -560,8 +603,8 @@ function RaWorkspace({
         <div className="result-panel" aria-live="polite">
           {outTab === 'ket-qua' &&
             (problem ? (
-              <ResultPanel state={result} />
-            ) : freeRun.kind === 'idle' ? (
+              <ResultPanel state={resultCode.current === code ? result : { kind: 'idle' }} />
+            ) : freeRun.kind === 'idle' || resultCode.current !== code ? (
               <div className="result-empty">
                 <div>
                   <Play />
@@ -580,7 +623,7 @@ function RaWorkspace({
             ) : (
               <ol className="ra-steps">
                 {steps.map((s, i) => {
-                  const st = stepRuns[s.sql] ?? { kind: 'idle' };
+                  const st = visibleStepRuns[s.sql] ?? { kind: 'idle' };
                   return (
                     <li key={`${s.name}-${i}`}>
                       <div className="head">

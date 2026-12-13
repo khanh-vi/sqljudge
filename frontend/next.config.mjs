@@ -23,6 +23,14 @@ const cspDirectives = [
 const nextConfig = {
   reactStrictMode: true,
   outputFileTracingRoot: fileURLToPath(new URL('.', import.meta.url)),
+  webpack(config, { webpack }) {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') {
+      config.plugins.push(
+        new webpack.IgnorePlugin({ resourceRegExp: /^\.\.\/lib\/er-exercises$/ })
+      );
+    }
+    return config;
+  },
   async headers() {
     return [
       {

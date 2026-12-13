@@ -1,0 +1,7 @@
+code = "QLBH-DS04"
+title = "Khách hàng mua hàng trong cả năm 2006 và năm 2007"
+environment = "qlbh"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "join"]
+source = "Ôn thi: phép giao và phép kết"

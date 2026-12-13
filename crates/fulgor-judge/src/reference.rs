@@ -13,12 +13,13 @@ pub struct RefKey {
     pub dialect: Dialect,
     pub dataset_id: i64,
     pub scripts_hash: u64,
+    pub problem_spec: String,
 }
 
 impl RefKey {
     #[must_use]
     pub fn new(
-        problem_id: i64,
+        problem: &ProblemSpec,
         dialect: Dialect,
         dataset_id: i64,
         scripts: &DatasetScripts,
@@ -28,10 +29,11 @@ impl RefKey {
         hasher_bytes.extend_from_slice(scripts.seed.raw().as_bytes());
         let scripts_hash = xxh3_64(&hasher_bytes);
         Self {
-            problem_id,
+            problem_id: problem.id,
             dialect,
             dataset_id,
             scripts_hash,
+            problem_spec: format!("{problem:?}"),
         }
     }
 }
@@ -186,5 +188,25 @@ mod tests {
         assert_eq!(ref_output.row_count, 2);
         assert_eq!(ref_output.columns, vec!["id", "name"]);
         assert_eq!(ref_output.hashes.len(), 2);
+    }
+
+    #[test]
+    fn reference_cache_key_changes_when_problem_changes() {
+        let scripts = DatasetScripts {
+            ddl: TrustedScript::new("CREATE TABLE Employees (id INT);"),
+            seed: TrustedScript::new(""),
+        };
+        let mut problem = ProblemSpec::default();
+        problem
+            .solution_queries
+            .insert("default".into(), "SELECT id FROM Employees".into());
+        let original = RefKey::new(&problem, Dialect::Sqlite, 1, &scripts);
+        problem
+            .solution_queries
+            .insert("default".into(), "SELECT missing FROM Employees".into());
+        assert_ne!(
+            original,
+            RefKey::new(&problem, Dialect::Sqlite, 1, &scripts)
+        );
     }
 }
