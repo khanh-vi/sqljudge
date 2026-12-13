@@ -72,6 +72,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Problem bank: a broken bank stops startup so a bad deploy never goes live.
     if let Some(dir) = problem_bank::resolve_dir().map_err(std::io::Error::other)? {
+        let er_bank =
+            sqljudge_server::er_problems::load_bank(&dir).map_err(std::io::Error::other)?;
+        sqljudge_server::er_problems::install_bank(&state, er_bank)
+            .await
+            .map_err(std::io::Error::other)?;
         let bank = problem_bank::load(&dir).map_err(std::io::Error::other)?;
         problem_bank::install(&state, &bank)
             .await
@@ -132,6 +137,53 @@ impl<'a> Drop for JudgingGuard<'a> {
         self.rate_limiter.release_judging(self.user_id);
     }
 }
+struct HeartbeatGuard(tokio::task::JoinHandle<()>);
+
+impl Drop for HeartbeatGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn start_heartbeat(db: Database, id: i64, generation: i64) -> HeartbeatGuard {
+    HeartbeatGuard(tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            match db.renew_submission_claim(id, generation).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(err) => warn!("Failed to renew claim for submission {id}: {err}"),
+            }
+        }
+    }))
+}
+
+async fn load_claimed_job(state: &AppState, id: i64) -> Result<SubmissionJob, String> {
+    let db = state
+        .db
+        .as_ref()
+        .ok_or_else(|| "Persistence is unavailable".to_string())?;
+    let submission = db
+        .get_submission_by_id(id)
+        .await?
+        .ok_or_else(|| format!("Submission {id} no longer exists"))?;
+    let problem_record = db
+        .get_problem_by_id(submission.problem_id)
+        .await?
+        .ok_or_else(|| format!("Problem {} no longer exists", submission.problem_id))?;
+    Ok(SubmissionJob {
+        id,
+        user_id: submission.user_id,
+        contest_id: submission.contest_id,
+        problem: problem_record.to_problem_spec(),
+        problem_record,
+        dialect: submission.dialect,
+        source_code: submission.source_code,
+        submitted_at: submission.created_at,
+    })
+}
 
 async fn run_worker_loop(
     worker_id: usize,
@@ -140,7 +192,45 @@ async fn run_worker_loop(
 ) {
     info!("Fulgor Judge Worker #{} started", worker_id);
 
-    while let Ok(job) = job_rx.recv_async().await {
+    let mut recovery_tick = tokio::time::interval(std::time::Duration::from_secs(5));
+    'worker: loop {
+        let queued = tokio::select! {
+            result = job_rx.recv_async() => match result {
+                Ok(job) => Some(job),
+                Err(_) => break,
+            },
+            _ = recovery_tick.tick(), if state.db.is_some() => None,
+        };
+        let (job, generation, _heartbeat) = if let Some(db) = &state.db {
+            let requested_id = queued.as_ref().map(|job| job.id);
+            let (id, generation) = match db.claim_submission(requested_id).await {
+                Ok(Some(claim)) => claim,
+                Ok(None) => continue,
+                Err(err) => {
+                    warn!("Failed to claim submission: {err}");
+                    continue;
+                }
+            };
+            if requested_id.is_none() {
+                recovery_tick.reset_immediately();
+            }
+            let heartbeat = start_heartbeat(db.clone(), id, generation);
+            let job = match queued {
+                Some(job) => job,
+                None => match load_claimed_job(&state, id).await {
+                    Ok(job) => job,
+                    Err(err) => {
+                        warn!("Failed to load claimed submission {id}: {err}");
+                        continue;
+                    }
+                },
+            };
+            (job, Some(generation), Some(heartbeat))
+        } else if let Some(job) = queued {
+            (job, None, None)
+        } else {
+            continue;
+        };
         let _judging_guard = JudgingGuard {
             rate_limiter: &state.rate_limiter,
             user_id: job.user_id,
@@ -178,6 +268,7 @@ async fn run_worker_loop(
             verdict: Verdict::Judging,
             current_dataset: 0,
             total_datasets,
+            score: None,
             output: None,
             diff: None,
             message: Some("Evaluating query across configured datasets...".to_string()),
@@ -199,15 +290,35 @@ async fn run_worker_loop(
                 verdict: Verdict::Judging,
                 current_dataset: current_num,
                 total_datasets,
+                score: None,
                 output: None,
                 diff: None,
                 message: Some(format!("Running dataset: {}", ds_rec.dataset_name)),
             });
 
             let runtime_ns = sqljudge_server::fixtures::new_sandbox_namespace();
-            let dataset_spec = state
+            let dataset_spec = match state
                 .prepare_dataset_spec(&job.problem, ds_rec, &runtime_ns)
-                .await;
+                .await
+            {
+                Ok(spec) => spec,
+                Err(err) => {
+                    warn!(
+                        "Failed to generate reference for problem {} dataset {}: {err}",
+                        job.problem.id, ds_rec.id
+                    );
+                    first_failure_verdict = Some(Verdict::SystemError);
+                    failed_dataset_id = Some(ds_rec.id);
+                    first_error_message = Some(
+                        "This problem is unavailable. Please contact your instructor.".to_string(),
+                    );
+                    passed_count = 0;
+                    total_score = 0;
+                    public_diff = None;
+                    last_output = None;
+                    break;
+                }
+            };
 
             let expected_cols = dataset_spec.expected_columns.clone();
             let expected_preview = dataset_spec.expected_preview.clone().unwrap_or_default();
@@ -229,6 +340,7 @@ async fn run_worker_loop(
                                 verdict: Verdict::Pending,
                                 current_dataset: current_num,
                                 total_datasets,
+                                score: None,
                                 output: None,
                                 diff: None,
                                 message: Some(format!(
@@ -325,17 +437,22 @@ async fn run_worker_loop(
                 last_output = ds_output;
             }
 
-            if let Some(ref db) = state.db {
-                if let Err(err) = db
+            if let (Some(db), Some(generation)) = (&state.db, generation) {
+                match db
                     .insert_submission_test_result(
-                        job.id, ds_rec.id, ds_verdict, ds_exec_ms, ds_rows, awarded,
+                        job.id, generation, ds_rec.id, ds_verdict, ds_exec_ms, ds_rows, awarded,
                     )
                     .await
                 {
-                    warn!(
-                        "Failed to record test result for submission {}: {err}",
-                        job.id
-                    );
+                    Ok(true) => {}
+                    Ok(false) => continue 'worker,
+                    Err(err) => {
+                        warn!(
+                            "Failed to record test result for submission {}: {err}",
+                            job.id
+                        );
+                        continue 'worker;
+                    }
                 }
             }
         }
@@ -351,10 +468,11 @@ async fn run_worker_loop(
             total_score.min(job.problem_record.total_points)
         };
 
-        if let Some(ref db) = state.db {
-            if let Err(err) = db
+        if let (Some(db), Some(generation)) = (&state.db, generation) {
+            match db
                 .update_submission_verdict(
                     job.id,
+                    generation,
                     final_verdict,
                     final_score,
                     passed_count,
@@ -368,15 +486,14 @@ async fn run_worker_loop(
                 )
                 .await
             {
-                warn!(
-                    "Failed to update DB verdict for submission {}: {err}",
-                    job.id
-                );
-            }
-
-            if let Some(cid) = job.contest_id {
-                if let Err(err) = db.recompute_contest_standing(cid, job.user_id).await {
-                    warn!("Failed to update DB contest standings: {err}");
+                Ok(true) => {}
+                Ok(false) => continue 'worker,
+                Err(err) => {
+                    warn!(
+                        "Failed to update DB verdict for submission {}: {err}",
+                        job.id
+                    );
+                    continue 'worker;
                 }
             }
         } else {
@@ -404,11 +521,12 @@ async fn run_worker_loop(
             verdict: final_verdict,
             current_dataset: passed_count,
             total_datasets,
+            score: Some(final_score),
             output: last_output,
             diff: public_diff,
             message: first_error_message,
         });
 
-        state.rate_limiter.release_judging(job.user_id);
+        // The guard releases the local admission slot.
     }
 }

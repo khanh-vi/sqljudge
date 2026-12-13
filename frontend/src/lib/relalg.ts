@@ -18,6 +18,19 @@
 
 export type RelAlgSchema = Record<string, string[]>;
 
+export async function loadPracticeContext<P extends { slug: string; environment_slug: string }, S>(
+  slug: string | null,
+  fallback: { environment: string; runner: string | null },
+  getProblem: (slug: string) => Promise<P | null>,
+  getSchema: (environment: string) => Promise<S | null>,
+): Promise<{ problem: P | null; schema: S | null; runner: string | null }> {
+  const problem = slug ? await getProblem(slug) : null;
+  if (slug && !problem) return { problem: null, schema: null, runner: null };
+  const environment = problem?.environment_slug ?? fallback.environment;
+  const schema = await getSchema(environment);
+  return { problem, schema, runner: problem?.slug ?? fallback.runner };
+}
+
 export interface RelAlgStep {
   /** Tên quan hệ được gán ở dòng này */
   name: string;
@@ -1286,7 +1299,7 @@ class Compiler {
       case 'datepart':
         return { sql: s.v, bool: false };
       case 'neg':
-        return { sql: `-${val(s.e, 'Toán hạng')}`, bool: false };
+        return { sql: `-(${val(s.e, 'Toán hạng')})`, bool: false };
       case 'arith':
         return { sql: `(${val(s.l, 'Toán hạng')} ${s.op} ${val(s.r, 'Toán hạng')})`, bool: false };
       case 'func':

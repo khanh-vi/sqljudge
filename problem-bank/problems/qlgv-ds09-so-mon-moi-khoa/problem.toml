@@ -1,0 +1,7 @@
+code = "QLGV-DS09"
+title = "Số môn học của mỗi khoa (kể cả khoa chưa có môn)"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["dai-so-quan-he", "outer-join", "group-by"]
+source = "Ôn thi: kết ngoài trái ⟕ và hàm gom nhóm ℑ"

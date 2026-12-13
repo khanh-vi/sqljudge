@@ -80,6 +80,9 @@ export default function RegisterPage() {
               id="reg-username"
               type="text"
               autoComplete="username"
+              minLength={3}
+              maxLength={50}
+              pattern="[A-Za-z0-9_.-]+"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="ví dụ: sv_22520001"
@@ -93,6 +96,7 @@ export default function RegisterPage() {
               id="reg-email"
               type="email"
               autoComplete="email"
+              maxLength={120}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="22520001@gm.uit.edu.vn"
@@ -107,6 +111,7 @@ export default function RegisterPage() {
                 id="reg-fullname"
                 type="text"
                 autoComplete="name"
+                maxLength={120}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Nguyễn Văn A"
@@ -119,6 +124,7 @@ export default function RegisterPage() {
               <input
                 id="reg-mssv"
                 type="text"
+                maxLength={30}
                 value={studentCode}
                 onChange={(e) => setStudentCode(e.target.value)}
                 placeholder="22520001"

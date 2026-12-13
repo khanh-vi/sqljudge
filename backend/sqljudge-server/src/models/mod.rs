@@ -111,6 +111,13 @@ pub struct TagDto {
     pub color_hex: String,
 }
 
+/// Hidden dataset patch script (`hidden/*.sql`) attached to a custom environment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HiddenPatchDto {
+    pub name: String,
+    pub sql: String,
+}
+
 /// Reusable SQL environment & schema metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentRecord {
@@ -120,6 +127,11 @@ pub struct EnvironmentRecord {
     pub description_md: Option<String>,
     pub allowed_tables: Vec<String>,
     pub schema_metadata: serde_json::Value,
+    pub created_by: Option<i64>,
+    pub schema_sql: Option<String>,
+    pub data_sql: Option<String>,
+    pub constraints_sql: Option<String>,
+    pub hidden_patches: Vec<HiddenPatchDto>,
 }
 
 /// Physical DDL/seed testcase dataset tied to an environment & dialect.
@@ -163,6 +175,8 @@ pub struct ProblemRecord {
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub tags: Vec<TagDto>,
     pub starter_queries: HashMap<String, String>,
 }
@@ -237,6 +251,16 @@ pub struct DatasetSummaryDto {
     pub weight_score: i32,
 }
 
+/// Re-validation result for an existing problem after its environment was edited.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AffectedProblemCheckDto {
+    pub slug: String,
+    pub code: String,
+    pub title: String,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
 /// Environment summary exposed to the problem editor and catalog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentSummaryDto {
@@ -247,8 +271,27 @@ pub struct EnvironmentSummaryDto {
     pub allowed_tables: Vec<String>,
     pub is_bank: bool,
     pub is_custom: bool,
+    pub created_by: Option<i64>,
     pub dataset_count: usize,
     pub datasets: Vec<DatasetSummaryDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_problems: Vec<AffectedProblemCheckDto>,
+}
+
+/// Full editable custom environment sources returned to teachers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentEditorDto {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description_md: String,
+    pub schema_sql: String,
+    pub data_sql: String,
+    pub constraints_sql: Option<String>,
+    pub hidden_patches: Vec<HiddenPatchDto>,
+    pub is_bank: bool,
+    pub is_custom: bool,
+    pub created_by: Option<i64>,
 }
 
 /// Sample wrong solution query (`wrong/*.sql`) attached to a problem.
@@ -267,6 +310,8 @@ pub struct ProblemEditorDto {
     pub title: String,
     pub environment_slug: String,
     pub is_bank: bool,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,

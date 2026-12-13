@@ -216,3 +216,13 @@ Chưa hỗ trợ: `column_names = "match"` (database mới có `case_sensitive_c
 2. `SET DATEFORMAT dmy` cho mọi phiên: Huy đã làm.
 3. Đề `dml`: Huy dùng schema riêng cho từng lần chấm, chạy trong transaction rồi rollback. Còn lỗi `check_query` ở mục 7.
 4. Nạp `problem-bank/`: server đọc thư mục lúc khởi động rồi ghi vào Postgres (mục 8).
+
+## 11. ER problem bank
+
+ER exercises live in `problem-bank/er/<slug>/` and do not require a SQL environment or `solution.sql`. Each directory contains:
+
+- `problem.toml`: `code`, `title`, `difficulty` (`easy`, `medium`, or `hard`), and `tags`.
+- `statement.md`: the exercise statement in Markdown, explicitly naming entities and attributes.
+- `key.er`: the reference diagram. Use `ENTITY`, `WEAK ENTITY`, `REL`, and `IDENTIFYING REL`; separate accepted name alternatives with `|`. Mark key attributes with `*`, multivalued attributes with braces, and derived attributes with `/`. Relationship endpoints use `ENTITY(min,max)`.
+
+The server loads the bank on startup. Public problem responses exclude the reference key; an authenticated user can retrieve it only after grading that problem.

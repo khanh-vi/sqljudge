@@ -6,8 +6,11 @@ import { useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   FileCode2,
   Lock,
+  Pencil,
   Play,
   Plus,
   Save,
@@ -15,34 +18,20 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  AffectedProblemCheck,
+  EditableProblemSummary,
   EnvironmentSummary,
   HiddenPatchInput,
-  Problem,
   ProblemDifficulty,
   ProblemDraftInput,
   ProblemMode,
   ProblemVerifyResult,
+  Tag,
   WrongSolutionItem,
 } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
-
-const COMMON_TAGS = [
-  'select',
-  'where',
-  'order-by',
-  'distinct',
-  'join',
-  'group-by',
-  'having',
-  'aggregate',
-  'subquery',
-  'null',
-  'not-exists',
-  'update',
-  'date-time',
-];
 
 function buildProblemToml(d: ProblemDraftInput): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -89,13 +78,15 @@ function ProblemEditorInner() {
 
   const [tab, setTab] = React.useState<'problem' | 'env'>('problem');
   const [environments, setEnvironments] = React.useState<EnvironmentSummary[]>([]);
-  const [problems, setProblems] = React.useState<Problem[]>([]);
+  const [problems, setProblems] = React.useState<EditableProblemSummary[]>([]);
+  const [catalogTags, setCatalogTags] = React.useState<Tag[]>([]);
   const [loadingInit, setLoadingInit] = React.useState(true);
   const [initError, setInitError] = React.useState<string | null>(null);
 
   // Problem editor state
   const [editingSlug, setEditingSlug] = React.useState<string | null>(null);
   const [editingIsBank, setEditingIsBank] = React.useState(false);
+  const [isVisible, setIsVisible] = React.useState(false);
   const [code, setCode] = React.useState('');
   const [slug, setSlug] = React.useState('');
   const [slugTouched, setSlugTouched] = React.useState(false);
@@ -110,6 +101,7 @@ function ProblemEditorInner() {
   const [forbiddenText, setForbiddenText] = React.useState('');
   const [statementMd, setStatementMd] = React.useState('');
   const [hintMd, setHintMd] = React.useState('');
+  const [editorialMd, setEditorialMd] = React.useState('');
   const [solutionSql, setSolutionSql] = React.useState('');
   const [checkQuery, setCheckQuery] = React.useState('');
   const [wrongSolutions, setWrongSolutions] = React.useState<WrongSolutionItem[]>([
@@ -119,10 +111,14 @@ function ProblemEditorInner() {
   const [verifying, setVerifying] = React.useState(false);
   const [verifyResult, setVerifyResult] = React.useState<ProblemVerifyResult | null>(null);
   const [saving, setSaving] = React.useState(false);
+  const [togglingVisibility, setTogglingVisibility] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode } | null>(null);
   const [showToml, setShowToml] = React.useState(false);
 
   // Environment editor state
+  const [editingEnvSlug, setEditingEnvSlug] = React.useState<string | null>(null);
+  const [loadingEnvEdit, setLoadingEnvEdit] = React.useState(false);
+  const [envAffectedProblems, setEnvAffectedProblems] = React.useState<AffectedProblemCheck[]>([]);
   const [envSlug, setEnvSlug] = React.useState('');
   const [envName, setEnvName] = React.useState('');
   const [envDesc, setEnvDesc] = React.useState('');
@@ -144,6 +140,7 @@ function ProblemEditorInner() {
       if (!targetSlug) {
         setEditingSlug(null);
         setEditingIsBank(false);
+        setIsVisible(false);
         setCode('');
         setSlug('');
         setSlugTouched(false);
@@ -157,6 +154,7 @@ function ProblemEditorInner() {
         setForbiddenText('');
         setStatementMd('');
         setHintMd('');
+        setEditorialMd('');
         setSolutionSql('');
         setCheckQuery('');
         setWrongSolutions([{ name: 'sai-dieu-kien', sql_code: '' }]);
@@ -175,6 +173,7 @@ function ProblemEditorInner() {
         }
         setEditingSlug(detail.slug);
         setEditingIsBank(Boolean(detail.is_bank));
+        setIsVisible(Boolean(detail.is_visible));
         setCode(detail.code);
         setSlug(detail.slug);
         setSlugTouched(true);
@@ -182,13 +181,14 @@ function ProblemEditorInner() {
         setEnvironmentSlug(detail.environment_slug);
         setDifficulty(detail.difficulty);
         setMode(detail.mode);
-        setTags(detail.tags);
+        setTags(detail.tags.map((t) => (t === 'date-time' ? 'date' : t)));
         setStrictOrder(detail.strict_order);
         setFloatEpsilon(detail.float_epsilon);
         setTimeLimitMs(detail.time_limit_ms);
         setForbiddenText(detail.forbidden_ast_keywords.join(', '));
         setStatementMd(detail.statement_md);
         setHintMd(detail.hint_md ?? '');
+        setEditorialMd(detail.editorial_md ?? '');
         setSolutionSql(detail.solution_sql);
         setCheckQuery(detail.check_query ?? '');
         setWrongSolutions(
@@ -207,14 +207,24 @@ function ProblemEditorInner() {
   );
 
   React.useEffect(() => {
+    if (role === null) return;
+    if (!isOrganizer(role)) {
+      setLoadingInit(false);
+      return;
+    }
     let alive = true;
     setLoadingInit(true);
     setInitError(null);
-    Promise.all([provider.getEnvironments(), provider.getProblems()])
-      .then(async ([envs, probs]) => {
+    Promise.all([
+      provider.getEnvironments(),
+      provider.getEditableProblems(),
+      provider.getTags(),
+    ])
+      .then(async ([envs, probs, tagsData]) => {
         if (!alive) return;
         setEnvironments(envs);
         setProblems(probs);
+        setCatalogTags(tagsData);
         const customEnvs = envs.filter((e) => Boolean(e.is_custom));
         if (customEnvs.length > 0) {
           setEnvironmentSlug((prev) =>
@@ -237,7 +247,22 @@ function ProblemEditorInner() {
     return () => {
       alive = false;
     };
-  }, [provider, sessionUserId, initialSlug, loadProblemIntoForm]);
+  }, [provider, role, sessionUserId, initialSlug, loadProblemIntoForm]);
+
+  // Clear stale verification output whenever grading-relevant fields change (#72).
+  React.useEffect(() => {
+    setVerifyResult(null);
+  }, [
+    environmentSlug,
+    mode,
+    strictOrder,
+    floatEpsilon,
+    timeLimitMs,
+    forbiddenText,
+    solutionSql,
+    checkQuery,
+    wrongSolutions,
+  ]);
 
   React.useEffect(() => {
     if (editingSlug) return;
@@ -274,6 +299,7 @@ function ProblemEditorInner() {
     mode,
     statement_md: statementMd.trim(),
     hint_md: hintMd.trim() || undefined,
+    editorial_md: editorialMd.trim() || undefined,
     strict_order: strictOrder,
     float_epsilon: Number(floatEpsilon),
     time_limit_ms: Number(timeLimitMs),
@@ -287,11 +313,25 @@ function ProblemEditorInner() {
     wrong_solutions: wrongSolutions
       .filter((w) => w.name.trim() && w.sql_code.trim())
       .map((w) => ({ name: w.name.trim(), sql_code: w.sql_code.trim() })),
+    is_visible: isVisible,
   });
+
+  const findHalfEmptyWrongSolution = (): number =>
+    wrongSolutions.findIndex(
+      (w) => Boolean(w.name.trim()) !== Boolean(w.sql_code.trim())
+    );
 
   const handleVerify = async () => {
     if (!environmentSlug) {
       setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
+      return;
+    }
+    const halfIdx = findHalfEmptyWrongSolution();
+    if (halfIdx >= 0) {
+      setStatusMsg({
+        ok: false,
+        text: `Bài sai mẫu #${halfIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
       return;
     }
     setVerifying(true);
@@ -307,7 +347,7 @@ function ProblemEditorInner() {
           ? res.sandbox_executed
             ? 'Lời giải mẫu chạy đúng trên mọi bộ dữ liệu và bắt được toàn bộ bài sai mẫu.'
             : 'Kiểm tra cú pháp & AST hợp lệ.'
-          : 'Có bài sai mẫu chưa bị bắt hoặc có cảnh báo cần xem lại phía dưới.',
+          : 'Có bài sai mẫu chưa bị bắt, bị lỗi cú pháp hoặc có cảnh báo cần xem lại phía dưới.',
       });
     } catch (err) {
       setStatusMsg({
@@ -332,6 +372,14 @@ function ProblemEditorInner() {
       setStatusMsg({ ok: false, text: 'Vui lòng tạo và chọn một môi trường CSDL tùy chỉnh trước.' });
       return;
     }
+    const halfIdx = findHalfEmptyWrongSolution();
+    if (halfIdx >= 0) {
+      setStatusMsg({
+        ok: false,
+        text: `Bài sai mẫu #${halfIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
+      return;
+    }
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -340,12 +388,14 @@ function ProblemEditorInner() {
         ? await provider.updateProblem(editingSlug, payload)
         : await provider.createProblem(payload);
       setEditingSlug(saved.slug);
-      setProblems(await provider.getProblems());
+      setIsVisible(Boolean(saved.is_visible));
+      setProblems(await provider.getEditableProblems());
       setStatusMsg({
         ok: true,
         text: (
           <>
-            Đã lưu đề <strong>{saved.code} – {saved.title}</strong>.{' '}
+            Đã lưu đề <strong>{saved.code} – {saved.title}</strong> (
+            {saved.is_visible ? 'Công khai' : 'Nháp'}){' · '}
             <Link href={`/problems/${encodeURIComponent(saved.slug)}`}>Mở trang làm bài →</Link>
           </>
         ),
@@ -360,26 +410,122 @@ function ProblemEditorInner() {
     }
   };
 
+  const handleToggleVisibility = async () => {
+    if (!editingSlug || editingIsBank) return;
+    setTogglingVisibility(true);
+    setStatusMsg(null);
+    try {
+      const next = !isVisible;
+      const res = await provider.setProblemVisibility(editingSlug, next);
+      setIsVisible(res.is_visible);
+      setProblems(await provider.getEditableProblems());
+      setStatusMsg({
+        ok: true,
+        text: res.is_visible
+          ? 'Đã công khai đề trên trang Luyện tập.'
+          : 'Đã chuyển đề về trạng thái Nháp (sinh viên không thấy ngoài trang Luyện tập).',
+      });
+    } catch (err) {
+      setStatusMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không cập nhật được trạng thái hiển thị.',
+      });
+    } finally {
+      setTogglingVisibility(false);
+    }
+  };
+
+  const resetEnvForm = () => {
+    setEditingEnvSlug(null);
+    setEnvSlug('');
+    setEnvName('');
+    setEnvDesc('');
+    setSchemaSql(
+      'CREATE TABLE SANPHAM (\n  MASP CHAR(4) PRIMARY KEY,\n  TENSP VARCHAR(40),\n  GIA MONEY\n);'
+    );
+    setDataSql(
+      "INSERT INTO SANPHAM (MASP, TENSP, GIA) VALUES ('SP01', 'But bi', 5000), ('SP02', 'Vo 100 trang', 12000);"
+    );
+    setConstraintsSql('');
+    setHiddenPatches([
+      {
+        name: '01-du-lieu-bien',
+        sql: "INSERT INTO SANPHAM (MASP, TENSP, GIA) VALUES ('SP03', 'Thuoc ke', 10000);",
+      },
+    ]);
+    setEnvAffectedProblems([]);
+    setEnvMsg(null);
+  };
+
+  const handleLoadEnvForEdit = async (targetSlug: string) => {
+    setLoadingEnvEdit(true);
+    setEnvMsg(null);
+    setEnvAffectedProblems([]);
+    try {
+      const detail = await provider.getEnvironmentForEditor(targetSlug);
+      if (!detail) {
+        setEnvMsg({ ok: false, text: `Không tìm thấy môi trường "${targetSlug}".` });
+        return;
+      }
+      setEditingEnvSlug(detail.slug);
+      setEnvSlug(detail.slug);
+      setEnvName(detail.name);
+      setEnvDesc(detail.description_md ?? '');
+      setSchemaSql(detail.schema_sql);
+      setDataSql(detail.data_sql);
+      setConstraintsSql(detail.constraints_sql ?? '');
+      setHiddenPatches(detail.hidden_patches);
+    } catch (err) {
+      setEnvMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không tải được dữ liệu môi trường.',
+      });
+    } finally {
+      setLoadingEnvEdit(false);
+    }
+  };
+
   const handleSaveEnv = async (e: React.FormEvent) => {
     e.preventDefault();
+    const badPatchIdx = hiddenPatches.findIndex(
+      (h) => Boolean(h.name.trim()) !== Boolean(h.sql.trim())
+    );
+    if (badPatchIdx >= 0) {
+      setEnvMsg({
+        ok: false,
+        text: `Bản vá ẩn #${badPatchIdx + 1} cần nhập đủ cả tên và câu SQL (hoặc bấm nút xoá dòng trống).`,
+      });
+      return;
+    }
     setSavingEnv(true);
     setEnvMsg(null);
+    setEnvAffectedProblems([]);
     try {
-      const saved = await provider.saveEnvironment({
+      const envInput = {
         slug: envSlug.trim(),
         name: envName.trim(),
         description_md: envDesc.trim(),
         schema_sql: schemaSql,
         data_sql: dataSql,
         constraints_sql: constraintsSql.trim() || undefined,
-        hidden_patches: hiddenPatches.filter((h) => h.sql.trim()),
-      });
+        hidden_patches: hiddenPatches.filter((h) => h.name.trim() && h.sql.trim()),
+      };
+      const saved = editingEnvSlug
+        ? await provider.updateEnvironment(editingEnvSlug, envInput)
+        : await provider.saveEnvironment(envInput);
       const updatedEnvs = await provider.getEnvironments();
       setEnvironments(updatedEnvs);
+      setEditingEnvSlug(saved.slug);
       setEnvironmentSlug(saved.slug);
+      const affected = saved.affected_problems ?? [];
+      setEnvAffectedProblems(affected);
+      const brokenCount = affected.filter((p) => !p.ok).length;
       setEnvMsg({
-        ok: true,
-        text: `Đã lưu môi trường "${saved.name}" (${saved.dataset_count} bộ dữ liệu) và chọn sẵn cho đề bài.`,
+        ok: brokenCount === 0,
+        text:
+          brokenCount > 0
+            ? `Đã cập nhật môi trường "${saved.name}", nhưng có ${brokenCount} đề đang dùng môi trường này bị lỗi kiểm tra lại bên dưới.`
+            : `Đã lưu môi trường "${saved.name}" (${saved.dataset_count} bộ dữ liệu) và chọn sẵn cho đề bài.`,
       });
     } catch (err) {
       setEnvMsg({
@@ -452,7 +598,7 @@ function ProblemEditorInner() {
                 <option value="">-- Tạo đề mới --</option>
                 {editableProblems.map((p) => (
                   <option key={p.id} value={p.slug}>
-                    {p.code} – {p.title}
+                    {p.code} – {p.title} [{p.is_visible ? 'Công khai' : 'Nháp'}]
                   </option>
                 ))}
               </select>
@@ -618,12 +764,16 @@ function ProblemEditorInner() {
                 </div>
 
                 <div className="field">
-                  <span className="label">Chủ đề (tags)</span>
+                  <span className="label">Chủ đề (tags chuẩn theo danh mục)</span>
                   <div className="checks">
-                    {COMMON_TAGS.map((t) => (
-                      <label key={t}>
-                        <input type="checkbox" checked={tags.includes(t)} onChange={() => toggleTag(t)} />
-                        {t}
+                    {catalogTags.map((t) => (
+                      <label key={t.slug}>
+                        <input
+                          type="checkbox"
+                          checked={tags.includes(t.slug)}
+                          onChange={() => toggleTag(t.slug)}
+                        />
+                        {t.name}
                       </label>
                     ))}
                   </div>
@@ -670,6 +820,17 @@ function ProblemEditorInner() {
                   </div>
                 </div>
 
+                <div className="field">
+                  <label htmlFor="p_editorial">Lời giải chi tiết (editorial.md — tùy chọn)</label>
+                  <textarea
+                    id="p_editorial"
+                    rows={4}
+                    value={editorialMd}
+                    onChange={(e) => setEditorialMd(e.target.value)}
+                    placeholder="Giải thích hướng giải hoặc câu SQL chuẩn (chỉ hiện với sinh viên đã giải đúng)..."
+                  />
+                </div>
+
                 <div className="form-row">
                   <div className="field field-check" style={{ alignSelf: 'center' }}>
                     <label>
@@ -679,6 +840,17 @@ function ProblemEditorInner() {
                         onChange={(e) => setStrictOrder(e.target.checked)}
                       />
                       Chấm đúng thứ tự dòng (<code>order = &quot;exact&quot;</code>)
+                    </label>
+                  </div>
+                  <div className="field field-check" style={{ alignSelf: 'center' }}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={isVisible}
+                        disabled={editingIsBank}
+                        onChange={(e) => setIsVisible(e.target.checked)}
+                      />
+                      Công khai ngay trên trang Luyện tập (tắt = lưu ở chế độ Nháp)
                     </label>
                   </div>
                   <div className="field">
@@ -819,6 +991,21 @@ function ProblemEditorInner() {
               >
                 <Save /> {saving ? 'Đang lưu…' : editingSlug ? 'Cập nhật đề' : 'Lưu đề lên hệ thống'}
               </button>
+              {editingSlug && !editingIsBank && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleToggleVisibility}
+                  disabled={togglingVisibility}
+                >
+                  {isVisible ? <EyeOff /> : <Eye />}{' '}
+                  {togglingVisibility
+                    ? 'Đang cập nhật…'
+                    : isVisible
+                      ? 'Ẩn đề (chuyển về Nháp)'
+                      : 'Công khai đề'}
+                </button>
+              )}
               <button type="button" className="btn btn-ghost" onClick={() => setShowToml((v) => !v)}>
                 {showToml ? 'Ẩn problem.toml' : 'Xem problem.toml'}
               </button>
@@ -927,7 +1114,11 @@ function ProblemEditorInner() {
                             <tr key={i}>
                               <td className="mono">{w.name}</td>
                               <td>
-                                {w.caught ? (
+                                {w.verdict === 'SyntaxError' ? (
+                                  <span className="badge badge-bad" style={{ display: 'inline-flex', gap: '.25rem', alignItems: 'center' }}>
+                                    <XCircle style={{ width: 14, height: 14 }} /> Lỗi cú pháp
+                                  </span>
+                                ) : w.caught ? (
                                   <span className="badge badge-ok" style={{ display: 'inline-flex', gap: '.25rem', alignItems: 'center' }}>
                                     <CheckCircle2 style={{ width: 14, height: 14 }} /> Đã bắt được
                                   </span>
@@ -967,24 +1158,44 @@ function ProblemEditorInner() {
                     <th>Loại</th>
                     <th>Các bảng</th>
                     <th className="num">Số bộ dữ liệu</th>
+                    <th>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {environments.map((env) => (
-                    <tr key={env.id}>
-                      <td className="mono">{env.slug}</td>
-                      <td>{env.name}</td>
-                      <td className="small muted">
-                        {env.is_custom
-                          ? 'Tùy chỉnh (custom_)'
-                          : env.is_bank
-                            ? 'Ngân hàng đề (chỉ đọc)'
-                            : 'Mẫu hệ thống'}
-                      </td>
-                      <td className="mono small">{env.allowed_tables.join(', ')}</td>
-                      <td className="num">{env.dataset_count}</td>
-                    </tr>
-                  ))}
+                  {environments.map((env) => {
+                    const canEditEnv =
+                      Boolean(env.is_custom) &&
+                      (role === 'admin' || env.created_by === sessionUserId);
+                    return (
+                      <tr key={env.id}>
+                        <td className="mono">{env.slug}</td>
+                        <td>{env.name}</td>
+                        <td className="small muted">
+                          {env.is_custom
+                            ? 'Tùy chỉnh (custom_)'
+                            : env.is_bank
+                              ? 'Ngân hàng đề (chỉ đọc)'
+                              : 'Mẫu hệ thống'}
+                        </td>
+                        <td className="mono small">{env.allowed_tables.join(', ')}</td>
+                        <td className="num">{env.dataset_count}</td>
+                        <td>
+                          {canEditEnv ? (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={loadingEnvEdit}
+                              onClick={() => handleLoadEnvForEdit(env.slug)}
+                            >
+                              <Pencil /> Sửa
+                            </button>
+                          ) : (
+                            <span className="small muted">Chỉ xem</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -992,8 +1203,19 @@ function ProblemEditorInner() {
 
           <div className="card">
             <div className="card-head">
-              <h2>Tạo mới / Cập nhật môi trường CSDL tùy chỉnh</h2>
-              <span className="muted small">Chuẩn T-SQL (không ghi dbo. / USE / CREATE DATABASE)</span>
+              <h2>
+                {editingEnvSlug
+                  ? `Chỉnh sửa môi trường: ${editingEnvSlug}`
+                  : 'Tạo mới môi trường CSDL tùy chỉnh'}
+              </h2>
+              <div style={{ display: 'flex', gap: '.5rem', alignItems: 'center' }}>
+                <span className="muted small">Chuẩn T-SQL (không ghi dbo. / USE / CREATE DATABASE)</span>
+                {editingEnvSlug && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={resetEnvForm}>
+                    <Plus /> Tạo môi trường mới
+                  </button>
+                )}
+              </div>
             </div>
             <div className="card-body">
               <form className="form" onSubmit={handleSaveEnv}>
@@ -1007,6 +1229,7 @@ function ProblemEditorInner() {
                       id="env_slug"
                       className="mono"
                       value={envSlug}
+                      readOnly={Boolean(editingEnvSlug)}
                       onChange={(e) => setEnvSlug(slugify(e.target.value))}
                       maxLength={40}
                       placeholder="qlkh-custom"
@@ -1136,12 +1359,51 @@ function ProblemEditorInner() {
 
                 <div className="form-actions">
                   <button type="submit" className="btn btn-primary" disabled={savingEnv}>
-                    <Save /> {savingEnv ? 'Đang lưu môi trường…' : 'Lưu môi trường'}
+                    <Save />{' '}
+                    {savingEnv
+                      ? 'Đang lưu môi trường…'
+                      : editingEnvSlug
+                        ? 'Cập nhật môi trường'
+                        : 'Lưu môi trường'}
                   </button>
                 </div>
               </form>
             </div>
           </div>
+
+          {envAffectedProblems.length > 0 && (
+            <div className="card">
+              <div className="card-head">
+                <h2>Kiểm tra các đề đang dùng môi trường này</h2>
+              </div>
+              <div className="table-scroll">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Mã đề</th>
+                      <th>Tiêu đề</th>
+                      <th>Trạng thái</th>
+                      <th>Chi tiết</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {envAffectedProblems.map((p) => (
+                      <tr key={p.slug}>
+                        <td className="mono">{p.code}</td>
+                        <td>{p.title}</td>
+                        <td>
+                          <span className={`badge ${p.ok ? 'badge-ok' : 'badge-bad'}`}>
+                            {p.ok ? 'Hợp lệ' : 'Bị lỗi'}
+                          </span>
+                        </td>
+                        <td className="small">{p.error ?? '–'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>
