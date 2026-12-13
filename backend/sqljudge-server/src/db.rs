@@ -27,6 +27,18 @@ const DATASET_FK_SQL: &str =
     include_str!("../../../migrations/0004_dataset_fk_on_delete_set_null.sql");
 const EDITOR_ENV_SOURCES_SQL: &str =
     include_str!("../../../migrations/0005_environment_editor_sources.sql");
+const USER_IDENTITY_UNIQUENESS_SQL: &str =
+    include_str!("../../../migrations/0006_user_identity_uniqueness.sql");
+const ER_PROBLEMS_SQL: &str = include_str!("../../../migrations/0007_er_problems.sql");
+const SUBMISSION_LEASES_SQL: &str = include_str!("../../../migrations/0008_submission_leases.sql");
+
+#[derive(Debug)]
+pub enum CreateUserError {
+    UsernameTaken,
+    EmailTaken,
+    StudentCodeTaken,
+    Database(String),
+}
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -306,7 +318,7 @@ impl Database {
         Ok(Self { pool })
     }
 
-    async fn client(&self) -> Result<deadpool_postgres::Client, String> {
+    pub(crate) async fn client(&self) -> Result<deadpool_postgres::Client, String> {
         self.pool
             .get()
             .await
@@ -375,6 +387,18 @@ impl Database {
             .batch_execute(EDITOR_ENV_SOURCES_SQL)
             .await
             .map_err(|e| format!("Failed to apply editor_env_sources migration: {e}"))?;
+        client
+            .batch_execute(USER_IDENTITY_UNIQUENESS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply user identity uniqueness migration (resolve existing case-insensitive duplicates): {e}"))?;
+        client
+            .batch_execute(ER_PROBLEMS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply ER problems migration: {e}"))?;
+        client
+            .batch_execute(SUBMISSION_LEASES_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply submission leases migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -1175,8 +1199,8 @@ impl Database {
         password_hash: &str,
         full_name: &str,
         student_code: Option<&str>,
-    ) -> Result<UserRecord, String> {
-        let client = self.client().await?;
+    ) -> Result<UserRecord, CreateUserError> {
+        let client = self.client().await.map_err(CreateUserError::Database)?;
         let row = client
             .query_one(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role)
@@ -1187,7 +1211,19 @@ impl Database {
                 &[&username, &email, &student_code, &full_name, &password_hash],
             )
             .await
-            .map_err(|e| format!("Failed to create user '{username}': {e}"))?;
+            .map_err(|e| {
+                if let Some(db_error) = e.as_db_error() {
+                    if db_error.code() == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+                        match db_error.constraint() {
+                            Some("users_username_key" | "users_username_lower_unique") => return CreateUserError::UsernameTaken,
+                            Some("users_email_key" | "users_email_lower_unique") => return CreateUserError::EmailTaken,
+                            Some("users_student_code_key") => return CreateUserError::StudentCodeTaken,
+                            _ => {}
+                        }
+                    }
+                }
+                CreateUserError::Database(format!("Failed to create user: {e}"))
+            })?;
 
         Ok(row_to_user(&row))
     }
@@ -2447,6 +2483,45 @@ impl Database {
     // -------------------------------------------------------------------------
     // Submissions & Testcase Logs
     // -------------------------------------------------------------------------
+    /// Claims a queued or expired submission. The generation is a fencing token.
+    pub async fn claim_submission(&self, id: Option<i64>) -> Result<Option<(i64, i64)>, String> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(|e| format!("Failed to begin claim: {e}"))?;
+        let row = tx.query_opt(
+            "UPDATE submissions SET verdict = 'Judging',
+                 judge_generation = judge_generation + 1,
+                 judge_lease_until = clock_timestamp() + interval '60 seconds'
+             WHERE id = (
+                 SELECT id FROM submissions
+                 WHERE ($1::bigint IS NULL OR id = $1)
+                   AND (verdict = 'Pending' OR (verdict = 'Judging'
+                        AND (judge_lease_until IS NULL OR judge_lease_until <= clock_timestamp())))
+                 ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
+             )
+             RETURNING id, judge_generation",
+            &[&id],
+        ).await.map_err(|e| format!("Failed to claim submission: {e}"))?;
+        let claim = row.map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)));
+        if let Some((submission_id, _)) = claim {
+            tx.execute("DELETE FROM submission_test_results WHERE submission_id = $1", &[&submission_id])
+                .await.map_err(|e| format!("Failed to clear interrupted test results: {e}"))?;
+        }
+        tx.commit().await.map_err(|e| format!("Failed to commit claim: {e}"))?;
+        Ok(claim)
+    }
+
+    /// Extends only a still-live claim; an expired worker may never revive itself.
+    pub async fn renew_submission_claim(&self, id: i64, generation: i64) -> Result<bool, String> {
+        let client = self.client().await?;
+        let updated = client.execute(
+            "UPDATE submissions SET judge_lease_until = clock_timestamp() + interval '60 seconds'
+             WHERE id = $1 AND verdict = 'Judging' AND judge_generation = $2
+               AND judge_lease_until > clock_timestamp()",
+            &[&id, &generation],
+        ).await.map_err(|e| format!("Failed to renew submission claim: {e}"))?;
+        Ok(updated == 1)
+    }
+
 
     #[allow(clippy::too_many_arguments)]
     pub async fn create_submission(
@@ -2489,18 +2564,28 @@ impl Database {
     pub async fn insert_submission_test_result(
         &self,
         submission_id: i64,
+        generation: i64,
         dataset_id: i64,
         verdict: Verdict,
         execution_time_ms: u64,
         actual_row_count: Option<usize>,
         score_awarded: i32,
-    ) -> Result<(), String> {
-        let client = self.client().await?;
+    ) -> Result<bool, String> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(|e| format!("Failed to begin test result transaction: {e}"))?;
+        let owned = tx.query_opt(
+            "SELECT id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+             AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
+            &[&submission_id, &generation],
+        ).await.map_err(|e| format!("Failed to check submission claim: {e}"))?;
+        if owned.is_none() {
+            return Ok(false);
+        }
         let v_str = verdict_to_str(verdict);
         let exec_i32 = i32::try_from(execution_time_ms).unwrap_or(i32::MAX);
         let rows_i32 = actual_row_count.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
 
-        client
+        tx
             .execute(
                 "INSERT INTO submission_test_results (submission_id, dataset_id, verdict, execution_time_ms, actual_row_count, score_awarded)
                  VALUES ($1, $2, $3::text::submission_verdict, $4, $5, $6)
@@ -2521,13 +2606,15 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to store submission_test_result: {e}"))?;
 
-        Ok(())
+        tx.commit().await.map_err(|e| format!("Failed to commit test result: {e}"))?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn update_submission_verdict(
         &self,
         submission_id: i64,
+        generation: i64,
         verdict: Verdict,
         score: i32,
         passed_test_count: usize,
@@ -2538,12 +2625,24 @@ impl Database {
         diff_payload: Option<&ResultSetDiff>,
         problem_id: i64,
         user_id: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut client = self.client().await?;
         let tx = client
             .transaction()
             .await
             .map_err(|e| format!("Failed to begin update_submission_verdict tx: {e}"))?;
+        let owned = tx.query_opt(
+            "SELECT contest_id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+             AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
+            &[&submission_id, &generation],
+        ).await.map_err(|e| format!("Failed to check submission claim: {e}"))?;
+        if owned.is_none() {
+            return Ok(false);
+        }
+        let contest_id: Option<i64> = owned.and_then(|row| row.get(0));
+        // Serialize accepted-count checks for simultaneous submissions by the same user.
+        tx.query_one("SELECT id FROM users WHERE id = $1 FOR UPDATE", &[&user_id])
+            .await.map_err(|e| format!("Failed to lock submitting user: {e}"))?;
 
         let v_str = verdict_to_str(verdict);
         let passed_i32 = i32::try_from(passed_test_count).unwrap_or(i32::MAX);
@@ -2576,7 +2675,7 @@ impl Database {
                  failed_dataset_id = $6,
                  error_message = $7,
                  diff_payload = $8,
-                 judged_at = NOW()
+                 judged_at = NOW(), judge_lease_until = NULL
              WHERE id = $9",
             &[
                 &v_str,
@@ -2593,33 +2692,38 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to update submission verdict: {e}"))?;
 
-        let ac_inc: i32 = i32::from(verdict == Verdict::Accepted);
-        tx.execute(
-            "UPDATE problems
-             SET submission_count = submission_count + 1,
-                 accepted_count = accepted_count + $1
-             WHERE id = $2",
-            &[&ac_inc, &problem_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to update problem counters: {e}"))?;
+        if verdict != Verdict::SystemError {
+            let ac_inc: i32 = i32::from(verdict == Verdict::Accepted);
+            tx.execute(
+                "UPDATE problems
+                 SET submission_count = submission_count + 1,
+                     accepted_count = accepted_count + $1
+                 WHERE id = $2",
+                &[&ac_inc, &problem_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to update problem counters: {e}"))?;
 
-        let solved_inc: i32 = i32::from(is_first_ac_for_user);
-        tx.execute(
-            "UPDATE users
-             SET submission_count = submission_count + 1,
-                 solved_count = solved_count + $1
-             WHERE id = $2",
-            &[&solved_inc, &user_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to update user counters: {e}"))?;
+            let solved_inc: i32 = i32::from(is_first_ac_for_user);
+            tx.execute(
+                "UPDATE users
+                 SET submission_count = submission_count + 1,
+                     solved_count = solved_count + $1
+                 WHERE id = $2",
+                &[&solved_inc, &user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to update user counters: {e}"))?;
+        }
+        if let Some(contest_id) = contest_id {
+            Self::recompute_contest_standing_tx(&tx, contest_id, user_id).await?;
+        }
 
         tx.commit()
             .await
             .map_err(|e| format!("Failed to commit submission verdict update: {e}"))?;
 
-        Ok(())
+        Ok(true)
     }
 
     fn row_to_submission(r: &Row) -> Option<SubmissionRecord> {
@@ -2962,6 +3066,18 @@ impl Database {
             .transaction()
             .await
             .map_err(|e| format!("Failed to start contest standing tx: {e}"))?;
+        Self::recompute_contest_standing_tx(&tx, contest_id, user_id).await?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit contest standing update: {e}"))?;
+        Ok(())
+    }
+
+    async fn recompute_contest_standing_tx(
+        tx: &tokio_postgres::Transaction<'_>,
+        contest_id: i64,
+        user_id: i64,
+    ) -> Result<(), String> {
 
         // Serialise recomputes of the same row (two verdicts of one student
         // can finish at the same time).
@@ -3057,9 +3173,6 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to upsert contest_standings: {e}"))?;
 
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit contest standing update: {e}"))?;
         Ok(())
     }
 
@@ -3806,5 +3919,106 @@ impl Database {
         }
 
         Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+mod submission_recovery_tests {
+    use super::*;
+
+    /// Requires an isolated PostgreSQL database supplied in TEST_DATABASE_URL.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database"]
+    async fn pending_and_expired_claims_are_recovered_and_old_workers_are_fenced() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let db = Database::connect(&url).expect("database configuration");
+        db.ensure_schema_and_seed("recovery-test-password")
+            .await.expect("schema");
+        let client = db.client().await.expect("fixture connection");
+        let suffix: String = client.query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
+            .await.expect("unique suffix").get(0);
+        let username = format!("recovery_{suffix}");
+        let email = format!("{suffix}@recovery.test");
+        let user: i64 = client.query_one(
+            "INSERT INTO users (username, email, full_name, password_hash)
+             VALUES ($1, $2, 'Recovery test', 'unused') RETURNING id",
+            &[&username, &email],
+        ).await.expect("fixture user").get(0);
+        let env_slug = format!("recovery-{suffix}");
+        let environment: i64 = client.query_one(
+            "INSERT INTO db_environments (slug, name, allowed_tables)
+             VALUES ($1, 'Recovery test', '{}') RETURNING id", &[&env_slug],
+        ).await.expect("fixture environment").get(0);
+        let code = &suffix[..30];
+        let problem: i64 = client.query_one(
+            "INSERT INTO problems (code, slug, title, environment_id, statement_md, solution_queries)
+             VALUES ($1, $2, 'Recovery test', $3, '', '{}') RETURNING id",
+            &[&code, &env_slug, &environment],
+        ).await.expect("fixture problem").get(0);
+        let dataset: i64 = client.query_one(
+            "INSERT INTO environment_datasets
+             (environment_id, dialect, dataset_name, schema_namespace, ddl_script, seed_script)
+             VALUES ($1, 'sqlite', 'Recovery test', $2, '', '') RETURNING id",
+            &[&environment, &env_slug],
+        ).await.expect("fixture dataset").get(0);
+        let contest: i64 = client.query_one(
+            "INSERT INTO contests (slug, title, start_time, end_time)
+             VALUES ($1, 'Recovery test', now() - interval '1 hour', now() + interval '1 hour')
+             RETURNING id", &[&env_slug],
+        ).await.expect("fixture contest").get(0);
+        client.execute(
+            "INSERT INTO contest_problems (contest_id, problem_id, display_label)
+             VALUES ($1, $2, 'A')", &[&contest, &problem],
+        ).await.expect("fixture contest problem");
+        let submission = db.create_submission(user, problem, Some(contest), Dialect::Sqlite, "SELECT 1", 0, 1, None)
+            .await.expect("pending submission");
+
+        // Competing instances may discover a row before its in-memory dispatch.
+        let (left, right) = tokio::join!(db.claim_submission(None), db.claim_submission(Some(submission)));
+        let left = left.expect("left claim");
+        let right = right.expect("right claim");
+        assert_ne!(left.is_some(), right.is_some());
+        let old = left.or(right).expect("one winner").1;
+        assert!(db.renew_submission_claim(submission, old).await.expect("renew"));
+        assert!(db.insert_submission_test_result(submission, old, dataset, Verdict::WrongAnswer, 1, None, 0)
+            .await.expect("initial test result"));
+
+        // Advance database time deterministically without sleeping.
+        client.execute("UPDATE submissions SET judge_lease_until = clock_timestamp() - interval '1 second' WHERE id = $1", &[&submission])
+            .await.expect("expire claim");
+        assert!(!db.renew_submission_claim(submission, old).await.expect("expired renewal"));
+        let new = db.claim_submission(Some(submission)).await.expect("recovery claim").expect("recovered").1;
+        assert!(new > old);
+        assert!(!db.insert_submission_test_result(submission, old, dataset, Verdict::Accepted, 1, None, 100)
+            .await.expect("stale test result"));
+        assert!(!db.update_submission_verdict(submission, old, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
+            .await.expect("stale verdict"));
+        let count: i64 = client.query_one("SELECT count(*) FROM submission_test_results WHERE submission_id = $1", &[&submission])
+            .await.expect("result count").get(0);
+        assert_eq!(count, 0);
+        assert!(db.insert_submission_test_result(submission, new, dataset, Verdict::Accepted, 1, None, 100)
+            .await.expect("recovered test result"));
+        assert!(db.update_submission_verdict(submission, new, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
+            .await.expect("recovered verdict"));
+        assert!(!db.update_submission_verdict(submission, new, Verdict::Accepted, 100, 1, 1, None, None, None, None, problem, user)
+            .await.expect("duplicate verdict"));
+        let row = client.query_one(
+            "SELECT s.verdict::text, p.submission_count, p.accepted_count, u.submission_count, u.solved_count
+             FROM submissions s JOIN problems p ON p.id = s.problem_id JOIN users u ON u.id = s.user_id
+             WHERE s.id = $1", &[&submission],
+        ).await.expect("final state");
+        assert_eq!(row.get::<_, String>(0), "Accepted");
+        for index in 1..5 {
+            assert_eq!(row.get::<_, i32>(index), 1);
+        }
+        let standing_count: i64 = client.query_one(
+            "SELECT count(*) FROM contest_standings WHERE contest_id = $1 AND user_id = $2",
+            &[&contest, &user],
+        ).await.expect("contest standing").get(0);
+        assert_eq!(standing_count, 1);
+        client.execute("DELETE FROM contests WHERE id = $1", &[&contest]).await.expect("delete contest");
+        client.execute("DELETE FROM users WHERE id = $1", &[&user]).await.expect("delete user");
+        client.execute("DELETE FROM problems WHERE id = $1", &[&problem]).await.expect("delete problem");
+        client.execute("DELETE FROM db_environments WHERE id = $1", &[&environment]).await.expect("delete environment");
     }
 }

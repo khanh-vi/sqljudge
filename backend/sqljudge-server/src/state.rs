@@ -39,6 +39,7 @@ pub struct SubmissionEvent {
     pub verdict: Verdict,
     pub current_dataset: usize,
     pub total_datasets: usize,
+    pub score: Option<i32>,
     pub output: Option<VerificationOutput>,
     pub diff: Option<ResultSetDiff>,
     pub message: Option<String>,
@@ -87,6 +88,8 @@ pub struct AppState {
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
     pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
     pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
+    pub er_problems: Arc<RwLock<HashMap<String, crate::er_problems::ErProblem>>>,
+    pub er_attempts: Arc<RwLock<HashSet<(i64, String)>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
@@ -135,6 +138,8 @@ impl AppState {
             problems: Arc::new(RwLock::new(HashMap::new())),
             problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
             bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
+            er_problems: Arc::new(RwLock::new(HashMap::new())),
+            er_attempts: Arc::new(RwLock::new(HashSet::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
             class_members: Arc::new(RwLock::new(HashSet::new())),
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
@@ -373,9 +378,9 @@ impl AppState {
         problem: &ProblemSpec,
         ds: &ProblemDatasetRecord,
         runtime_namespace: &str,
-    ) -> DatasetSpec {
+    ) -> Result<DatasetSpec, fulgor_core::FulgorError> {
         let scripts = DatasetScripts::new(&ds.ddl_script, &ds.seed_script);
-        let ref_key = RefKey::new(problem.id, ds.dialect, ds.id, &scripts);
+        let ref_key = RefKey::new(problem, ds.dialect, ds.id, &scripts);
 
         let cached_ref = {
             let cache = read_lock(&self.reference_cache);
@@ -383,36 +388,19 @@ impl AppState {
         };
 
         let ref_output = match cached_ref {
-            Some(ro) => Some(ro),
+            Some(ro) => ro,
             None => {
-                if problem.solution_query_for(ds.dialect).is_some() {
-                    match fulgor_judge::generate_reference(
-                        problem,
-                        ds.dialect,
-                        &scripts,
-                        ds.id,
-                        &self.endpoints,
-                    )
-                    .await
-                    {
-                        Ok(ro) => {
-                            let mut cache = write_lock(&self.reference_cache);
-                            cache.insert(ref_key, ro.clone());
-                            Some(ro)
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                "Failed to generate reference for problem {} dataset {}: {}",
-                                problem.id,
-                                ds.id,
-                                err
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                }
+                let ro = fulgor_judge::generate_reference(
+                    problem,
+                    ds.dialect,
+                    &scripts,
+                    ds.id,
+                    &self.endpoints,
+                )
+                .await?;
+                let mut cache = write_lock(&self.reference_cache);
+                cache.insert(ref_key, ro.clone());
+                ro
             }
         };
 
@@ -432,14 +420,12 @@ impl AppState {
             expected_preview: None,
         };
 
-        if let Some(ro) = ref_output {
-            spec.expected_columns = ro.columns;
-            spec.expected_row_count = ro.row_count;
-            spec.expected_hashes = ro.hashes;
-            spec.expected_preview = ro.preview;
-        }
+        spec.expected_columns = ref_output.columns;
+        spec.expected_row_count = ref_output.row_count;
+        spec.expected_hashes = ref_output.hashes;
+        spec.expected_preview = ref_output.preview;
 
-        spec
+        Ok(spec)
     }
 
     /// Rebuilds one contestant's standing row from all of their contest
@@ -1165,4 +1151,43 @@ fn default_seed_password() -> String {
 #[cfg(not(debug_assertions))]
 fn default_seed_password() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reference_errors_are_not_replaced_with_empty_results_or_stale_cache() {
+        let (jobs, _) = flume::bounded(1);
+        let (events, _) = broadcast::channel(1);
+        let state = AppState::new(jobs, events);
+        let mut problem = ProblemSpec::default();
+        problem.allowed_tables = vec!["Employees".to_string()];
+        problem.solution_queries.insert(
+            "default".to_string(),
+            "SELECT id FROM Employees WHERE id < 0".to_string(),
+        );
+        let dataset = ProblemDatasetRecord {
+            id: 1,
+            environment_id: 1,
+            dialect: Dialect::Sqlite,
+            dataset_name: "test".to_string(),
+            schema_namespace: "test".to_string(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "CREATE TABLE Employees (id INT);".to_string(),
+            seed_script: "INSERT INTO Employees VALUES (1);".to_string(),
+        };
+
+        let valid = state.prepare_dataset_spec(&problem, &dataset, "test").await;
+        assert!(valid.is_ok());
+        assert_eq!(valid.ok().map(|spec| spec.expected_row_count), Some(0));
+
+        problem.solution_queries.insert(
+            "default".to_string(),
+            "SELECT missing FROM Employees".to_string(),
+        );
+        assert!(state.prepare_dataset_spec(&problem, &dataset, "test").await.is_err());
+    }
 }

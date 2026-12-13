@@ -6,6 +6,8 @@ pub mod auth;
 pub mod db;
 pub mod diff_builder;
 pub mod errors;
+pub mod er_grader;
+pub mod er_problems;
 pub mod fixtures;
 pub mod models;
 pub mod plagiarism;
@@ -177,6 +179,11 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::classes::export_class_gradebook),
         )
         // Problem Bank, Schemas & Workspace
+        .route("/api/v1/er-problems", get(er_problems::list))
+        .route("/api/v1/er-problems/:slug", get(er_problems::detail))
+        .route("/api/v1/er-problems/:slug/grade", post(er_problems::grade))
+        .route("/api/v1/er-problems/:slug/key", get(er_problems::key))
+        .route("/api/v1/subadmin/er-problems", post(er_problems::create))
         .route("/api/v1/tags", get(routes::problem_editor::list_tags))
         .route(
             "/api/v1/environments",

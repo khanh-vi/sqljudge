@@ -36,6 +36,84 @@ fn setup_test_app() -> axum::Router {
 }
 
 #[tokio::test]
+async fn registration_validates_fields_and_reports_identity_conflicts() {
+    let app = setup_test_app();
+    let register = |payload: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let valid = serde_json::json!({
+        "username": "new.student",
+        "email": "Student@example.com",
+        "password": "password",
+        "full_name": "Student Name",
+        "student_code": "S123"
+    });
+    for (field, value) in [
+        ("username", serde_json::json!("ab")),
+        ("username", serde_json::json!("bad name")),
+        ("username", serde_json::json!("a".repeat(51))),
+        ("email", serde_json::json!("bad@example")),
+        ("email", serde_json::json!(format!("{}@example.com", "a".repeat(110)))),
+        ("full_name", serde_json::json!("  ")),
+        ("full_name", serde_json::json!("a".repeat(121))),
+        ("student_code", serde_json::json!("a".repeat(31))),
+    ] {
+        let mut payload = valid.clone();
+        payload[field] = value;
+        assert_eq!(register(payload).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(register(valid.clone()).await.unwrap().status(), StatusCode::OK);
+    for (field, value, code) in [
+        ("username", "NEW.STUDENT", "USERNAME_ALREADY_EXISTS"),
+        ("email", "student@EXAMPLE.COM", "EMAIL_ALREADY_EXISTS"),
+        ("student_code", "S123", "STUDENT_CODE_ALREADY_EXISTS"),
+    ] {
+        let mut payload = valid.clone();
+        payload["username"] = serde_json::json!("another.student");
+        payload["email"] = serde_json::json!("another@example.com");
+        payload["student_code"] = serde_json::json!("S456");
+        payload[field] = serde_json::json!(value);
+        let response = register(payload).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], code);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_registration_only_creates_one_user_for_an_email() {
+    let app = setup_test_app();
+    let request = |username: &str, email: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/register")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({
+                "username": username,
+                "email": email,
+                "password": "password",
+                "full_name": "Student Name"
+            }).to_string()))
+            .unwrap()
+    };
+    let (first, second) = tokio::join!(
+        app.clone().oneshot(request("student.one", "race@example.com")),
+        app.oneshot(request("student.two", "RACE@example.com"))
+    );
+    let statuses = [first.unwrap().status(), second.unwrap().status()];
+    assert!(statuses.contains(&StatusCode::OK));
+    assert!(statuses.contains(&StatusCode::CONFLICT));
+}
+
+#[tokio::test]
 async fn test_health_check() {
     let app = setup_test_app();
     let response = app

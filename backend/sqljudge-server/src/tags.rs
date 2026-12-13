@@ -64,6 +64,18 @@ const TOPICS: &[Topic] = &[
         color_hex: "#DC2626",
         aliases: &["insert", "update", "delete", "dml"],
     },
+    Topic {
+        slug: "set-ops",
+        name: "Set Operations",
+        color_hex: "#059669",
+        aliases: &["set-ops", "except", "intersect", "union"],
+    },
+    Topic {
+        slug: "dai-so-quan-he",
+        name: "Relational Algebra",
+        color_hex: "#9333EA",
+        aliases: &["dai-so-quan-he"],
+    },
 ];
 
 /// Gộp tag của một đề về danh mục chủ đề, bỏ trùng, xếp theo thứ tự danh mục.
@@ -170,10 +182,27 @@ mod tests {
     }
 
     #[test]
+    fn set_operations_and_relational_algebra_count_as_topics() {
+        let out = canonical_tags(&[
+            tag("dai-so-quan-he"),
+            tag("except"),
+            tag("intersect"),
+            tag("union"),
+        ]);
+        let slugs: Vec<&str> = out.iter().map(|t| t.slug.as_str()).collect();
+        assert_eq!(slugs, ["set-ops", "dai-so-quan-he"]);
+        assert!(slugs.iter().all(|slug| topic_position(slug).is_some()));
+    }
+
+    #[test]
     fn canonical_slug_validates_aliases_and_rejects_freeform() {
         assert_eq!(canonical_slug("date-time"), Some("date"));
         assert_eq!(canonical_slug("division"), Some("division"));
         assert_eq!(canonical_slug("SELECT"), Some("select"));
+        assert_eq!(canonical_slug("except"), Some("set-ops"));
+        assert_eq!(canonical_slug("intersect"), Some("set-ops"));
+        assert_eq!(canonical_slug("union"), Some("set-ops"));
+        assert_eq!(canonical_slug("dai-so-quan-he"), Some("dai-so-quan-he"));
         assert_eq!(canonical_slug("Tag Tu Do!!"), None);
     }
 }

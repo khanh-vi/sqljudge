@@ -422,6 +422,8 @@ pub async fn stream_submission_verdicts(
     State(state): State<AppState>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<serde_json::Value>)>
 {
+    let mut rx = state.event_broadcaster.subscribe();
+
     let rec = if let Some(ref db) = state.db {
         db.get_submission_by_id(id).await.map_err(|e| {
             (
@@ -454,14 +456,13 @@ pub async fn stream_submission_verdicts(
         ));
     }
 
-    let mut rx = state.event_broadcaster.subscribe();
-
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
             verdict: sub.verdict,
             current_dataset: sub.passed_test_count,
             total_datasets: sub.total_test_count,
+            score: Some(sub.score),
             output: None,
             diff: sub.diff_payload,
             message: sub.error_message,

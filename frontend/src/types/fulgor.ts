@@ -392,6 +392,7 @@ export interface SubmissionProgressEvent {
   verdict: SubmissionVerdict;
   current_dataset: number;
   total_datasets: number;
+  score?: number | null;
   message?: string;
   diff?: ResultSetDiff;
 }

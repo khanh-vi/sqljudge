@@ -49,6 +49,16 @@ import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
 import { getApiBaseUrl, getAuthSession, getAuthToken } from './auth-session';
+import { gradeEr, parseEr, type ErGrade, type ErModel } from '../lib/er';
+
+export interface ErProblem {
+  slug: string;
+  code: string;
+  title: string;
+  difficulty: string;
+  tags: string[];
+  statement: string;
+}
 
 export class ApiHttpError extends Error {
   status: number;
@@ -63,6 +73,10 @@ export class ApiHttpError extends Error {
 }
 
 export interface DataProvider {
+  getErProblems(): Promise<ErProblem[]>;
+  gradeErProblem(slug: string, model: ErModel): Promise<ErGrade>;
+  getErProblemKey(slug: string): Promise<string>;
+
   getProblems(filters?: {
     difficulty?: string;
     dialect?: string;
@@ -171,6 +185,35 @@ export interface DataProvider {
 // ---------------------------------------------------------------------------
 export class MockDataProvider implements DataProvider {
   private submissionsHistory: Submission[] = [...mockSubmissions];
+  private erAttempts = new Set<string>();
+
+  // The mock-only chunk contains answer keys and must not be included in live builds.
+  async getErProblems(): Promise<ErProblem[]> {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
+    const { ER_EXERCISES } = await import('../lib/er-exercises');
+    return ER_EXERCISES.map(({ slug, code, title, statement }) => ({ slug, code, title, statement, difficulty: 'medium', tags: ['ER'] }));
+  }
+
+  // Keep mock answers in a separate chunk excluded from live builds.
+  async gradeErProblem(slug: string, model: ErModel): Promise<ErGrade> {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
+    const { ER_EXERCISES } = await import('../lib/er-exercises');
+    const exercise = ER_EXERCISES.find((item) => item.slug === slug);
+    if (!exercise) throw new Error('ER problem not found');
+    const result = gradeEr(model, parseEr(exercise.key));
+    this.erAttempts.add(slug);
+    return result;
+  }
+
+  // Keep mock answers in a separate chunk excluded from live builds.
+  async getErProblemKey(slug: string): Promise<string> {
+    if (process.env.NEXT_PUBLIC_API_MODE === 'live') throw new Error('Mock ER data is unavailable in live mode');
+    if (!this.erAttempts.has(slug)) throw new Error('Grade a diagram before viewing the answer');
+    const { ER_EXERCISES } = await import('../lib/er-exercises');
+    const exercise = ER_EXERCISES.find((item) => item.slug === slug);
+    if (!exercise) throw new Error('ER problem not found');
+    return exercise.key;
+  }
 
   async getProblems(filters?: {
     difficulty?: string;
@@ -304,6 +347,7 @@ export class MockDataProvider implements DataProvider {
             verdict: step.verdict,
             current_dataset: step.current,
             total_datasets: step.total,
+            score: step.verdict === 'Judging' ? null : Math.round((step.current / step.total) * 100),
             diff: step.diff,
           });
 
@@ -931,6 +975,26 @@ export class MockDataProvider implements DataProvider {
 // ---------------------------------------------------------------------------
 export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
+  async getErProblems(): Promise<ErProblem[]> {
+    const res = await fetch(`${this.baseUrl}/api/v1/er-problems`);
+    if (!res.ok) throw await this.extractError(res, 'Could not load ER problems');
+    return res.json();
+  }
+
+  async gradeErProblem(slug: string, model: ErModel): Promise<ErGrade> {
+    const res = await fetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/grade`, {
+      method: 'POST', headers: this.authHeaders(true), body: JSON.stringify(model),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Could not grade ER diagram');
+    return res.json();
+  }
+
+  async getErProblemKey(slug: string): Promise<string> {
+    const res = await fetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/key`, { headers: this.authHeaders() });
+    if (!res.ok) throw await this.extractError(res, 'Could not load ER answer');
+    const result: { key: string } = await res.json();
+    return result.key;
+  }
 
   constructor(baseUrl = getApiBaseUrl()) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
@@ -1159,24 +1223,99 @@ export class AxumApiDataProvider implements DataProvider {
     onProgress: (event: SubmissionProgressEvent) => void
   ): () => void {
     if (typeof window === 'undefined') return () => {};
-    const token = getAuthToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const es = new EventSource(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream${qs}`);
-
-    es.onmessage = (e) => {
-      try {
-        const parsed = JSON.parse(e.data) as SubmissionProgressEvent;
-        onProgress(parsed);
-      } catch (err) {
-        console.error('SSE parsing error', err);
+    const controller = new AbortController();
+    const streamController = new AbortController();
+    let stopped = false;
+    let polling = false;
+    let timer: number | undefined;
+    const stop = () => {
+      stopped = true;
+      controller.abort();
+      streamController.abort();
+      clearTimeout(timer);
+    };
+    const deliver = (event: SubmissionProgressEvent) => {
+      if (stopped) return;
+      if (event.verdict !== 'Pending' && event.verdict !== 'Judging' && event.score == null) {
+        startPolling();
+        return;
       }
+      onProgress(event);
+      if (event.verdict !== 'Pending' && event.verdict !== 'Judging') stop();
     };
-
-    es.onerror = () => {
-      es.close();
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const response = await fetch(`${this.baseUrl}/api/v1/submissions/${submissionId}`, {
+          headers: this.authHeaders(),
+          signal: controller.signal,
+        });
+        if (response.ok) {
+          const sub = await response.json() as Submission;
+          deliver({
+            submission_id: sub.id,
+            verdict: sub.verdict,
+            current_dataset: sub.passed_test_count,
+            total_datasets: sub.total_test_count,
+            score: sub.score,
+            diff: sub.diff_payload,
+            message: sub.error_message,
+          });
+        }
+      } catch {
+        // Retry transient network failures until unsubscribed.
+      }
+      if (!stopped) timer = window.setTimeout(poll, 2500);
     };
-
-    return () => es.close();
+    const startPolling = () => {
+      if (stopped || polling) return;
+      polling = true;
+      streamController.abort();
+      clearTimeout(timer);
+      void poll();
+    };
+    const resetTimeout = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(startPolling, 20000);
+    };
+    resetTimeout();
+    void (async () => {
+      try {
+        const response = await fetch(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream`, {
+          headers: this.authHeaders(),
+          signal: streamController.signal,
+        });
+        if (!response.ok || !response.body) throw new Error('Stream unavailable');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!stopped && !polling) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/);
+            buffer = buffer.slice(boundary + (separator?.[0].length ?? 2));
+            const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+            if (!data) continue;
+            try {
+              const event = JSON.parse(data) as SubmissionProgressEvent;
+              resetTimeout();
+              deliver(event);
+            } catch {
+              startPolling();
+            }
+          }
+        }
+      } catch {
+        // Polling also handles connection and stream failures.
+      }
+      startPolling();
+    })();
+    return stop;
   }
 
   async getContests(): Promise<Contest[]> {
