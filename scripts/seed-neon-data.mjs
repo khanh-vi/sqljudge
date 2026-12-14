@@ -26,11 +26,11 @@ try {
   if (parseInt(userCount.rows[0].count) === 0) {
     console.log('Seeding initial data into Neon...');
     await client.query(`
-      INSERT INTO users (username, email, full_name, organization, password_hash, role, rating, max_rating, solved_count)
+      INSERT INTO users (username, email, full_name, organization, password_hash, role, rating, max_rating)
       VALUES 
-      ('admin', 'admin@sqljudge.uit.edu.vn', 'Super Administrator', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakeadminhash$fake', 'admin', 2400, 2400, 50),
-      ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'Dr. Khanh Vi', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakeinstructorhash$fake', 'subadmin', 2100, 2100, 40),
-      ('student_baryuh', 'baryuh@student.uit.edu.vn', 'Nguyen Gia Huy', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakestudenthash$fake', 'member', 1650, 1680, 15);
+      ('admin', 'admin@sqljudge.uit.edu.vn', 'Super Administrator', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakeadminhash$fake', 'admin', 2400, 2400),
+      ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'Dr. Khanh Vi', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakeinstructorhash$fake', 'subadmin', 2100, 2100),
+      ('student_baryuh', 'baryuh@student.uit.edu.vn', 'Nguyen Gia Huy', 'University of Information Technology (UIT)', '$argon2id$v=19$m=19456,t=2,p=1$fakestudenthash$fake', 'member', 1650, 1680);
     `);
     console.log('✅ Seeded users into Neon!');
   }

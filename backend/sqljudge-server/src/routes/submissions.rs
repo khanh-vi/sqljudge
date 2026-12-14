@@ -45,6 +45,13 @@ pub struct ListSubmissionsQuery {
     pub mine: Option<bool>,
     /// Only submissions by this username (case-insensitive), e.g. for a profile page.
     pub user: Option<String>,
+    /// Only submissions for this problem slug (e.g. `qlbh-01-san-pham-trung-quoc`).
+    pub problem: Option<String>,
+    /// Only submissions inside this contest slug. When omitted alongside `problem`,
+    /// defaults to practice submissions (`contest_id IS NULL`) unless `practice_only=false`.
+    pub contest: Option<String>,
+    /// Explicit toggle for practice-only (`contest_id IS NULL`) filtering.
+    pub practice_only: Option<bool>,
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
@@ -341,6 +348,26 @@ pub async fn submit_solution(
             )
         })?;
 
+    let can_access = state
+        .can_access_problem(&problem_record, Some(&auth_user), payload.contest_id)
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+    if !can_access {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(
+                serde_json::json!({ "error_code": "PROBLEM_NOT_FOUND", "message": "Problem not found." }),
+            ),
+        ));
+    }
+
     if let Err(rejection) =
         crate::routes::problems::ensure_dialect_available(&state, &problem_record, dialect).await
     {
@@ -455,6 +482,8 @@ pub async fn stream_submission_verdicts(
     State(state): State<AppState>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, (StatusCode, Json<serde_json::Value>)>
 {
+    let mut rx = state.event_broadcaster.subscribe();
+
     let rec = if let Some(ref db) = state.db {
         db.get_submission_by_id(id).await.map_err(|e| {
             (
@@ -487,8 +516,6 @@ pub async fn stream_submission_verdicts(
         ));
     }
 
-    let mut rx = state.event_broadcaster.subscribe();
-
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
@@ -496,6 +523,7 @@ pub async fn stream_submission_verdicts(
             verdict: sub.verdict,
             current_dataset: sub.passed_test_count,
             total_datasets: sub.total_test_count,
+            score: Some(sub.score),
             output: None,
             diff: sub.diff_payload,
             message: sub.error_message,
@@ -546,22 +574,86 @@ pub async fn list_submissions(
         .as_deref()
         .map(str::trim)
         .filter(|u| !u.is_empty());
+    let problem_slug = query
+        .problem
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let contest_slug = query
+        .contest
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+
+    let only_problem_id = if let Some(slug) = problem_slug {
+        let found = state.load_problem_by_slug(slug).await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+        match found {
+            Some(prob) => Some(prob.id),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else {
+        None
+    };
+
+    let contest_filter = if let Some(c_slug) = contest_slug {
+        let contest_id = if let Some(ref db) = state.db {
+            db.get_contest_by_slug(c_slug)
+                .await
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+                    )
+                })?
+                .map(|c| c.id)
+        } else {
+            let contests = crate::state::read_lock(&state.contests);
+            contests.get(c_slug).map(|c| c.id)
+        };
+        match contest_id {
+            Some(cid) => crate::db::SubmissionContestFilter::Contest(cid),
+            None => return Ok(Json(Vec::new())),
+        }
+    } else if query.practice_only == Some(true)
+        || (only_problem_id.is_some() && query.practice_only != Some(false))
+    {
+        crate::db::SubmissionContestFilter::PracticeOnly
+    } else {
+        crate::db::SubmissionContestFilter::All
+    };
 
     let list = if let Some(ref db) = state.db {
-        db.list_submissions(limit as i64, only_user, only_username)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
-                )
-            })?
+        db.list_submissions(
+            limit as i64,
+            only_user,
+            only_username,
+            only_problem_id,
+            contest_filter,
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?
     } else {
         let subs = crate::state::read_lock(&state.submissions);
         let mut cloned: Vec<SubmissionRecord> = subs
             .iter()
             .filter(|s| only_user.is_none_or(|id| s.user_id == id))
             .filter(|s| only_username.is_none_or(|u| s.username.eq_ignore_ascii_case(u)))
+            .filter(|s| only_problem_id.is_none_or(|pid| s.problem_id == pid))
+            .filter(|s| match contest_filter {
+                crate::db::SubmissionContestFilter::All => true,
+                crate::db::SubmissionContestFilter::PracticeOnly => s.contest_id.is_none(),
+                crate::db::SubmissionContestFilter::Contest(cid) => s.contest_id == Some(cid),
+            })
             .cloned()
             .collect();
         cloned.sort_by_key(|s| std::cmp::Reverse(s.created_at));

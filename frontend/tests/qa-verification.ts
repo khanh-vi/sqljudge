@@ -4,7 +4,10 @@
  * A/B testing experimentation engine, and AST validation rules.
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { getDataProvider, MockDataProvider } from '../src/services/data-provider';
+import { parseEr, validateEr } from '../src/lib/er';
 import { quanLyGiaoVuSchema, northwindSchema } from '../src/fixtures/environments.fixture';
 import { mockProblems } from '../src/fixtures/problems.fixture';
 import { mockContests, mockIcpcStandings } from '../src/fixtures/contests.fixture';
@@ -16,6 +19,7 @@ import {
   trackExperimentEvent,
 } from '../src/services/ab-testing';
 import { UserRole } from '../src/types/fulgor';
+import { normalizeVietnamese, safeNextPath } from '../src/lib/text';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -39,6 +43,12 @@ async function runQaSuite() {
 
   const easyProblems = await provider.getProblems({ difficulty: 'easy' });
   assert(easyProblems.every((p) => p.difficulty === 'easy'), 'Filter by difficulty=easy returns only easy problems');
+
+  const myProb1Subs = await provider.getSubmissions(20, { mine: true, problem: mockProblems[0].slug });
+  assert(
+    myProb1Subs.length >= 2 && myProb1Subs.every((s) => s.problem_id === mockProblems[0].id && s.contest_id == null),
+    `getSubmissions filters practice history for problem ${mockProblems[0].slug} (${myProb1Subs.length} rows)`
+  );
 
   const windowProblems = await provider.getProblems({ tag: 'window-fn' });
   assert(windowProblems.length > 0, 'Filter by tag=window-fn returns matching problems');
@@ -211,8 +221,18 @@ async function runQaSuite() {
   const fetchedClass = await provider.getClassroomByCode('IT004.QA.9');
   assert(fetchedClass !== null && fetchedClass.code === 'IT004.QA.9', 'getClassroomByCode retrieves created class');
 
-  const joined = await provider.joinClassroom('IT004.QA.9');
-  assert(joined.success === true, 'joinClassroom succeeds for valid code');
+  assert(Boolean(createdClass.invite_code), 'createClassroom generates an invite_code');
+
+  let joinByPublicCodeRejected = false;
+  try {
+    await provider.joinClassroom('IT004.QA.9');
+  } catch {
+    joinByPublicCodeRejected = true;
+  }
+  assert(joinByPublicCodeRejected, 'joinClassroom rejects public class code without invite_code');
+
+  const joined = await provider.joinClassroom(createdClass.invite_code ?? '');
+  assert(joined.success === true, 'joinClassroom succeeds for valid invite_code');
 
   const createdAssignment = await provider.createAssignment('IT004.QA.9', {
     title: 'Lab QA Late Policy',
@@ -223,7 +243,7 @@ async function runQaSuite() {
   });
   assert(createdAssignment.problem_count === 2 && createdAssignment.late_penalty_pct === 25, 'createAssignment stores problem count and late penalty');
 
-  const exportedCsv = await provider.exportClassroomGradebookCsv('IT004.O21.1');
+  const exportedCsv = await provider.exportClassroomGradebookCsv(classes.find((c) => c.code === 'IT004.O21.1')!.id);
   const csvText = await exportedCsv.blob.text();
   assert(csvText.includes('21520001') && exportedCsv.filename.endsWith('.csv'), 'exportClassroomGradebookCsv produces CSV with MSSV and filename');
 
@@ -328,8 +348,56 @@ async function runQaSuite() {
   const identicalB = new Set([101, 102, 103, 104, 105]);
   assert(computeJaccard(identicalA, identicalB) === 1.0, 'Identical token fingerprints yield 1.0 (100%) similarity');
 
+  // Test 13: Vietnamese Accent-Insensitive Search & Safe Redirect (#89)
+  console.log('\n--- Test Suite 13: Practice Search & Safe Redirect (#89) ---');
+  assert(
+    normalizeVietnamese('Liệt kê sản phẩm bán chạy nhất').includes(normalizeVietnamese('san pham')),
+    'normalizeVietnamese matches "san pham" against "sản phẩm"'
+  );
+  assert(
+    normalizeVietnamese('Đơn hàng đã giao ở Đà Nẵng').includes(normalizeVietnamese('don hang da giao o da nang')),
+    'normalizeVietnamese folds đ/Đ to d'
+  );
+  assert(
+    safeNextPath('/problems/qlbh-01?contest=midterm') === '/problems/qlbh-01?contest=midterm',
+    'safeNextPath allows internal problem path with query string'
+  );
+  assert(
+    safeNextPath('https://evil.example/phish') === '/problems',
+    'safeNextPath blocks external absolute URL'
+  );
+  assert(
+    safeNextPath('//evil.example/phish') === '/problems',
+    'safeNextPath blocks protocol-relative URL'
+  );
+
+  // Test 14: ER Problem Bank Format & Editor Create (#60)
+  console.log('\n--- Test Suite 14: ER Problem Bank & Editor (#60) ---');
+  for (const erSlug of ['er01-qlgv-rut-gon', 'er02-cong-ty']) {
+    const keyPath = resolvePath(__dirname, '../../problem-bank/er', erSlug, 'key.er');
+    const keyRaw = readFileSync(keyPath, 'utf-8');
+    const model = parseEr(keyRaw);
+    const errs = validateEr(model).filter((i) => i.level === 'error');
+    assert(errs.length === 0, `problem-bank/er/${erSlug}/key.er parses and validates cleanly`);
+  }
+
+  const erList = await provider.getErProblems();
+  assert(erList.length >= 8, `Loaded ${erList.length} ER problems from MockDataProvider`);
+  const createdEr = await provider.createErProblem({
+    code: 'ER99',
+    slug: 'er99-test-library',
+    title: 'Thư viện kiểm thử',
+    difficulty: 'easy',
+    tags: ['er'],
+    statement_md: 'Vẽ sơ đồ ER cho SACH và DOCGIA.',
+    key_text: 'ENTITY SACH: MASACH*, TENSACH\nENTITY DOCGIA: MADG*, HOTEN\nREL MUON: SACH(0,n), DOCGIA(0,n)',
+  });
+  assert(createdEr.slug === 'er99-test-library', 'createErProblem persists custom ER problem');
+  const erListAfter = await provider.getErProblems();
+  assert(erListAfter.some((p) => p.slug === 'er99-test-library'), 'getErProblems includes newly created ER problem');
+
   console.log('\n======================================================');
-  console.log('🎉 ALL 12 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
+  console.log('🎉 ALL 14 QA/QC TEST SUITES PASSED WITH 0 ERRORS');
   console.log('======================================================\n');
 }
 

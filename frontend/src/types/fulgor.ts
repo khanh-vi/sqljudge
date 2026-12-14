@@ -304,15 +304,30 @@ export interface ContestStanding {
 // ---------------------------------------------------------------------------
 // 6. University Classroom & Assignment Models
 // ---------------------------------------------------------------------------
+export interface StudentProblemGrade {
+  assignment_id: number;
+  assignment_title: string;
+  problem_id: number;
+  problem_code: string;
+  status: 'solved' | 'late' | 'unsolved';
+  earned_points: number;
+  max_points: number;
+  is_due: boolean;
+}
+
 export interface StudentGrade {
+  user_id?: number;
   student_code: string;
   full_name: string;
   class_code: string;
   solved_problems: number;
   total_problems: number;
-  grade_10: number; // Điểm thang 10
+  grade_10: number; // Điểm thang 10 (tất cả bài đã giao)
+  due_grade_10?: number; // Điểm thang 10 (các bài đã đến hạn)
+  due_total_problems?: number;
   submissions_count: number;
   last_submission_at?: string;
+  problem_details?: StudentProblemGrade[];
 }
 
 export interface AssignmentProblem {
@@ -330,6 +345,7 @@ export interface ClassroomAssignment {
   id: number;
   title: string;
   description_md?: string;
+  created_at?: string;
   deadline: string;
   problem_count: number;
   allow_late?: boolean;
@@ -343,6 +359,8 @@ export interface Classroom {
   name: string; // Hệ thống thông tin & Cơ sở dữ liệu
   semester: string; // HK1-2026
   instructor_name: string;
+  is_instructor?: boolean;
+  invite_code?: string;
   student_count: number;
   problem_count: number;
   assignments: ClassroomAssignment[];
@@ -350,6 +368,11 @@ export interface Classroom {
 
 export interface CreateClassInput {
   code: string;
+  name: string;
+  semester: string;
+}
+
+export interface UpdateClassInput {
   name: string;
   semester: string;
 }
@@ -397,6 +420,7 @@ export interface SubmissionProgressEvent {
   verdict: SubmissionVerdict;
   current_dataset: number;
   total_datasets: number;
+  score?: number | null;
   message?: string;
   diff?: ResultSetDiff;
 }
@@ -455,6 +479,14 @@ export interface DatasetSummary {
   weight_score: number;
 }
 
+export interface AffectedProblemCheck {
+  slug: string;
+  code: string;
+  title: string;
+  ok: boolean;
+  error?: string;
+}
+
 export interface EnvironmentSummary {
   id: number;
   slug: string;
@@ -463,13 +495,29 @@ export interface EnvironmentSummary {
   allowed_tables: string[];
   is_bank?: boolean;
   is_custom?: boolean;
+  created_by?: number | null;
   dataset_count: number;
   datasets: DatasetSummary[];
+  affected_problems?: AffectedProblemCheck[];
 }
 
 export interface HiddenPatchInput {
   name: string;
   sql: string;
+}
+
+export interface EnvironmentEditorDetail {
+  id: number;
+  slug: string;
+  name: string;
+  description_md: string;
+  schema_sql: string;
+  data_sql: string;
+  constraints_sql?: string;
+  hidden_patches: HiddenPatchInput[];
+  is_bank?: boolean;
+  is_custom?: boolean;
+  created_by?: number | null;
 }
 
 export interface SaveEnvironmentInput {
@@ -485,6 +533,19 @@ export interface SaveEnvironmentInput {
 export interface WrongSolutionItem {
   name: string;
   sql_code: string;
+}
+
+export interface EditableProblemSummary {
+  id: number;
+  code: string;
+  slug: string;
+  title: string;
+  environment_slug: string;
+  is_bank?: boolean;
+  is_visible: boolean;
+  created_by?: number | null;
+  difficulty: ProblemDifficulty;
+  mode: ProblemMode;
 }
 
 export interface ProblemDraftInput {
@@ -505,6 +566,7 @@ export interface ProblemDraftInput {
   solution_sql: string;
   check_query?: string;
   wrong_solutions: WrongSolutionItem[];
+  is_visible?: boolean;
 }
 
 export interface ProblemEditorDetail {
@@ -514,6 +576,8 @@ export interface ProblemEditorDetail {
   title: string;
   environment_slug: string;
   is_bank?: boolean;
+  is_visible?: boolean;
+  created_by?: number | null;
   difficulty: ProblemDifficulty;
   mode: ProblemMode;
   statement_md: string;
@@ -554,6 +618,30 @@ export interface ProblemVerifyResult {
   warnings: string[];
   datasets: DatasetVerifyResult[];
   wrong_results: WrongVerifyResult[];
+}
+
+export interface ErProblemDraftInput {
+  code: string;
+  slug: string;
+  title: string;
+  difficulty: ProblemDifficulty;
+  tags: string[];
+  statement_md: string;
+  key_text: string;
+}
+
+export interface ErProblemSummary {
+  slug: string;
+  code: string;
+  title: string;
+  difficulty: ProblemDifficulty;
+  tags: string[];
+  statement_md: string;
+  is_bank?: boolean;
+}
+
+export interface ErProblemEditorDetail extends ErProblemSummary {
+  key_text: string;
 }
 
 export interface CreateContestInput {

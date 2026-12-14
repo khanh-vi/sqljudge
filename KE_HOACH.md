@@ -76,6 +76,7 @@ Việc còn lại trước demo 14/12:
 | Trí | Kỳ thi chưa bắt đầu (kể cả có mật khẩu) không trả danh sách đề qua API; làm cùng #69 | [#84](https://github.com/khanh-vi/sqljudge/issues/84) |
 | Trí | Bỏ giáo viên tạo kỳ thi và admin khỏi bảng xếp hạng | [#85](https://github.com/khanh-vi/sqljudge/issues/85) |
 | Trí | Kỳ thi: máy dùng chung không đăng ký được (lưu "đã đăng ký" theo tài khoản), bằng điểm thì đồng hạng, quyền xem báo cáo bài giống nhau, giảm tải SSE bảng xếp hạng | [#86](https://github.com/khanh-vi/sqljudge/issues/86) |
+| Trí | Kỳ thi ẩn kết quả chấm cho đến khi kết thúc (giống thi thực hành ở trường): ẩn ở server cả lúc nộp bài, Chạy thử (bỏ so sánh với đáp án) và bảng xếp hạng | [#105](https://github.com/khanh-vi/sqljudge/issues/105) |
 | Thịnh | Bài tập lớp chỉ tính bài đúng nộp sau lúc giao bài (hiện vừa vào lớp đã có điểm từ bài làm cũ) | [#87](https://github.com/khanh-vi/sqljudge/issues/87) |
 | Thịnh | Lớp học: xoá thành viên và rời lớp, ẩn nút của giáo viên không phụ trách lớp, bảng điểm chi tiết theo bài tập | [#88](https://github.com/khanh-vi/sqljudge/issues/88) |
 | Thịnh | Luyện tập: tìm không dấu, nút đăng nhập khi chưa đăng nhập, Việt hoá thông báo quá tải, trang đề tải lại khi đổi tài khoản | [#89](https://github.com/khanh-vi/sqljudge/issues/89) |

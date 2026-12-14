@@ -114,6 +114,13 @@ pub struct TagDto {
     pub color_hex: String,
 }
 
+/// Hidden dataset patch script (`hidden/*.sql`) attached to a custom environment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HiddenPatchDto {
+    pub name: String,
+    pub sql: String,
+}
+
 /// Reusable SQL environment & schema metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentRecord {
@@ -123,6 +130,11 @@ pub struct EnvironmentRecord {
     pub description_md: Option<String>,
     pub allowed_tables: Vec<String>,
     pub schema_metadata: serde_json::Value,
+    pub created_by: Option<i64>,
+    pub schema_sql: Option<String>,
+    pub data_sql: Option<String>,
+    pub constraints_sql: Option<String>,
+    pub hidden_patches: Vec<HiddenPatchDto>,
 }
 
 /// Physical DDL/seed testcase dataset tied to an environment & dialect.
@@ -166,6 +178,8 @@ pub struct ProblemRecord {
     pub total_points: i32,
     pub accepted_count: i32,
     pub submission_count: i32,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub tags: Vec<TagDto>,
     pub starter_queries: HashMap<String, String>,
 }
@@ -221,6 +235,8 @@ pub struct ClassroomAssignmentDto {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_md: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
     pub deadline: String,
     pub problem_count: i32,
     #[serde(default)]
@@ -240,6 +256,16 @@ pub struct DatasetSummaryDto {
     pub weight_score: i32,
 }
 
+/// Re-validation result for an existing problem after its environment was edited.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AffectedProblemCheckDto {
+    pub slug: String,
+    pub code: String,
+    pub title: String,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
 /// Environment summary exposed to the problem editor and catalog.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentSummaryDto {
@@ -250,8 +276,27 @@ pub struct EnvironmentSummaryDto {
     pub allowed_tables: Vec<String>,
     pub is_bank: bool,
     pub is_custom: bool,
+    pub created_by: Option<i64>,
     pub dataset_count: usize,
     pub datasets: Vec<DatasetSummaryDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_problems: Vec<AffectedProblemCheckDto>,
+}
+
+/// Full editable custom environment sources returned to teachers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvironmentEditorDto {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description_md: String,
+    pub schema_sql: String,
+    pub data_sql: String,
+    pub constraints_sql: Option<String>,
+    pub hidden_patches: Vec<HiddenPatchDto>,
+    pub is_bank: bool,
+    pub is_custom: bool,
+    pub created_by: Option<i64>,
 }
 
 /// Sample wrong solution query (`wrong/*.sql`) attached to a problem.
@@ -270,6 +315,8 @@ pub struct ProblemEditorDto {
     pub title: String,
     pub environment_slug: String,
     pub is_bank: bool,
+    pub is_visible: bool,
+    pub created_by: Option<i64>,
     pub difficulty: String,
     pub mode: ProblemMode,
     pub statement_md: String,
@@ -294,22 +341,48 @@ pub struct ClassroomDto {
     pub name: String,
     pub semester: String,
     pub instructor_name: String,
+    #[serde(default)]
+    pub is_instructor: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
     pub student_count: i32,
     pub problem_count: i32,
     pub assignments: Vec<ClassroomAssignmentDto>,
 }
 
+/// Per-problem grade status for a student in a classroom (#88).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StudentProblemGradeDto {
+    pub assignment_id: i64,
+    pub assignment_title: String,
+    pub problem_id: i64,
+    pub problem_code: String,
+    /// `"solved"` | `"late"` | `"unsolved"`
+    pub status: String,
+    pub earned_points: f64,
+    pub max_points: i32,
+    pub is_due: bool,
+}
+
 /// University student grade row matching frontend contract.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudentGradeDto {
+    #[serde(default)]
+    pub user_id: i64,
     pub student_code: String,
     pub full_name: String,
     pub class_code: String,
     pub solved_problems: i32,
     pub total_problems: i32,
     pub grade_10: f64,
+    #[serde(default)]
+    pub due_grade_10: f64,
+    #[serde(default)]
+    pub due_total_problems: i32,
     pub submissions_count: i32,
     pub last_submission_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problem_details: Vec<StudentProblemGradeDto>,
 }
 
 /// Submission database record.

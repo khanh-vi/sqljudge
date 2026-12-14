@@ -36,6 +36,97 @@ fn setup_test_app() -> axum::Router {
 }
 
 #[tokio::test]
+async fn registration_validates_fields_and_reports_identity_conflicts() {
+    let app = setup_test_app();
+    let register = |payload: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let valid = serde_json::json!({
+        "username": "new.student",
+        "email": "Student@example.com",
+        "password": "password",
+        "full_name": "Student Name",
+        "student_code": "S123"
+    });
+    for (field, value) in [
+        ("username", serde_json::json!("ab")),
+        ("username", serde_json::json!("bad name")),
+        ("username", serde_json::json!("a".repeat(51))),
+        ("email", serde_json::json!("bad@example")),
+        (
+            "email",
+            serde_json::json!(format!("{}@example.com", "a".repeat(110))),
+        ),
+        ("full_name", serde_json::json!("  ")),
+        ("full_name", serde_json::json!("a".repeat(121))),
+        ("student_code", serde_json::json!("a".repeat(31))),
+    ] {
+        let mut payload = valid.clone();
+        payload[field] = value;
+        assert_eq!(
+            register(payload).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        register(valid.clone()).await.unwrap().status(),
+        StatusCode::OK
+    );
+    for (field, value, code) in [
+        ("username", "NEW.STUDENT", "USERNAME_ALREADY_EXISTS"),
+        ("email", "student@EXAMPLE.COM", "EMAIL_ALREADY_EXISTS"),
+        ("student_code", "S123", "STUDENT_CODE_ALREADY_EXISTS"),
+    ] {
+        let mut payload = valid.clone();
+        payload["username"] = serde_json::json!("another.student");
+        payload["email"] = serde_json::json!("another@example.com");
+        payload["student_code"] = serde_json::json!("S456");
+        payload[field] = serde_json::json!(value);
+        let response = register(payload).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], code);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_registration_only_creates_one_user_for_an_email() {
+    let app = setup_test_app();
+    let request = |username: &str, email: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/register")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "username": username,
+                    "email": email,
+                    "password": "password",
+                    "full_name": "Student Name"
+                })
+                .to_string(),
+            ))
+            .unwrap()
+    };
+    let (first, second) = tokio::join!(
+        app.clone()
+            .oneshot(request("student.one", "race@example.com")),
+        app.oneshot(request("student.two", "RACE@example.com"))
+    );
+    let statuses = [first.unwrap().status(), second.unwrap().status()];
+    assert!(statuses.contains(&StatusCode::OK));
+    assert!(statuses.contains(&StatusCode::CONFLICT));
+}
+
+#[tokio::test]
 async fn test_health_check() {
     let app = setup_test_app();
     let response = app
@@ -483,6 +574,75 @@ async fn test_subadmin_plagiarism_and_gradebook_export() {
     let csv_str = String::from_utf8(csv_bytes[3..].to_vec()).unwrap();
     assert!(csv_str.contains("MSSV"));
     assert!(csv_str.contains("22520001"));
+}
+
+#[tokio::test]
+async fn numeric_class_code_does_not_alias_class_id_in_gradebooks() {
+    let state = setup_test_state();
+    {
+        let mut classes = state.classes.write().unwrap();
+        let mut numeric = classes[0].clone();
+        numeric.id = 102;
+        numeric.code = "101".to_string();
+        classes.push(numeric);
+    }
+    {
+        let mut members = state.class_members.write().unwrap();
+        members.clear();
+        members.insert((101, 4));
+        members.insert((102, 3));
+    }
+    state.class_instructors.write().unwrap().insert(102, 1);
+    let app = create_app(state);
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let instructor = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let member = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, detail) = send_json(&app, "GET", "/api/v1/classes/101", &member, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["id"], 102);
+    for token in [&admin, &member] {
+        let (status, grades) =
+            send_json(&app, "GET", "/api/v1/classes/101/grades", token, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(grades.as_array().unwrap().len(), 1);
+        assert_eq!(grades[0]["student_code"], "22520001");
+        assert_eq!(grades[0]["class_code"], "101");
+    }
+    let (status, _) = send_json(&app, "GET", "/api/v1/classes/101/grades", &instructor, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    for (id, expected, unexpected) in [(101, "22520145", "22520001"), (102, "22520001", "22520145")]
+    {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/subadmin/classes/{id}/gradebook/export"))
+                    .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let csv = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(csv.contains(expected), "{csv}");
+        assert!(!csv.contains(unexpected), "{csv}");
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/subadmin/classes/102/gradebook/export")
+                .header(header::AUTHORIZATION, format!("Bearer {instructor}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -1295,36 +1455,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     let member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
     let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
 
-    // Seed Accepted submissions at now for student_baryuh on problems 1, 2, 3
-    {
-        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
-        let now = chrono::Utc::now();
-        for pid in [1_i64, 2_i64, 3_i64] {
-            subs.push(sqljudge_server::models::SubmissionRecord {
-                id: 900 + pid,
-                user_id: 3,
-                username: "student_baryuh".to_string(),
-                problem_id: pid,
-                problem_code: format!("P{pid}"),
-                problem_title: format!("Problem {pid}"),
-                contest_id: None,
-                dialect: Dialect::Sqlite,
-                source_code: "SELECT 1 FROM Employees".to_string(),
-                ast_fingerprint: None,
-                verdict: fulgor_core::Verdict::Accepted,
-                score: 100,
-                passed_test_count: 1,
-                total_test_count: 1,
-                execution_time_ms: Some(5),
-                error_message: None,
-                diff_payload: None,
-                submitter_ip: None,
-                created_at: now,
-            });
-        }
-    }
-
-    let app = create_app(state);
+    let app = create_app(state.clone());
 
     // 1. Member cannot create a classroom -> 403
     let create_payload = serde_json::json!({
@@ -1362,6 +1493,10 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CREATED);
+    let created_class = json_body(res).await;
+    let created_class_id = created_class["id"].as_i64().unwrap();
+    let invite_code = created_class["invite_code"].as_str().unwrap().to_string();
+    assert_eq!(invite_code.len(), 8);
 
     let dup_res = app
         .clone()
@@ -1401,7 +1536,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
                 .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({ "code": "NOPE.999" }).to_string(),
+                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1418,7 +1553,7 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
                 .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    serde_json::json!({ "code": "IS201.P11" }).to_string(),
+                    serde_json::json!({ "code": invite_code }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1426,7 +1561,8 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         .unwrap();
     assert_eq!(join_ok.status(), StatusCode::OK);
 
-    // 4. Create 3 assignments covering on-time, late-with-20%-penalty, and late-disallowed
+    // 4. Create 3 assignments with future deadlines, then shift Lab 2 & Lab 3 deadlines
+    // into the past to verify on-time, late-with-20%-penalty, and late-disallowed grading (#76).
     let now = chrono::Utc::now();
     let assignments = vec![
         serde_json::json!({
@@ -1438,14 +1574,14 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
         }),
         serde_json::json!({
             "title": "Lab 2 (Late 20% penalty)",
-            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
             "allow_late": true,
             "late_penalty_pct": 20,
             "problem_ids": [2]
         }),
         serde_json::json!({
             "title": "Lab 3 (Closed)",
-            "deadline": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "deadline": (now + chrono::Duration::hours(2)).to_rfc3339(),
             "allow_late": false,
             "late_penalty_pct": 0,
             "problem_ids": [3]
@@ -1466,6 +1602,56 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::CREATED);
+    }
+
+    // Seed Accepted submissions AFTER join & assignment creation (#87), then move Lab 2 & Lab 3
+    // deadlines before those submissions so Lab 2 is late (-20%) and Lab 3 is closed (0%).
+    let sub_time = chrono::Utc::now() + chrono::Duration::seconds(2);
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        for pid in [1_i64, 2_i64, 3_i64] {
+            subs.push(sqljudge_server::models::SubmissionRecord {
+                id: 900 + pid,
+                user_id: 3,
+                username: "student_baryuh".to_string(),
+                problem_id: pid,
+                problem_code: format!("P{pid}"),
+                problem_title: format!("Problem {pid}"),
+                contest_id: None,
+                dialect: Dialect::Sqlite,
+                source_code: "SELECT 1 FROM Employees".to_string(),
+                ast_fingerprint: None,
+                verdict: fulgor_core::Verdict::Accepted,
+                score: 100,
+                passed_test_count: 1,
+                total_test_count: 1,
+                execution_time_ms: Some(5),
+                error_message: None,
+                diff_payload: None,
+                submitter_ip: None,
+                created_at: sub_time,
+            });
+        }
+    }
+    {
+        let mut classes = sqljudge_server::state::write_lock(&state.classes);
+        if let Some(cls) = classes.iter_mut().find(|c| c.code == "IS201.P11") {
+            let past = (sub_time - chrono::Duration::hours(1)).to_rfc3339();
+            if let Some(a2) = cls
+                .assignments
+                .iter_mut()
+                .find(|a| a.title.starts_with("Lab 2"))
+            {
+                a2.deadline = past.clone();
+            }
+            if let Some(a3) = cls
+                .assignments
+                .iter_mut()
+                .find(|a| a.title.starts_with("Lab 3"))
+            {
+                a3.deadline = past;
+            }
+        }
     }
 
     // 5. Verify grade calculation: (100 + 80 + 0) / 300 * 10 = 6.0, solved_problems = 2/3
@@ -1493,7 +1679,9 @@ async fn classroom_lifecycle_assignments_late_penalty_and_grades() {
     let csv_res = app
         .oneshot(
             Request::builder()
-                .uri("/api/v1/subadmin/classes/IS201.P11/gradebook/export")
+                .uri(format!(
+                    "/api/v1/subadmin/classes/{created_class_id}/gradebook/export"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {subadmin_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -1525,7 +1713,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
 
     // Another instructor cannot view or export class 101 gradebook -> 403 Forbidden
     for uri in [
-        "/api/v1/classes/101/grades",
+        "/api/v1/classes/IT004.O21.1/grades",
         "/api/v1/subadmin/classes/101/gradebook/export",
     ] {
         let res = app
@@ -1547,7 +1735,7 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/api/v1/classes/101/grades")
+                .uri("/api/v1/classes/IT004.O21.1/grades")
                 .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -1571,6 +1759,664 @@ async fn gradebook_restricts_other_instructors_and_neutralizes_csv_formulas() {
     let bytes = export_res.into_body().collect().await.unwrap().to_bytes();
     let csv_text = String::from_utf8(bytes[3..].to_vec()).unwrap();
     assert!(csv_text.contains("'=SUM(A1:A2)"));
+}
+
+#[tokio::test]
+async fn class_invite_code_regeneration_and_contest_class_ownership() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.INV",
+            "name": "Bao mat lop hoc",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let old_invite = created["invite_code"].as_str().unwrap().to_string();
+
+    // Joining by public class code is rejected (#75)
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": "IS201.INV" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Other teacher cannot regenerate invite code -> 403
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.INV/invite-code/regenerate",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Owner regenerates invite code -> old code fails, new code succeeds and is hidden from student
+    let (status, regen) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.INV/invite-code/regenerate",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let new_invite = regen["invite_code"].as_str().unwrap().to_string();
+    assert_ne!(new_invite, old_invite);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": old_invite })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, joined) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "invite_code": new_invite })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(joined["classroom"]["invite_code"].is_null());
+
+    // Teacher B cannot attach a contest to Teacher A's class -> 403; Teacher A succeeds -> 201
+    let mut contest_for_b = running_contest_payload("contest-other-class");
+    contest_for_b["class_code"] = serde_json::json!("IS201.INV");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &teacher_b,
+        Some(contest_for_b),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let mut contest_for_a = running_contest_payload("contest-own-class");
+    contest_for_a["class_code"] = serde_json::json!("IS201.INV");
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests",
+        &teacher_a,
+        Some(contest_for_a),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn class_and_assignment_crud_length_limits_and_past_deadline_guard() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+
+    // 1. Semester > 30 chars rejected with 400 (instead of DB 500)
+    let (status, err_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.CRUD",
+            "name": "Lop CRUD",
+            "semester": "A".repeat(31)
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err_json["message"].as_str().unwrap().contains("Học kỳ"));
+
+    // 2. Create class successfully
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.CRUD",
+            "name": "Lop CRUD",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 3. Past deadline assignment (year 2020) rejected with 400
+    let (status, err_json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CRUD/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab qua khu",
+            "deadline": "2020-01-01T00:00:00Z",
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(err_json["message"].as_str().unwrap().contains("Hạn nộp"));
+
+    // 4. Create future assignment -> 201
+    let future_deadline = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+    let (status, created_assign) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CRUD/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 1",
+            "deadline": future_deadline,
+            "allow_late": true,
+            "late_penalty_pct": 10,
+            "problem_ids": [1]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let assign_id = created_assign["id"].as_i64().unwrap();
+
+    // 5. Other teacher cannot edit class or assignment -> 403
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_b,
+        Some(serde_json::json!({
+            "name": "Hack",
+            "semester": "HK2-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 6. Owner updates class -> 200
+    let (status, updated_cls) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        Some(serde_json::json!({
+            "name": "Lop CRUD Updated",
+            "semester": "HK2-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_cls["name"], "Lop CRUD Updated");
+    assert_eq!(updated_cls["semester"], "HK2-2026");
+
+    // 7. Owner updates assignment -> 200
+    let later_deadline = (chrono::Utc::now() + chrono::Duration::days(10)).to_rfc3339();
+    let (status, updated_assign) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/v1/classes/IS201.CRUD/assignments/{assign_id}"),
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 1 Edited",
+            "deadline": later_deadline,
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1, 2]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated_assign["title"], "Lab 1 Edited");
+    assert_eq!(updated_assign["problem_count"], 2);
+
+    // 8. Owner deletes assignment -> 200
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        &format!("/api/v1/classes/IS201.CRUD/assignments/{assign_id}"),
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, cls_after_del_assign) =
+        send_json(&app, "GET", "/api/v1/classes/IS201.CRUD", &teacher_a, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        cls_after_del_assign["assignments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 9. Owner deletes class -> 200, then GET returns 404
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/classes/IS201.CRUD",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_json(&app, "GET", "/api/v1/classes/IS201.CRUD", &teacher_a, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn class_grades_ignore_pre_assignment_and_contest_submissions() {
+    let state = setup_test_state();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // Seed a historical Accepted submission (2 hours before class/assignment exists) on problem 1
+    // and an Accepted contest submission (contest_id = Some(10)) on problem 2.
+    let old_time = chrono::Utc::now() - chrono::Duration::hours(2);
+    let contest_time = chrono::Utc::now() + chrono::Duration::seconds(5);
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9501,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 1,
+            problem_code: "P1".to_string(),
+            problem_title: "Problem 1".to_string(),
+            contest_id: None,
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: old_time,
+        });
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9502,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 2,
+            problem_code: "P2".to_string(),
+            problem_title: "Problem 2".to_string(),
+            contest_id: Some(10),
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: contest_time,
+        });
+    }
+
+    let app = create_app(state.clone());
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "IS201.CUTOFF",
+            "name": "Lop Cutoff #87",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let invite_code = created["invite_code"].as_str().unwrap().to_string();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.CUTOFF/assignments",
+        &teacher,
+        Some(serde_json::json!({
+            "title": "Lab Cutoff",
+            "deadline": (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [1, 2]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/join",
+        &student,
+        Some(serde_json::json!({ "code": invite_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Before submitting again: old submission & contest submission must NOT count (#87)
+    let (status, grades) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF/grades",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = grades.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["solved_problems"], 0);
+    assert_eq!(arr[0]["submissions_count"], 0);
+    assert!(arr[0]["last_submission_at"].is_null());
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 0.0).abs() < 1e-6);
+
+    let (status, detail) =
+        send_json(&app, "GET", "/api/v1/classes/IS201.CUTOFF", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let probs = detail["assignments"][0]["problems"].as_array().unwrap();
+    assert_eq!(probs[0]["is_solved"], false);
+    assert_eq!(probs[1]["is_solved"], false);
+
+    // After submitting problem 1 post-assignment & post-join (non-contest): counted!
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9503,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 1,
+            problem_code: "P1".to_string(),
+            problem_title: "Problem 1".to_string(),
+            contest_id: None,
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(4),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: chrono::Utc::now() + chrono::Duration::seconds(2),
+        });
+    }
+
+    let (status, grades_after) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.CUTOFF/grades",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = grades_after.as_array().unwrap();
+    assert_eq!(arr[0]["solved_problems"], 1);
+    assert_eq!(arr[0]["submissions_count"], 1);
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 5.0).abs() < 1e-6);
+
+    let (status, detail_after) =
+        send_json(&app, "GET", "/api/v1/classes/IS201.CUTOFF", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let probs_after = detail_after["assignments"][0]["problems"]
+        .as_array()
+        .unwrap();
+    assert_eq!(probs_after[0]["is_solved"], true);
+    assert_eq!(probs_after[1]["is_solved"], false);
+}
+
+#[tokio::test]
+async fn class_member_removal_non_instructor_subadmin_and_grade_breakdown() {
+    let state = setup_test_state();
+    // Seed a second subadmin user (id=99) in AppState.users so grades can resolve their row
+    {
+        let mut users = sqljudge_server::state::write_lock(&state.users);
+        let mut other = users.get(&2).unwrap().clone();
+        other.id = 99;
+        other.username = "other_instructor".to_string();
+        other.email = "other_instructor@uit.edu.vn".to_string();
+        other.student_code = None;
+        other.full_name = "GV Khac".to_string();
+        other.role = UserRole::Subadmin;
+        users.insert(99, other);
+    }
+
+    let app = create_app(state.clone());
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(99, "other_instructor", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // 1. Teacher A creates class -> is_instructor == true
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "IS201.M88",
+            "name": "Lop #88",
+            "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["is_instructor"], true);
+    let class_id = created["id"].as_i64().unwrap();
+    let invite_code = created["invite_code"].as_str().unwrap().to_string();
+
+    // Create 2 assignments: Lab 1 (due) and Lab 2 (not yet due)
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.M88/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 1",
+            "deadline": (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339(),
+            "allow_late": true,
+            "late_penalty_pct": 20,
+            "problem_ids": [1]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes/IS201.M88/assignments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "title": "Lab 2",
+            "deadline": (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [2]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 2. Both student (3) and Teacher B (99, non-instructor subadmin) join via invite code
+    for tok in [&student, &teacher_b] {
+        let (status, joined) = send_json(
+            &app,
+            "POST",
+            "/api/v1/classes/join",
+            tok,
+            Some(serde_json::json!({ "code": invite_code })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(joined["classroom"]["is_instructor"], false);
+    }
+
+    // 3. Teacher B (enrolled as student, not instructor) sees own grade row (200, not 403),
+    //    cannot remove student 3 (403), and can leave class via DELETE .../members/me (200).
+    let (status, tb_grades) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.M88/grades",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tb_arr = tb_grades.as_array().unwrap();
+    assert_eq!(tb_arr.len(), 1);
+    assert_eq!(tb_arr[0]["user_id"], 99);
+
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/classes/IS201.M88/members/3",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/classes/IS201.M88/members/me",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 4. Student 3 submits problem 1 late (Lab 1 deadline moved before submission, Lab 2 still open)
+    let sub_time = chrono::Utc::now() + chrono::Duration::seconds(2);
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        subs.push(sqljudge_server::models::SubmissionRecord {
+            id: 9601,
+            user_id: 3,
+            username: "student_baryuh".to_string(),
+            problem_id: 1,
+            problem_code: "QLGV00".to_string(),
+            problem_title: "Engineering Staff Roster".to_string(),
+            contest_id: None,
+            dialect: Dialect::Sqlite,
+            source_code: "SELECT 1".to_string(),
+            ast_fingerprint: None,
+            verdict: fulgor_core::Verdict::Accepted,
+            score: 100,
+            passed_test_count: 1,
+            total_test_count: 1,
+            execution_time_ms: Some(3),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: sub_time,
+        });
+    }
+    {
+        let mut classes = sqljudge_server::state::write_lock(&state.classes);
+        if let Some(cls) = classes.iter_mut().find(|c| c.code == "IS201.M88") {
+            if let Some(a1) = cls.assignments.iter_mut().find(|a| a.title == "Lab 1") {
+                a1.deadline = (sub_time - chrono::Duration::hours(1)).to_rfc3339();
+            }
+        }
+    }
+
+    // Check per-problem details, due_grade_10 (8.0) vs overall grade_10 (4.0), and CSV breakdown
+    let (status, grades) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.M88/grades",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = grades.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["user_id"], 3);
+    assert!((arr[0]["grade_10"].as_f64().unwrap() - 4.0).abs() < 1e-6);
+    assert_eq!(arr[0]["due_total_problems"], 1);
+    assert!((arr[0]["due_grade_10"].as_f64().unwrap() - 8.0).abs() < 1e-6);
+    let details = arr[0]["problem_details"].as_array().unwrap();
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0]["status"], "late");
+    assert_eq!(details[1]["status"], "unsolved");
+
+    let csv_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/subadmin/classes/{class_id}/gradebook/export"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {teacher_a}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csv_res.status(), StatusCode::OK);
+    let csv_bytes = csv_res.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = String::from_utf8(csv_bytes[3..].to_vec()).unwrap();
+    assert!(csv_text.contains("Diem_Da_Den_Han"));
+    assert!(csv_text.contains("Nop muon"));
+    assert!(csv_text.contains("Chua giai"));
+
+    // 5. Teacher A removes student 3 -> 200, gradebook is now empty
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/classes/IS201.M88/members/3",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, grades_empty) = send_json(
+        &app,
+        "GET",
+        "/api/v1/classes/IS201.M88/grades",
+        &teacher_a,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(grades_empty.as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -1885,6 +2731,562 @@ async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_pos
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["title"], "De custom 1 (PUT)");
+}
+
+#[tokio::test]
+async fn custom_environment_update_preserves_dataset_ids() {
+    let app = setup_test_app();
+    let token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH02', 'Tran Thi B');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created_ids: Vec<i64> = created["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(created_ids.len(), 2);
+
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/qlkh-inplace",
+        &token,
+        Some(serde_json::json!({
+            "slug": "qlkh-inplace",
+            "name": "Quan ly khach hang v2",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(60));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');",
+            "hidden_patches": [
+                { "name": "bien", "sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH09', 'Le Van C');" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let updated_ids: Vec<i64> = updated["datasets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(updated_ids, created_ids);
+}
+
+#[tokio::test]
+async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "qlkh-draft-env",
+            "name": "Moi truong draft",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let draft_payload = serde_json::json!({
+        "code": "DRAFT-01",
+        "slug": "draft-01-secret",
+        "title": "De thi giua ky bi mat",
+        "environment_slug": "qlkh-draft-env",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "editorial_md": "SELECT MAKH FROM KHACHHANG;",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+
+    let (status, created) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(draft_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(created["is_visible"], false);
+    let problem_id = created["id"].as_i64().unwrap();
+
+    // Student cannot see draft in list, detail, run, or submit
+    let (status, list_json) = send_json(&app, "GET", "/api/v1/problems", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!list_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret"));
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/problems/draft-01-secret/run",
+        &student,
+        Some(serde_json::json!({ "dialect": "sqlite", "source_code": "SELECT MAKH FROM KHACHHANG;" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/submissions",
+        &student,
+        Some(serde_json::json!({
+            "problem_id": problem_id,
+            "dialect": "sqlite",
+            "source_code": "SELECT MAKH FROM KHACHHANG;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Owner sees draft in editable list and sees editorial_md
+    let (status, editable_list) =
+        send_json(&app, "GET", "/api/v1/subadmin/problems", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(editable_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["slug"] == "draft-01-secret" && p["is_visible"] == false));
+
+    let (status, teacher_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        teacher_detail["editorial_md"],
+        "SELECT MAKH FROM KHACHHANG;"
+    );
+
+    // Publish via PATCH -> student sees problem, but editorial_md is redacted until solved
+    let (status, vis_res) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(vis_res["is_visible"], true);
+
+    let (status, student_detail) = send_json(
+        &app,
+        "GET",
+        "/api/v1/problems/draft-01-secret",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(student_detail["editorial_md"].is_null());
+
+    // Hide again and PUT without is_visible -> remains false
+    let (status, _) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/draft-01-secret/visibility",
+        &teacher,
+        Some(serde_json::json!({ "is_visible": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let mut update_no_vis = draft_payload;
+    update_no_vis["title"] = serde_json::json!("De thi giua ky (Updated)");
+    let (status, updated) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/draft-01-secret",
+        &teacher,
+        Some(update_no_vis),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["is_visible"], false);
+}
+
+#[tokio::test]
+async fn problem_and_environment_ownership_put_404_and_impact_checks() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(10, "teacher_b", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    // Missing PUT slug must return 404 instead of creating a new problem
+    let missing_put = serde_json::json!({
+        "code": "MISS-01",
+        "slug": "zz-khong-ton-tai",
+        "title": "Khong ton tai",
+        "environment_slug": "corporate-hr",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Noi dung.",
+        "solution_sql": "SELECT id FROM Employees;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/zz-khong-ton-tai",
+        &teacher_a,
+        Some(missing_put),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let env_payload = serde_json::json!({
+        "slug": "env-owner-a",
+        "name": "Env A",
+        "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+        "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_a,
+        Some(env_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Duplicate POST environment slug -> 409
+    let (status, dup_env) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_b,
+        Some(env_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(dup_env["error_code"], "ENVIRONMENT_SLUG_EXISTS");
+
+    let prob_payload = serde_json::json!({
+        "code": "OWN-01",
+        "slug": "own-01-prob-a",
+        "title": "De cua Teacher A",
+        "environment_slug": "env-owner-a",
+        "difficulty": "easy",
+        "mode": "query_only",
+        "statement_md": "Liet ke MAKH.",
+        "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+    });
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher_a,
+        Some(prob_payload.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Teacher B is forbidden from inspecting or editing Teacher A's environment or problem
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_b,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Hijacked",
+            "schema_sql": "CREATE TABLE OTHER (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO OTHER VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/problems/own-01-prob-a",
+        &teacher_b,
+        Some(prob_payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin can load Teacher A's environment editor details
+    let (status, env_editor) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(env_editor["schema_sql"]
+        .as_str()
+        .unwrap()
+        .contains("KHACHHANG"));
+
+    // Updating environment to drop table KHACHHANG reports affected problem failure
+    let (status, impact_res) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/subadmin/environments/env-owner-a",
+        &teacher_a,
+        Some(serde_json::json!({
+            "slug": "env-owner-a",
+            "name": "Env A Replaced",
+            "schema_sql": "CREATE TABLE SANPHAM (MASP CHAR(4) PRIMARY KEY);",
+            "data_sql": "INSERT INTO SANPHAM VALUES ('SP01');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let affected = impact_res["affected_problems"].as_array().unwrap();
+    assert_eq!(affected.len(), 1);
+    assert_eq!(affected[0]["slug"], "own-01-prob-a");
+    assert_eq!(affected[0]["ok"], false);
+}
+
+#[tokio::test]
+async fn problem_tags_validate_against_canonical_catalog() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    let (status, tags_json) = send_json(&app, "GET", "/api/v1/tags", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let slugs: Vec<&str> = tags_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["slug"].as_str().unwrap())
+        .collect();
+    assert!(slugs.contains(&"date"));
+    assert!(slugs.contains(&"division"));
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-tags-check",
+            "name": "Env Tags",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, bad_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-01",
+            "slug": "tag-01-invalid",
+            "title": "Bad tag",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["Tag Tu Do!!"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_tag_res["error_code"], "INVALID_PROBLEM_TAG");
+
+    let (status, ok_tag_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "TAG-02",
+            "slug": "tag-02-valid",
+            "title": "Valid tags",
+            "environment_slug": "env-tags-check",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "tags": ["date-time", "division"],
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(ok_tag_res["tags"], serde_json::json!(["date", "division"]));
+}
+
+#[tokio::test]
+async fn problem_editor_validation_unicode_code_half_empty_syntax_wrong_and_env_auth() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();
+
+    // Unauthenticated GET /api/v1/environments must be rejected with 401
+    let (status, _) = send_json(&app, "GET", "/api/v1/environments", "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Half-empty hidden patch -> 400 INVALID_HIDDEN_PATCH
+    let (status, bad_patch) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-half-patch",
+            "name": "Env Half",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);",
+            "hidden_patches": [{ "name": "patch-rong", "sql": "   " }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_patch["error_code"], "INVALID_HIDDEN_PATCH");
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher,
+        Some(serde_json::json!({
+            "slug": "env-vi-code",
+            "name": "Env Unicode",
+            "schema_sql": "CREATE TABLE T (ID INT PRIMARY KEY);",
+            "data_sql": "INSERT INTO T VALUES (1);"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 28-character Vietnamese code (> 30 UTF-8 bytes) must be accepted (#72)
+    let (status, vi_code_res) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU",
+            "slug": "de-thi-cuoi-ky-csdl",
+            "title": "De thi cuoi ky",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Select ID.",
+            "solution_sql": "SELECT ID FROM T;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(vi_code_res["code"], "ĐỀ-THI-CUỐI-KỲ-CƠ-SỞ-DỮ-LIỆU");
+
+    // Half-empty wrong solution -> 400 INVALID_WRONG_SOLUTION
+    let (status, bad_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-02",
+            "slug": "vi-02-bad-wrong",
+            "title": "Bad wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "khong-co-sql", "sql_code": "" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad_wrong["error_code"], "INVALID_WRONG_SOLUTION");
+
+    // Wrong solution with SQL syntax error is NOT counted as caught (#72)
+    let (status, syntax_wrong) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems/verify",
+        &teacher,
+        Some(serde_json::json!({
+            "code": "VI-03",
+            "slug": "vi-03-syntax-wrong",
+            "title": "Syntax wrong",
+            "environment_slug": "env-vi-code",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "solution_sql": "SELECT ID FROM T;",
+            "wrong_solutions": [{ "name": "sai-cu-phap", "sql_code": "SELECT FROM WHERE;" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(syntax_wrong["valid"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["caught"], false);
+    assert_eq!(syntax_wrong["wrong_results"][0]["verdict"], "SyntaxError");
 }
 
 // ---------------------------------------------------------------------------
@@ -2808,7 +4210,10 @@ async fn contest_class_code_is_matched_ignoring_case() {
             student_count: 0,
             problem_count: 0,
             assignments: Vec::new(),
+            invite_code: None,
+            is_instructor: true,
         });
+    state.class_instructors.write().unwrap().insert(4242, 2);
 
     let mut payload = running_contest_payload("class-lowercase");
     payload["class_code"] = serde_json::json!("zz-lop-1");
@@ -3222,4 +4627,175 @@ async fn ended_contest_scoreboard_is_open_to_signed_in_users_not_to_outsiders_of
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(json["error_code"], "CONTEST_NOT_JOINED");
+}
+#[tokio::test]
+async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+
+    let (status, list) = send_json(&app, "GET", "/api/v1/problems", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let probs = list.as_array().unwrap();
+    let p1_id = probs[0]["id"].as_i64().unwrap();
+    let p1_slug = probs[0]["slug"].as_str().unwrap().to_string();
+    let p2_id = probs[1]["id"].as_i64().unwrap();
+
+    // Look up a seeded contest so we can verify contest vs practice isolation (#58)
+    let (contest_id, contest_slug) = {
+        let contests = sqljudge_server::state::read_lock(&state.contests);
+        let c = contests.values().next().unwrap();
+        (c.id, c.slug.clone())
+    };
+
+    let make_sub = |id: i64,
+                    user_id: i64,
+                    username: &str,
+                    problem_id: i64,
+                    contest: Option<i64>,
+                    verdict: fulgor_core::Verdict,
+                    sql: &str,
+                    offset_secs: i64| {
+        sqljudge_server::models::SubmissionRecord {
+            id,
+            user_id,
+            username: username.to_string(),
+            problem_id,
+            problem_code: format!("P{problem_id}"),
+            problem_title: format!("Problem {problem_id}"),
+            contest_id: contest,
+            dialect: Dialect::Sqlite,
+            source_code: sql.to_string(),
+            ast_fingerprint: None,
+            verdict,
+            score: if verdict == fulgor_core::Verdict::Accepted {
+                100
+            } else {
+                0
+            },
+            passed_test_count: usize::from(verdict == fulgor_core::Verdict::Accepted),
+            total_test_count: 1,
+            execution_time_ms: Some(5),
+            error_message: None,
+            diff_payload: None,
+            submitter_ip: None,
+            created_at: chrono::Utc::now() + chrono::Duration::seconds(offset_secs),
+        }
+    };
+
+    {
+        let mut subs = sqljudge_server::state::write_lock(&state.submissions);
+        // Student 3: two practice submissions on p1 (older AC, newer WA), one contest submission on p1, one practice on p2
+        subs.push(make_sub(
+            980_001,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_practice'",
+            10,
+        ));
+        subs.push(make_sub(
+            980_002,
+            3,
+            "student_baryuh",
+            p1_id,
+            None,
+            fulgor_core::Verdict::WrongAnswer,
+            "SELECT 'wa_practice'",
+            20,
+        ));
+        subs.push(make_sub(
+            980_003,
+            3,
+            "student_baryuh",
+            p1_id,
+            Some(contest_id),
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'ac_contest'",
+            30,
+        ));
+        subs.push(make_sub(
+            980_004,
+            3,
+            "student_baryuh",
+            p2_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'other_problem'",
+            40,
+        ));
+        // Student 4: practice submission on p1 (source code must remain hidden from student 3)
+        subs.push(make_sub(
+            980_005,
+            4,
+            "student_mai",
+            p1_id,
+            None,
+            fulgor_core::Verdict::Accepted,
+            "SELECT 'secret_mai'",
+            50,
+        ));
+    }
+
+    let student3 = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+
+    // 1. Practice workspace query: ?mine=true&problem=<p1_slug> -> only 2 practice submissions of student 3, newest first, with source_code
+    let (status, practice) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = practice.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["id"], 980_002);
+    assert_eq!(arr[0]["source_code"], "SELECT 'wa_practice'");
+    assert_eq!(arr[1]["id"], 980_001);
+    assert_eq!(arr[1]["source_code"], "SELECT 'ac_practice'");
+
+    // 2. Contest workspace query: ?mine=true&problem=<p1_slug>&contest=<contest_slug> -> only contest submission
+    let (status, in_contest) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?mine=true&problem={p1_slug}&contest={contest_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = in_contest.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_003);
+    assert_eq!(arr[0]["source_code"], "SELECT 'ac_contest'");
+
+    // 3. Viewing another user's submissions via problem filter redacts their source_code
+    let (status, other) = send_json(
+        &app,
+        "GET",
+        &format!("/api/v1/submissions?user=student_mai&problem={p1_slug}"),
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = other.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], 980_005);
+    assert_eq!(arr[0]["source_code"], "");
+
+    // 4. Unknown problem slug returns empty list
+    let (status, missing) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?mine=true&problem=does-not-exist",
+        &student3,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(missing, serde_json::json!([]));
 }

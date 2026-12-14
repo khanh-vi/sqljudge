@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 
-use crate::auth::hash_password;
+use crate::auth::{hash_password, AuthUser};
 use crate::db::Database;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
@@ -42,6 +42,7 @@ pub struct SubmissionEvent {
     pub verdict: Verdict,
     pub current_dataset: usize,
     pub total_datasets: usize,
+    pub score: Option<i32>,
     pub output: Option<VerificationOutput>,
     pub diff: Option<ResultSetDiff>,
     pub message: Option<String>,
@@ -62,6 +63,9 @@ pub struct SubmissionJob {
 
 /// Tuple representation `(problem_id, display_label, title, slug, points)` for contest problems.
 pub type ContestProblemEntry = (i64, String, String, String, i32);
+
+/// Map from `(class_id, user_id)` to enrollment timestamp for in-memory classroom grading.
+pub type ClassMemberJoinTimes = HashMap<(i64, i64), DateTime<Utc>>;
 
 /// Shared application state across Axum handlers.
 #[derive(Clone, Debug)]
@@ -90,9 +94,13 @@ pub struct AppState {
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
     pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
     pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
+    pub er_problems: Arc<RwLock<HashMap<String, crate::er_problems::ErProblem>>>,
+    pub er_attempts: Arc<RwLock<HashSet<(i64, String)>>>,
     pub classes: Arc<RwLock<Vec<ClassroomDto>>>,
     pub class_members: Arc<RwLock<HashSet<(i64, i64)>>>,
+    pub class_member_joined_at: Arc<RwLock<ClassMemberJoinTimes>>,
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
+    pub class_invite_codes: Arc<RwLock<HashMap<i64, String>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
 }
 
@@ -138,9 +146,13 @@ impl AppState {
             problems: Arc::new(RwLock::new(HashMap::new())),
             problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
             bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
+            er_problems: Arc::new(RwLock::new(HashMap::new())),
+            er_attempts: Arc::new(RwLock::new(HashSet::new())),
             classes: Arc::new(RwLock::new(Vec::new())),
             class_members: Arc::new(RwLock::new(HashSet::new())),
+            class_member_joined_at: Arc::new(RwLock::new(HashMap::new())),
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
+            class_invite_codes: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
         };
 
@@ -220,13 +232,86 @@ impl AppState {
         let mut records = if let Some(ref db) = self.db {
             db.list_problems().await?
         } else {
-            read_lock(&self.problems).values().cloned().collect()
+            read_lock(&self.problems)
+                .values()
+                .filter(|p| p.is_visible)
+                .cloned()
+                .collect()
         };
         if self.has_problem_bank() {
             records.retain(|p| !crate::fixtures::SAMPLE_PROBLEM_SLUGS.contains(&p.slug.as_str()));
         }
         records.sort_by_key(|p| p.id);
         Ok(records)
+    }
+
+    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a running contest/class).
+    pub async fn can_access_problem(
+        &self,
+        problem: &ProblemRecord,
+        viewer: Option<&AuthUser>,
+        explicit_contest_id: Option<i64>,
+    ) -> Result<bool, String> {
+        if problem.is_visible {
+            return Ok(true);
+        }
+        let Some(user) = viewer else {
+            return Ok(false);
+        };
+        if user.role.is_admin() || problem.created_by == Some(user.id) {
+            return Ok(true);
+        }
+        if explicit_contest_id.is_some() {
+            return Ok(true);
+        }
+        let now = Utc::now();
+        if let Some(ref db) = self.db {
+            return db
+                .user_has_assigned_access_to_problem(user.id, problem.id, now)
+                .await;
+        }
+
+        let running_contests: Vec<i64> = {
+            let contests = read_lock(&self.contests);
+            let participants = read_lock(&self.contest_participants);
+            contests
+                .values()
+                .filter(|c| {
+                    c.start_time <= now
+                        && now < c.end_time
+                        && (c.created_by == user.id || participants.contains(&(c.id, user.id)))
+                })
+                .map(|c| c.id)
+                .collect()
+        };
+        if !running_contests.is_empty() {
+            let cp = read_lock(&self.contest_problems);
+            for cid in running_contests {
+                if cp
+                    .get(&cid)
+                    .is_some_and(|list| list.iter().any(|(pid, _, _, _, _)| *pid == problem.id))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let classes = read_lock(&self.classes);
+        let members = read_lock(&self.class_members);
+        let instructors = read_lock(&self.class_instructors);
+        for cls in classes.iter() {
+            let in_class =
+                members.contains(&(cls.id, user.id)) || instructors.get(&cls.id) == Some(&user.id);
+            if in_class
+                && cls
+                    .assignments
+                    .iter()
+                    .any(|a| a.problems.iter().any(|p| p.problem_id == problem.id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `slug -> name` of every environment.
@@ -303,9 +388,9 @@ impl AppState {
         problem: &ProblemSpec,
         ds: &ProblemDatasetRecord,
         runtime_namespace: &str,
-    ) -> DatasetSpec {
+    ) -> Result<DatasetSpec, fulgor_core::FulgorError> {
         let scripts = DatasetScripts::new(&ds.ddl_script, &ds.seed_script);
-        let ref_key = RefKey::new(problem.id, ds.dialect, ds.id, &scripts);
+        let ref_key = RefKey::new(problem, ds.dialect, ds.id, &scripts);
 
         let cached_ref = {
             let cache = read_lock(&self.reference_cache);
@@ -313,36 +398,19 @@ impl AppState {
         };
 
         let ref_output = match cached_ref {
-            Some(ro) => Some(ro),
+            Some(ro) => ro,
             None => {
-                if problem.solution_query_for(ds.dialect).is_some() {
-                    match fulgor_judge::generate_reference(
-                        problem,
-                        ds.dialect,
-                        &scripts,
-                        ds.id,
-                        &self.endpoints,
-                    )
-                    .await
-                    {
-                        Ok(ro) => {
-                            let mut cache = write_lock(&self.reference_cache);
-                            cache.insert(ref_key, ro.clone());
-                            Some(ro)
-                        }
-                        Err(err) => {
-                            tracing::warn!(
-                                "Failed to generate reference for problem {} dataset {}: {}",
-                                problem.id,
-                                ds.id,
-                                err
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                }
+                let ro = fulgor_judge::generate_reference(
+                    problem,
+                    ds.dialect,
+                    &scripts,
+                    ds.id,
+                    &self.endpoints,
+                )
+                .await?;
+                let mut cache = write_lock(&self.reference_cache);
+                cache.insert(ref_key, ro.clone());
+                ro
             }
         };
 
@@ -362,14 +430,12 @@ impl AppState {
             expected_preview: None,
         };
 
-        if let Some(ro) = ref_output {
-            spec.expected_columns = ro.columns;
-            spec.expected_row_count = ro.row_count;
-            spec.expected_hashes = ro.hashes;
-            spec.expected_preview = ro.preview;
-        }
+        spec.expected_columns = ref_output.columns;
+        spec.expected_row_count = ref_output.row_count;
+        spec.expected_hashes = ref_output.hashes;
+        spec.expected_preview = ref_output.preview;
 
-        spec
+        Ok(spec)
     }
 
     /// Rebuilds one contestant's standing row from all of their contest
@@ -477,8 +543,8 @@ impl AppState {
                 promoted_at: None,
                 rating: 2400,
                 max_rating: 2400,
-                solved_count: 50,
-                submission_count: 120,
+                solved_count: 0,
+                submission_count: 0,
                 is_active: true,
                 created_at: now,
                 updated_at: now,
@@ -499,8 +565,8 @@ impl AppState {
                 promoted_at: Some(now),
                 rating: 2100,
                 max_rating: 2100,
-                solved_count: 40,
-                submission_count: 85,
+                solved_count: 0,
+                submission_count: 0,
                 is_active: true,
                 created_at: now,
                 updated_at: now,
@@ -521,8 +587,8 @@ impl AppState {
                 promoted_at: None,
                 rating: 1650,
                 max_rating: 1680,
-                solved_count: 15,
-                submission_count: 32,
+                solved_count: 0,
+                submission_count: 0,
                 is_active: true,
                 created_at: now,
                 updated_at: now,
@@ -543,8 +609,8 @@ impl AppState {
                 promoted_at: None,
                 rating: 1580,
                 max_rating: 1610,
-                solved_count: 14,
-                submission_count: 28,
+                solved_count: 0,
+                submission_count: 0,
                 is_active: true,
                 created_at: now,
                 updated_at: now,
@@ -579,6 +645,11 @@ impl AppState {
                             "sample_rows": [[1, "Alice", "Engineering"], [2, "Bob", "HR"]]
                         }]
                     }),
+                    created_by: Some(1),
+                    schema_sql: None,
+                    data_sql: None,
+                    constraints_sql: None,
+                    hidden_patches: Vec::new(),
                 },
             );
             envs.insert(
@@ -621,6 +692,11 @@ impl AppState {
                             }
                         ]
                     }),
+                    created_by: Some(1),
+                    schema_sql: None,
+                    data_sql: None,
+                    constraints_sql: None,
+                    hidden_patches: Vec::new(),
                 },
             );
         }
@@ -760,8 +836,10 @@ impl AppState {
                     solution_queries: hr_sol,
                     verification_queries: None,
                     total_points: 100,
-                    accepted_count: 15,
-                    submission_count: 22,
+                    accepted_count: 0,
+                    submission_count: 0,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![TagDto {
                         id: 1,
                         slug: "select-basics".to_string(),
@@ -820,8 +898,10 @@ impl AppState {
                     solution_queries: qlgv01_sol,
                     verification_queries: None,
                     total_points: 100,
-                    accepted_count: 28,
-                    submission_count: 45,
+                    accepted_count: 0,
+                    submission_count: 0,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![
                         TagDto {
                             id: 2,
@@ -892,8 +972,10 @@ impl AppState {
                     solution_queries: qlgv02_sol,
                     verification_queries: None,
                     total_points: 100,
-                    accepted_count: 41,
-                    submission_count: 58,
+                    accepted_count: 0,
+                    submission_count: 0,
+                    is_visible: true,
+                    created_by: Some(2),
                     tags: vec![TagDto {
                         id: 3,
                         slug: "join".to_string(),
@@ -1017,6 +1099,8 @@ impl AppState {
                 name: "Co So Du Lieu (Database Systems)".to_string(),
                 semester: "HK1-2026".to_string(),
                 instructor_name: "Dr. Khanh Vi".to_string(),
+                is_instructor: false,
+                invite_code: None,
                 student_count: 2,
                 problem_count: 3,
                 assignments: vec![ClassroomAssignmentDto {
@@ -1025,6 +1109,7 @@ impl AppState {
                     description_md: Some(
                         "Hoan thanh cac cau truy van co ban va ket noi bang.".to_string(),
                     ),
+                    created_at: Some((now - chrono::Duration::days(1)).to_rfc3339()),
                     deadline: (now + chrono::Duration::days(7)).to_rfc3339(),
                     problem_count: 3,
                     allow_late: true,
@@ -1066,8 +1151,13 @@ impl AppState {
             let mut members = write_lock(&self.class_members);
             members.insert((101, 3));
             members.insert((101, 4));
+            let mut joined_at = write_lock(&self.class_member_joined_at);
+            joined_at.insert((101, 3), now - chrono::Duration::days(1));
+            joined_at.insert((101, 4), now - chrono::Duration::days(1));
             let mut instructors = write_lock(&self.class_instructors);
             instructors.insert(101, 2);
+            let mut invite_codes = write_lock(&self.class_invite_codes);
+            invite_codes.insert(101, "IT004INV".to_string());
         }
     }
 }
@@ -1080,4 +1170,48 @@ fn default_seed_password() -> String {
 #[cfg(not(debug_assertions))]
 fn default_seed_password() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reference_errors_are_not_replaced_with_empty_results_or_stale_cache() {
+        let (jobs, _) = flume::bounded(1);
+        let (events, _) = broadcast::channel(1);
+        let state = AppState::new(jobs, events);
+        let mut problem = ProblemSpec {
+            allowed_tables: vec!["Employees".to_string()],
+            ..ProblemSpec::default()
+        };
+        problem.solution_queries.insert(
+            "default".to_string(),
+            "SELECT id FROM Employees WHERE id < 0".to_string(),
+        );
+        let dataset = ProblemDatasetRecord {
+            id: 1,
+            environment_id: 1,
+            dialect: Dialect::Sqlite,
+            dataset_name: "test".to_string(),
+            schema_namespace: "test".to_string(),
+            is_public: true,
+            weight_score: 100,
+            ddl_script: "CREATE TABLE Employees (id INT);".to_string(),
+            seed_script: "INSERT INTO Employees VALUES (1);".to_string(),
+        };
+
+        let valid = state.prepare_dataset_spec(&problem, &dataset, "test").await;
+        assert!(valid.is_ok());
+        assert_eq!(valid.ok().map(|spec| spec.expected_row_count), Some(0));
+
+        problem.solution_queries.insert(
+            "default".to_string(),
+            "SELECT missing FROM Employees".to_string(),
+        );
+        assert!(state
+            .prepare_dataset_spec(&problem, &dataset, "test")
+            .await
+            .is_err());
+    }
 }

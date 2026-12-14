@@ -12,18 +12,58 @@ use tokio_postgres::{Config, NoTls, Row};
 use crate::auth::hash_password;
 use crate::models::{
     AssignmentProblemDto, ClassroomAssignmentDto, ClassroomDto, ContestRecord,
-    ContestStandingRecord, DatasetSummaryDto, EnvironmentRecord, EnvironmentSummaryDto,
-    ProblemDatasetRecord, ProblemEditorDto, ProblemRecord, ProblemScoreboardCell, RoleAuditLog,
-    StudentGradeDto, SubmissionRecord, TagDto, UserRecord, WrongSolutionDto,
+    ContestStandingRecord, DatasetSummaryDto, EnvironmentEditorDto, EnvironmentRecord,
+    EnvironmentSummaryDto, HiddenPatchDto, ProblemDatasetRecord, ProblemEditorDto, ProblemRecord,
+    ProblemScoreboardCell, RoleAuditLog, StudentGradeDto, StudentProblemGradeDto, SubmissionRecord,
+    TagDto, UserRecord, WrongSolutionDto,
 };
 use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMESPACE_PREFIX};
 
 const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesis.sql");
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const CONTEST_PLAGIARISM_FLAG_SQL: &str =
-    include_str!("../../../migrations/0004_contest_plagiarism_flag.sql");
+    include_str!("../../../migrations/0011_contest_plagiarism_flag.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
+const DATASET_FK_SQL: &str =
+    include_str!("../../../migrations/0004_dataset_fk_on_delete_set_null.sql");
+const EDITOR_ENV_SOURCES_SQL: &str =
+    include_str!("../../../migrations/0005_environment_editor_sources.sql");
+const USER_IDENTITY_UNIQUENESS_SQL: &str =
+    include_str!("../../../migrations/0006_user_identity_uniqueness.sql");
+const ER_PROBLEMS_SQL: &str = include_str!("../../../migrations/0007_er_problems.sql");
+const SUBMISSION_LEASES_SQL: &str = include_str!("../../../migrations/0008_submission_leases.sql");
+const RECONCILE_SUBMISSION_COUNTERS_SQL: &str =
+    include_str!("../../../migrations/0009_reconcile_submission_counters.sql");
+const CLASS_INVITE_CODE_SQL: &str = include_str!("../../../migrations/0010_class_invite_code.sql");
+
+/// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
+#[must_use]
+pub fn generate_class_invite_code() -> String {
+    uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+#[derive(Debug)]
+pub enum CreateUserError {
+    UsernameTaken,
+    EmailTaken,
+    StudentCodeTaken,
+    Database(String),
+}
+
+/// Contest scope filter when listing submissions (#58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionContestFilter {
+    All,
+    PracticeOnly,
+    Contest(i64),
+}
 
 /// Access outcome when reading a specific classroom by code.
 #[derive(Debug)]
@@ -33,6 +73,15 @@ pub enum ClassAccessResult {
     Allowed(ClassroomDto),
 }
 
+/// Access level when reading a classroom's gradebook (#88).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GradebookAccess {
+    NotFound,
+    Forbidden,
+    Instructor(i64),
+    Member(i64),
+}
+
 /// Domain-level validation/permission errors for classroom mutations.
 #[derive(Debug)]
 pub enum ClassActionError {
@@ -40,6 +89,21 @@ pub enum ClassActionError {
     Forbidden(String),
     Conflict(String),
     BadRequest(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum GradebookClass<'a> {
+    Code(&'a str),
+    Id(i64),
+}
+
+impl std::fmt::Display for GradebookClass<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(code) => write!(f, "{code}"),
+            Self::Id(id) => write!(f, "{id}"),
+        }
+    }
 }
 
 /// Scores a single assigned problem based on first `Accepted` timestamp vs deadline and late policy.
@@ -304,7 +368,7 @@ impl Database {
         Ok(Self { pool })
     }
 
-    async fn client(&self) -> Result<deadpool_postgres::Client, String> {
+    pub(crate) async fn client(&self) -> Result<deadpool_postgres::Client, String> {
         self.pool
             .get()
             .await
@@ -366,6 +430,34 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to apply problem_wrong_solutions migration: {e}"))?;
         client
+            .batch_execute(DATASET_FK_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply dataset_fk migration: {e}"))?;
+        client
+            .batch_execute(EDITOR_ENV_SOURCES_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply editor_env_sources migration: {e}"))?;
+        client
+            .batch_execute(USER_IDENTITY_UNIQUENESS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply user identity uniqueness migration (resolve existing case-insensitive duplicates): {e}"))?;
+        client
+            .batch_execute(ER_PROBLEMS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply ER problems migration: {e}"))?;
+        client
+            .batch_execute(SUBMISSION_LEASES_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply submission leases migration: {e}"))?;
+        client
+            .batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL)
+            .await
+            .map_err(|e| format!("Failed to reconcile submission counters: {e}"))?;
+        client
+            .batch_execute(CLASS_INVITE_CODE_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply class_invite_code migration: {e}"))?;
+        client
             .batch_execute(CONTEST_PLAGIARISM_FLAG_SQL)
             .await
             .map_err(|e| format!("Failed to apply contest plagiarism flag migration: {e}"))?;
@@ -382,7 +474,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('admin', 'admin@sqljudge.uit.edu.vn', NULL, 'Super Administrator', $1, 'admin', 2400, 2400, 50, 120)
+                 VALUES ('admin', 'admin@sqljudge.uit.edu.vn', NULL, 'Super Administrator', $1, 'admin', 2400, 2400, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&admin_hash],
             )
@@ -400,7 +492,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, promoted_by, promoted_at, rating, max_rating, solved_count, submission_count)
-                 VALUES ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'GV202401', 'Dr. Khanh Vi', $1, 'subadmin', 1, NOW(), 2100, 2100, 40, 85)
+                 VALUES ('instructor_khanhvi', 'khanhvi@uit.edu.vn', 'GV202401', 'Dr. Khanh Vi', $1, 'subadmin', 1, NOW(), 2100, 2100, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -410,7 +502,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('student_baryuh', 'baryuh@student.uit.edu.vn', '22520001', 'Nguyen Gia Huy', $1, 'member', 1650, 1680, 15, 32)
+                 VALUES ('student_baryuh', 'baryuh@student.uit.edu.vn', '22520001', 'Nguyen Gia Huy', $1, 'member', 1650, 1680, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -420,7 +512,7 @@ impl Database {
         client
             .execute(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role, rating, max_rating, solved_count, submission_count)
-                 VALUES ('student_mai', 'mai@student.uit.edu.vn', '22520145', 'Tran Thi Mai', $1, 'member', 1580, 1610, 14, 28)
+                 VALUES ('student_mai', 'mai@student.uit.edu.vn', '22520145', 'Tran Thi Mai', $1, 'member', 1580, 1610, 0, 0)
                  ON CONFLICT (username) DO NOTHING",
                 &[&demo_hash],
             )
@@ -746,7 +838,7 @@ impl Database {
                  VALUES ('QLGV00', 'engineering-staff-roster', 'Danh sách nhân viên phòng Engineering', $1, 'easy', 'query_only',
                          'Liệt kê `id`, `name`, `Department` của tất cả nhân viên thuộc phòng `Engineering`, sắp xếp theo `id` tăng dần.',
                          'Lọc dòng bằng `WHERE Department = ''Engineering''`.',
-                         TRUE, $2, 100, 15, 22, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&hr_env_id, &Json(&hr_solution), &admin_id],
@@ -763,7 +855,7 @@ impl Database {
                  VALUES ('QLGV01', 'student-highest-gpa-by-class', 'Học viên có GPA cao nhất mỗi lớp', $1, 'medium', 'query_only',
                          'Với mỗi lớp (`MALOP`), tìm học viên có `GPA` cao nhất. Kết quả gồm `MALOP`, `MAHV`, `HOTEN`, `GPA`, sắp xếp theo `MALOP` tăng dần.',
                          'So sánh từng dòng với `SELECT MAX(GPA)` của cùng `MALOP` (correlated subquery).',
-                         TRUE, $2, 100, 28, 45, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv01_solution), &admin_id],
@@ -780,7 +872,7 @@ impl Database {
                  VALUES ('QLGV02', 'high-gpa-students', 'Học viên giỏi (GPA >= 8.0)', $1, 'easy', 'query_only',
                          'Liệt kê `MAHV`, `HOTEN`, `TENLOP`, `GPA` của các học viên có `GPA >= 8.0`, sắp xếp theo `GPA` giảm dần, rồi theo `MAHV` tăng dần.',
                          '`JOIN` bảng `HOCVIEN` với `LOP` theo `MALOP`.',
-                         TRUE, $2, 100, 41, 58, TRUE, $3)
+                         TRUE, $2, 100, 0, 0, TRUE, $3)
                  ON CONFLICT (slug) DO UPDATE SET solution_queries = EXCLUDED.solution_queries,
                      title = EXCLUDED.title, statement_md = EXCLUDED.statement_md, hint_md = EXCLUDED.hint_md",
                 &[&qlgv_env_id, &Json(&qlgv02_solution), &admin_id],
@@ -805,8 +897,8 @@ impl Database {
         // 6. Seed class + members
         client
             .execute(
-                "INSERT INTO classes (code, name, semester, instructor_id)
-                 VALUES ('IT004.O21.1', 'Co So Du Lieu (Database Systems)', 'HK1-2026', $1)
+                "INSERT INTO classes (code, invite_code, name, semester, instructor_id)
+                 VALUES ('IT004.O21.1', UPPER(SUBSTRING(MD5(random()::text) FROM 1 FOR 8)), 'Co So Du Lieu (Database Systems)', 'HK1-2026', $1)
                  ON CONFLICT (code) DO NOTHING",
                 &[&subadmin_id],
             )
@@ -1169,8 +1261,8 @@ impl Database {
         password_hash: &str,
         full_name: &str,
         student_code: Option<&str>,
-    ) -> Result<UserRecord, String> {
-        let client = self.client().await?;
+    ) -> Result<UserRecord, CreateUserError> {
+        let client = self.client().await.map_err(CreateUserError::Database)?;
         let row = client
             .query_one(
                 "INSERT INTO users (username, email, student_code, full_name, password_hash, role)
@@ -1181,7 +1273,19 @@ impl Database {
                 &[&username, &email, &student_code, &full_name, &password_hash],
             )
             .await
-            .map_err(|e| format!("Failed to create user '{username}': {e}"))?;
+            .map_err(|e| {
+                if let Some(db_error) = e.as_db_error() {
+                    if db_error.code() == &tokio_postgres::error::SqlState::UNIQUE_VIOLATION {
+                        match db_error.constraint() {
+                            Some("users_username_key" | "users_username_lower_unique") => return CreateUserError::UsernameTaken,
+                            Some("users_email_key" | "users_email_lower_unique") => return CreateUserError::EmailTaken,
+                            Some("users_student_code_key") => return CreateUserError::StudentCodeTaken,
+                            _ => {}
+                        }
+                    }
+                }
+                CreateUserError::Database(format!("Failed to create user: {e}"))
+            })?;
 
         Ok(row_to_user(&row))
     }
@@ -1315,20 +1419,78 @@ impl Database {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT id, slug, name, description_md, allowed_tables, schema_metadata
+                "SELECT id, slug, name, description_md, allowed_tables, schema_metadata,
+                        created_by, schema_sql, data_sql, constraints_sql, hidden_patches
                  FROM db_environments WHERE slug = $1",
                 &[&slug],
             )
             .await
             .map_err(|e| format!("Query get_environment_by_slug failed: {e}"))?;
 
-        Ok(row.map(|r| EnvironmentRecord {
-            id: r.get(0),
-            slug: r.get(1),
-            name: r.get(2),
-            description_md: r.get(3),
-            allowed_tables: r.get(4),
-            schema_metadata: r.get(5),
+        Ok(row.map(|r| {
+            let patches_json: JsonValue = r.get(10);
+            let hidden_patches =
+                serde_json::from_value::<Vec<HiddenPatchDto>>(patches_json).unwrap_or_default();
+            EnvironmentRecord {
+                id: r.get(0),
+                slug: r.get(1),
+                name: r.get(2),
+                description_md: r.get(3),
+                allowed_tables: r.get(4),
+                schema_metadata: r.get(5),
+                created_by: r.get(6),
+                schema_sql: r.get(7),
+                data_sql: r.get(8),
+                constraints_sql: r.get(9),
+                hidden_patches,
+            }
+        }))
+    }
+
+    pub async fn get_environment_for_editor(
+        &self,
+        slug: &str,
+    ) -> Result<Option<EnvironmentEditorDto>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT e.id, e.slug, e.name, COALESCE(e.description_md, ''),
+                        COALESCE(e.schema_sql, ''), COALESCE(e.data_sql, ''),
+                        e.constraints_sql, e.hidden_patches, e.created_by,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS is_bank,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = e.id
+                              AND ed.schema_namespace LIKE 'custom!_%' ESCAPE '!'
+                        ) AS is_custom
+                 FROM db_environments e
+                 WHERE e.slug = $1",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| format!("Query get_environment_for_editor failed: {e}"))?;
+
+        Ok(row.map(|r| {
+            let patches_json: JsonValue = r.get(7);
+            let hidden_patches =
+                serde_json::from_value::<Vec<HiddenPatchDto>>(patches_json).unwrap_or_default();
+            EnvironmentEditorDto {
+                id: r.get(0),
+                slug: r.get(1),
+                name: r.get(2),
+                description_md: r.get(3),
+                schema_sql: r.get(4),
+                data_sql: r.get(5),
+                constraints_sql: r.get(6),
+                hidden_patches,
+                created_by: r.get(8),
+                is_bank: r.get(9),
+                is_custom: r.get(10),
+            }
         }))
     }
 
@@ -1418,7 +1580,8 @@ impl Database {
                             SELECT 1 FROM environment_datasets ed
                             WHERE ed.environment_id = e.id
                               AND ed.schema_namespace LIKE 'custom!_%' ESCAPE '!'
-                        ) AS is_custom
+                        ) AS is_custom,
+                        e.created_by
                  FROM db_environments e
                  ORDER BY e.id ASC",
                 &[],
@@ -1462,18 +1625,27 @@ impl Database {
                     allowed_tables: r.get(4),
                     is_bank: r.get(5),
                     is_custom: r.get(6),
+                    created_by: r.get(7),
                     dataset_count,
                     datasets,
+                    affected_problems: Vec::new(),
                 }
             })
             .collect())
     }
 
-    pub async fn upsert_custom_environment(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_custom_environment(
         &self,
         env: &BankEnvironment,
-        created_by: i64,
-    ) -> Result<Result<EnvironmentSummaryDto, String>, String> {
+        schema_sql: &str,
+        data_sql: &str,
+        constraints_sql: Option<&str>,
+        hidden_patches: &[HiddenPatchDto],
+        actor_id: i64,
+        actor_role: UserRole,
+        allow_update: bool,
+    ) -> Result<Result<EnvironmentSummaryDto, (u16, &'static str, String)>, String> {
         let mut client = self.client().await?;
         let tx = client
             .transaction()
@@ -1482,12 +1654,12 @@ impl Database {
 
         let existing = tx
             .query_opt(
-                "SELECT e.id,
+                "SELECT e.id, e.created_by,
                         EXISTS (
                             SELECT 1 FROM environment_datasets ed
                             WHERE ed.environment_id = e.id
                               AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                        )
+                        ) AS is_bank
                  FROM db_environments e
                  WHERE e.slug = $1",
                 &[&env.slug],
@@ -1495,55 +1667,124 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to check environment '{}': {e}", env.slug))?;
 
-        if let Some(row) = existing {
-            let is_bank: bool = row.get(1);
+        if let Some(ref row) = existing {
+            let is_bank: bool = row.get(2);
             if is_bank {
-                return Ok(Err(format!(
-                    "Environment '{}' is managed by problem-bank/ files; create a new slug instead.",
-                    env.slug
+                return Ok(Err((
+                    409,
+                    "BANK_ENVIRONMENT_PROTECTED",
+                    format!(
+                        "Môi trường '{}' thuộc ngân hàng đề (problem-bank/); không thể chỉnh sửa từ giao diện.",
+                        env.slug
+                    ),
                 )));
             }
+            if !allow_update {
+                return Ok(Err((
+                    409,
+                    "ENVIRONMENT_SLUG_EXISTS",
+                    format!(
+                        "Slug môi trường '{}' đã tồn tại; hãy chọn slug khác hoặc bấm Sửa ở môi trường đã có.",
+                        env.slug
+                    ),
+                )));
+            }
+            let owner_id: Option<i64> = row.get(1);
+            if !actor_role.is_admin() && owner_id != Some(actor_id) {
+                return Ok(Err((
+                    403,
+                    "FORBIDDEN",
+                    "Chỉ người tạo môi trường hoặc quản trị viên mới được sửa môi trường này."
+                        .to_string(),
+                )));
+            }
+        } else if allow_update {
+            return Ok(Err((
+                404,
+                "ENVIRONMENT_NOT_FOUND",
+                format!("Không tìm thấy môi trường '{}'.", env.slug),
+            )));
         }
 
-        let env_id: i64 = tx
-            .query_one(
-                "INSERT INTO db_environments (slug, name, description_md, allowed_tables, schema_metadata, created_by, is_public)
-                 VALUES ($1, $2, $3, $4, $5, $6, TRUE)
-                 ON CONFLICT (slug) DO UPDATE SET
-                     name = EXCLUDED.name,
-                     description_md = EXCLUDED.description_md,
-                     allowed_tables = EXCLUDED.allowed_tables,
-                     schema_metadata = EXCLUDED.schema_metadata,
-                     updated_at = NOW()
-                 RETURNING id",
-                &[
-                    &env.slug,
-                    &env.name,
-                    &env.description_md,
-                    &env.tables,
-                    &Json(&env.schema_metadata),
-                    &created_by,
-                ],
-            )
-            .await
-            .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?
-            .get(0);
+        let patches_json = serde_json::to_value(hidden_patches)
+            .map_err(|e| format!("Failed to serialize hidden_patches: {e}"))?;
 
-        tx.execute(
-            "DELETE FROM environment_datasets
-             WHERE environment_id = $1 AND schema_namespace LIKE 'custom!_%' ESCAPE '!'",
-            &[&env_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to replace custom datasets: {e}"))?;
+        let (env_id, owner_id): (i64, Option<i64>) = if let Some(row) = existing {
+            let existing_id: i64 = row.get(0);
+            let row_out = tx
+                .query_one(
+                    "UPDATE db_environments
+                     SET name = $1,
+                         description_md = $2,
+                         allowed_tables = $3,
+                         schema_metadata = $4,
+                         schema_sql = $5,
+                         data_sql = $6,
+                         constraints_sql = $7,
+                         hidden_patches = $8,
+                         updated_at = NOW()
+                     WHERE id = $9
+                     RETURNING id, created_by",
+                    &[
+                        &env.name,
+                        &env.description_md,
+                        &env.tables,
+                        &Json(&env.schema_metadata),
+                        &schema_sql,
+                        &data_sql,
+                        &constraints_sql,
+                        &patches_json,
+                        &existing_id,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("Failed to update environment '{}': {e}", env.slug))?;
+            (row_out.get(0), row_out.get(1))
+        } else {
+            let row_out = tx
+                .query_one(
+                    "INSERT INTO db_environments (
+                         slug, name, description_md, allowed_tables, schema_metadata,
+                         created_by, is_public, schema_sql, data_sql, constraints_sql, hidden_patches
+                     )
+                     VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8, $9, $10)
+                     RETURNING id, created_by",
+                    &[
+                        &env.slug,
+                        &env.name,
+                        &env.description_md,
+                        &env.tables,
+                        &Json(&env.schema_metadata),
+                        &actor_id,
+                        &schema_sql,
+                        &data_sql,
+                        &constraints_sql,
+                        &patches_json,
+                    ],
+                )
+                .await
+                .map_err(|e| format!("Failed to save environment '{}': {e}", env.slug))?;
+            (row_out.get(0), row_out.get(1))
+        };
 
         let dialect = BANK_DIALECT.as_str();
         let mut datasets = Vec::with_capacity(env.datasets.len());
+        let mut kept_namespaces = Vec::with_capacity(env.datasets.len());
         for ds in &env.datasets {
             let ds_id: i64 = tx
                 .query_one(
-                    "INSERT INTO environment_datasets (environment_id, dialect, dataset_name, schema_namespace, is_public, weight_score, ddl_script, seed_script)
+                    "INSERT INTO environment_datasets (
+                         environment_id, dialect, dataset_name, schema_namespace,
+                         is_public, weight_score, ddl_script, seed_script
+                     )
                      VALUES ($1, $2::text::sql_dialect, $3, $4, $5, $6, $7, $8)
+                     ON CONFLICT (dialect, schema_namespace) DO UPDATE SET
+                         environment_id = EXCLUDED.environment_id,
+                         dataset_name = EXCLUDED.dataset_name,
+                         is_public = EXCLUDED.is_public,
+                         weight_score = EXCLUDED.weight_score,
+                         ddl_script = EXCLUDED.ddl_script,
+                         seed_script = EXCLUDED.seed_script
                      RETURNING id",
                     &[
                         &env_id,
@@ -1557,8 +1798,9 @@ impl Database {
                     ],
                 )
                 .await
-                .map_err(|e| format!("Failed to insert dataset '{}': {e}", ds.name))?
+                .map_err(|e| format!("Failed to upsert dataset '{}': {e}", ds.name))?
                 .get(0);
+            kept_namespaces.push(ds.schema_namespace.clone());
             datasets.push(DatasetSummaryDto {
                 id: ds_id,
                 dataset_name: ds.name.clone(),
@@ -1566,6 +1808,16 @@ impl Database {
                 weight_score: ds.weight_score,
             });
         }
+
+        tx.execute(
+            "DELETE FROM environment_datasets
+             WHERE environment_id = $1
+               AND schema_namespace LIKE 'custom!_%' ESCAPE '!'
+               AND NOT (schema_namespace = ANY($2))",
+            &[&env_id, &kept_namespaces],
+        )
+        .await
+        .map_err(|e| format!("Failed to prune removed custom datasets: {e}"))?;
 
         tx.commit()
             .await
@@ -1580,8 +1832,10 @@ impl Database {
             allowed_tables: env.tables.clone(),
             is_bank: false,
             is_custom: true,
+            created_by: owner_id,
             dataset_count,
             datasets,
+            affected_problems: Vec::new(),
         }))
     }
 
@@ -1641,6 +1895,8 @@ impl Database {
             title: p.title,
             environment_slug: p.environment_slug,
             is_bank,
+            is_visible: p.is_visible,
+            created_by: p.created_by,
             difficulty: p.difficulty,
             mode: p.mode,
             statement_md: p.statement_md,
@@ -1678,7 +1934,9 @@ impl Database {
         solution_sql: &str,
         check_query: Option<&str>,
         wrong_solutions: &[WrongSolutionDto],
-        created_by: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+        is_visible: Option<bool>,
         is_bank_slug: bool,
         allow_overwrite: bool,
     ) -> Result<Result<ProblemEditorDto, (u16, &'static str, String)>, String> {
@@ -1706,7 +1964,7 @@ impl Database {
             return Ok(Err((
                 404,
                 "ENVIRONMENT_NOT_FOUND",
-                format!("Environment '{environment_slug}' not found."),
+                format!("Không tìm thấy môi trường '{environment_slug}'."),
             )));
         };
         let env_id: i64 = env_row.get(0);
@@ -1716,31 +1974,41 @@ impl Database {
                 409,
                 "BANK_PROBLEM_PROTECTED",
                 format!(
-                    "Environment '{environment_slug}' belongs to problem-bank/; create and select a custom environment instead."
+                    "Môi trường '{environment_slug}' thuộc ngân hàng đề (problem-bank/); hãy tạo và chọn môi trường tùy chỉnh trước."
                 ),
             )));
         }
 
         let existing_prob = tx
             .query_opt(
-                "SELECT EXISTS (
-                     SELECT 1 FROM environment_datasets ed
-                     WHERE ed.environment_id = p.environment_id
-                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                 ) AS in_bank_env
+                "SELECT p.created_by, p.is_visible,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = p.environment_id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS in_bank_env
                  FROM problems p
                  WHERE p.slug = $1",
                 &[&slug],
             )
             .await
             .map_err(|e| format!("Failed to check problem slug ownership: {e}"))?;
-        let existing_in_bank: Option<bool> = existing_prob.map(|r| r.get(0));
+
+        let (existing_owner, existing_visible, existing_in_bank): (
+            Option<i64>,
+            Option<bool>,
+            Option<bool>,
+        ) = match existing_prob {
+            Some(r) => (r.get(0), Some(r.get(1)), Some(r.get(2))),
+            None => (None, None, None),
+        };
+
         if is_bank_slug || existing_in_bank == Some(true) {
             return Ok(Err((
                 409,
                 "BANK_PROBLEM_PROTECTED",
                 format!(
-                    "Problem '{slug}' belongs to problem-bank/ and cannot be modified from the web editor."
+                    "Đề '{slug}' thuộc ngân hàng đề (problem-bank/), không thể chỉnh sửa từ giao diện web."
                 ),
             )));
         }
@@ -1748,10 +2016,24 @@ impl Database {
             return Ok(Err((
                 409,
                 "PROBLEM_SLUG_EXISTS",
-                format!(
-                    "Problem slug '{slug}' already exists; use PUT /api/v1/subadmin/problems/{slug} to update it."
-                ),
+                format!("Slug đề '{slug}' đã tồn tại; hãy chọn slug khác hoặc mở đề để sửa."),
             )));
+        }
+        if allow_overwrite {
+            if existing_in_bank.is_none() {
+                return Ok(Err((
+                    404,
+                    "PROBLEM_NOT_FOUND",
+                    format!("Không tìm thấy đề '{slug}'."),
+                )));
+            }
+            if !actor_role.is_admin() && existing_owner != Some(actor_id) {
+                return Ok(Err((
+                    403,
+                    "FORBIDDEN",
+                    "Chỉ người tạo đề hoặc quản trị viên mới được chỉnh sửa đề này.".to_string(),
+                )));
+            }
         }
 
         let code_conflict = tx
@@ -1765,9 +2047,15 @@ impl Database {
             return Ok(Err((
                 409,
                 "PROBLEM_CODE_EXISTS",
-                format!("Problem code '{code}' already exists on another problem."),
+                format!("Mã đề '{code}' đã tồn tại trên một đề khác."),
             )));
         }
+
+        let effective_visible = if allow_overwrite {
+            is_visible.unwrap_or_else(|| existing_visible.unwrap_or(false))
+        } else {
+            is_visible.unwrap_or(false)
+        };
 
         let mode_str = match mode {
             ProblemMode::QueryOnly => "query_only",
@@ -1792,7 +2080,7 @@ impl Database {
                      $1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
                      $8, $9, $10, FALSE, $11,
                      $12, $13, $14, $15,
-                     TRUE, $16
+                     $16, $17
                  )
                  ON CONFLICT (slug) DO UPDATE SET
                      code = EXCLUDED.code,
@@ -1809,7 +2097,7 @@ impl Database {
                      forbidden_ast_keywords = EXCLUDED.forbidden_ast_keywords,
                      solution_queries = EXCLUDED.solution_queries,
                      verification_queries = EXCLUDED.verification_queries,
-                     is_visible = TRUE,
+                     is_visible = EXCLUDED.is_visible,
                      updated_at = NOW()
                  RETURNING id",
                 &[
@@ -1828,7 +2116,8 @@ impl Database {
                     &forbidden_ast_keywords,
                     &solution_json,
                     &verification_json,
-                    &created_by,
+                    &effective_visible,
+                    &actor_id,
                 ],
             )
             .await
@@ -1850,7 +2139,7 @@ impl Database {
             let display = tag_display_name(&clean);
             tx.execute(
                 "INSERT INTO tags (slug, name) VALUES ($1, $2)
-                 ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name",
+                 ON CONFLICT (slug) DO NOTHING",
                 &[&clean, &display],
             )
             .await
@@ -1895,6 +2184,64 @@ impl Database {
             .await?
             .ok_or_else(|| "Problem saved but failed to reload.".to_string())?;
         Ok(Ok(dto))
+    }
+
+    pub async fn set_problem_visibility(
+        &self,
+        slug: &str,
+        is_visible: bool,
+        actor_id: i64,
+        actor_role: UserRole,
+        is_bank_slug: bool,
+    ) -> Result<Result<bool, (u16, &'static str, String)>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT p.id, p.created_by,
+                        EXISTS (
+                            SELECT 1 FROM environment_datasets ed
+                            WHERE ed.environment_id = p.environment_id
+                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                        ) AS in_bank_env
+                 FROM problems p
+                 WHERE p.slug = $1",
+                &[&slug],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup problem '{slug}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err((
+                404,
+                "PROBLEM_NOT_FOUND",
+                format!("Không tìm thấy đề '{slug}'."),
+            )));
+        };
+        let pid: i64 = r.get(0);
+        let owner_id: Option<i64> = r.get(1);
+        let in_bank_env: bool = r.get(2);
+        if is_bank_slug || in_bank_env {
+            return Ok(Err((
+                409,
+                "BANK_PROBLEM_PROTECTED",
+                format!("Đề '{slug}' thuộc ngân hàng đề (problem-bank/), không thể ẩn hoặc sửa từ giao diện."),
+            )));
+        }
+        if !actor_role.is_admin() && owner_id != Some(actor_id) {
+            return Ok(Err((
+                403,
+                "FORBIDDEN",
+                "Chỉ người tạo đề hoặc quản trị viên mới được đổi trạng thái hiển thị đề này."
+                    .to_string(),
+            )));
+        }
+        client
+            .execute(
+                "UPDATE problems SET is_visible = $2, updated_at = NOW() WHERE id = $1",
+                &[&pid, &is_visible],
+            )
+            .await
+            .map_err(|e| format!("Failed to update problem visibility: {e}"))?;
+        Ok(Ok(is_visible))
     }
 
     async fn fetch_tags_for_problems(
@@ -1972,9 +2319,74 @@ impl Database {
             total_points: r.get(22),
             accepted_count: r.get(23),
             submission_count: r.get(24),
+            is_visible: r.get(25),
+            created_by: r.get(26),
             tags,
             starter_queries,
         }
+    }
+
+    async fn hydrate_problems(
+        &self,
+        client: &deadpool_postgres::Client,
+        rows: &[Row],
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+        let mut tags_map = self.fetch_tags_for_problems(client, &ids).await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let id: i64 = r.get(0);
+                let tags = tags_map.remove(&id).unwrap_or_default();
+                Self::row_to_problem(r, tags)
+            })
+            .collect())
+    }
+
+    /// True if `user_id` is enrolled/instructs a running contest or non-archived class assignment using `problem_id`.
+    pub async fn user_has_assigned_access_to_problem(
+        &self,
+        user_id: i64,
+        problem_id: i64,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                     FROM contest_problems cp
+                     JOIN contests c ON c.id = cp.contest_id
+                     WHERE cp.problem_id = $2
+                       AND c.start_time <= $3
+                       AND $3 < c.end_time
+                       AND (
+                           c.created_by = $1
+                           OR EXISTS (
+                               SELECT 1 FROM contest_participants cpart
+                               WHERE cpart.contest_id = c.id AND cpart.user_id = $1
+                           )
+                       )
+                 ) OR EXISTS (
+                     SELECT 1
+                     FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
+                     JOIN classes cl ON cl.id = ca.class_id
+                     WHERE ap.problem_id = $2
+                       AND cl.is_archived = FALSE
+                       AND (
+                           cl.instructor_id = $1
+                           OR EXISTS (
+                               SELECT 1 FROM class_members cm
+                               WHERE cm.class_id = cl.id AND cm.user_id = $1
+                           )
+                       )
+                 )",
+                &[&user_id, &problem_id, &now],
+            )
+            .await
+            .map_err(|e| format!("Query user_has_assigned_access_to_problem failed: {e}"))?;
+        Ok(row.get(0))
     }
 
     /// Problems the user has submitted to, with whether any submission was Accepted
@@ -2004,7 +2416,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.is_visible = TRUE
@@ -2014,17 +2426,65 @@ impl Database {
             .await
             .map_err(|e| format!("Query list_problems failed: {e}"))?;
 
-        let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
-        let mut tags_map = self.fetch_tags_for_problems(&client, &ids).await?;
+        self.hydrate_problems(&client, &rows).await
+    }
 
-        Ok(rows
-            .iter()
-            .map(|r| {
-                let id: i64 = r.get(0);
-                let tags = tags_map.remove(&id).unwrap_or_default();
-                Self::row_to_problem(r, tags)
-            })
-            .collect())
+    pub async fn list_editable_problems(
+        &self,
+        actor_id: i64,
+        is_admin: bool,
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT p.id, p.code, p.slug, p.title, p.environment_id, e.slug,
+                        p.difficulty::text, p.mode::text, p.statement_md, p.hint_md, p.editorial_md,
+                        p.strict_order, p.case_sensitive_cols, p.trim_trailing_space,
+                        p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
+                        p.solution_queries, p.verification_queries, p.float_epsilon,
+                        p.time_limit_ms, p.max_rows_limit, p.total_points,
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
+                 FROM problems p
+                 JOIN db_environments e ON e.id = p.environment_id
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM environment_datasets ed
+                     WHERE ed.environment_id = p.environment_id
+                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
+                 )
+                   AND ($2 OR p.created_by = $1)
+                 ORDER BY p.id DESC",
+                &[&actor_id, &is_admin],
+            )
+            .await
+            .map_err(|e| format!("Query list_editable_problems failed: {e}"))?;
+
+        self.hydrate_problems(&client, &rows).await
+    }
+
+    pub async fn list_problems_by_environment(
+        &self,
+        environment_id: i64,
+    ) -> Result<Vec<ProblemRecord>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT p.id, p.code, p.slug, p.title, p.environment_id, e.slug,
+                        p.difficulty::text, p.mode::text, p.statement_md, p.hint_md, p.editorial_md,
+                        p.strict_order, p.case_sensitive_cols, p.trim_trailing_space,
+                        p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
+                        p.solution_queries, p.verification_queries, p.float_epsilon,
+                        p.time_limit_ms, p.max_rows_limit, p.total_points,
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
+                 FROM problems p
+                 JOIN db_environments e ON e.id = p.environment_id
+                 WHERE p.environment_id = $1
+                 ORDER BY p.id ASC",
+                &[&environment_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_problems_by_environment failed: {e}"))?;
+
+        self.hydrate_problems(&client, &rows).await
     }
 
     pub async fn get_problem_by_slug(&self, slug: &str) -> Result<Option<ProblemRecord>, String> {
@@ -2037,7 +2497,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.slug = $1",
@@ -2065,7 +2525,7 @@ impl Database {
                         p.override_allowed_tables, e.allowed_tables, p.forbidden_ast_keywords,
                         p.solution_queries, p.verification_queries, p.float_epsilon,
                         p.time_limit_ms, p.max_rows_limit, p.total_points,
-                        p.accepted_count, p.submission_count
+                        p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
                  WHERE p.id = $1",
@@ -2085,6 +2545,56 @@ impl Database {
     // -------------------------------------------------------------------------
     // Submissions & Testcase Logs
     // -------------------------------------------------------------------------
+    /// Claims a queued or expired submission. The generation is a fencing token.
+    pub async fn claim_submission(&self, id: Option<i64>) -> Result<Option<(i64, i64)>, String> {
+        let mut client = self.client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin claim: {e}"))?;
+        let row = tx
+            .query_opt(
+                "UPDATE submissions SET verdict = 'Judging',
+                 judge_generation = judge_generation + 1,
+                 judge_lease_until = clock_timestamp() + interval '60 seconds'
+             WHERE id = (
+                 SELECT id FROM submissions
+                 WHERE ($1::bigint IS NULL OR id = $1)
+                   AND (verdict = 'Pending' OR (verdict = 'Judging'
+                        AND (judge_lease_until IS NULL OR judge_lease_until <= clock_timestamp())))
+                 ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1
+             )
+             RETURNING id, judge_generation",
+                &[&id],
+            )
+            .await
+            .map_err(|e| format!("Failed to claim submission: {e}"))?;
+        let claim = row.map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1)));
+        if let Some((submission_id, _)) = claim {
+            tx.execute(
+                "DELETE FROM submission_test_results WHERE submission_id = $1",
+                &[&submission_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to clear interrupted test results: {e}"))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit claim: {e}"))?;
+        Ok(claim)
+    }
+
+    /// Extends only a still-live claim; an expired worker may never revive itself.
+    pub async fn renew_submission_claim(&self, id: i64, generation: i64) -> Result<bool, String> {
+        let client = self.client().await?;
+        let updated = client.execute(
+            "UPDATE submissions SET judge_lease_until = clock_timestamp() + interval '60 seconds'
+             WHERE id = $1 AND verdict = 'Judging' AND judge_generation = $2
+               AND judge_lease_until > clock_timestamp()",
+            &[&id, &generation],
+        ).await.map_err(|e| format!("Failed to renew submission claim: {e}"))?;
+        Ok(updated == 1)
+    }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn create_submission(
@@ -2124,21 +2634,38 @@ impl Database {
         Ok(row.get(0))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn insert_submission_test_result(
         &self,
         submission_id: i64,
+        generation: i64,
         dataset_id: i64,
         verdict: Verdict,
         execution_time_ms: u64,
         actual_row_count: Option<usize>,
         score_awarded: i32,
-    ) -> Result<(), String> {
-        let client = self.client().await?;
+    ) -> Result<bool, String> {
+        let mut client = self.client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to begin test result transaction: {e}"))?;
+        let owned = tx
+            .query_opt(
+                "SELECT id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+             AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
+                &[&submission_id, &generation],
+            )
+            .await
+            .map_err(|e| format!("Failed to check submission claim: {e}"))?;
+        if owned.is_none() {
+            return Ok(false);
+        }
         let v_str = verdict_to_str(verdict);
         let exec_i32 = i32::try_from(execution_time_ms).unwrap_or(i32::MAX);
         let rows_i32 = actual_row_count.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
 
-        client
+        tx
             .execute(
                 "INSERT INTO submission_test_results (submission_id, dataset_id, verdict, execution_time_ms, actual_row_count, score_awarded)
                  VALUES ($1, $2, $3::text::submission_verdict, $4, $5, $6)
@@ -2159,13 +2686,17 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to store submission_test_result: {e}"))?;
 
-        Ok(())
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit test result: {e}"))?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub async fn update_submission_verdict(
         &self,
         submission_id: i64,
+        generation: i64,
         verdict: Verdict,
         score: i32,
         passed_test_count: usize,
@@ -2176,12 +2707,28 @@ impl Database {
         diff_payload: Option<&ResultSetDiff>,
         problem_id: i64,
         user_id: i64,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut client = self.client().await?;
         let tx = client
             .transaction()
             .await
             .map_err(|e| format!("Failed to begin update_submission_verdict tx: {e}"))?;
+        let owned = tx
+            .query_opt(
+                "SELECT contest_id FROM submissions WHERE id = $1 AND verdict = 'Judging'
+             AND judge_generation = $2 AND judge_lease_until > clock_timestamp() FOR UPDATE",
+                &[&submission_id, &generation],
+            )
+            .await
+            .map_err(|e| format!("Failed to check submission claim: {e}"))?;
+        if owned.is_none() {
+            return Ok(false);
+        }
+        let contest_id: Option<i64> = owned.and_then(|row| row.get(0));
+        // Serialize accepted-count checks for simultaneous submissions by the same user.
+        tx.query_one("SELECT id FROM users WHERE id = $1 FOR UPDATE", &[&user_id])
+            .await
+            .map_err(|e| format!("Failed to lock submitting user: {e}"))?;
 
         let v_str = verdict_to_str(verdict);
         let passed_i32 = i32::try_from(passed_test_count).unwrap_or(i32::MAX);
@@ -2214,7 +2761,7 @@ impl Database {
                  failed_dataset_id = $6,
                  error_message = $7,
                  diff_payload = $8,
-                 judged_at = NOW()
+                 judged_at = NOW(), judge_lease_until = NULL
              WHERE id = $9",
             &[
                 &v_str,
@@ -2231,33 +2778,38 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to update submission verdict: {e}"))?;
 
-        let ac_inc: i32 = i32::from(verdict == Verdict::Accepted);
-        tx.execute(
-            "UPDATE problems
-             SET submission_count = submission_count + 1,
-                 accepted_count = accepted_count + $1
-             WHERE id = $2",
-            &[&ac_inc, &problem_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to update problem counters: {e}"))?;
+        if verdict != Verdict::SystemError {
+            let ac_inc: i32 = i32::from(verdict == Verdict::Accepted);
+            tx.execute(
+                "UPDATE problems
+                 SET submission_count = submission_count + 1,
+                     accepted_count = accepted_count + $1
+                 WHERE id = $2",
+                &[&ac_inc, &problem_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to update problem counters: {e}"))?;
 
-        let solved_inc: i32 = i32::from(is_first_ac_for_user);
-        tx.execute(
-            "UPDATE users
-             SET submission_count = submission_count + 1,
-                 solved_count = solved_count + $1
-             WHERE id = $2",
-            &[&solved_inc, &user_id],
-        )
-        .await
-        .map_err(|e| format!("Failed to update user counters: {e}"))?;
+            let solved_inc: i32 = i32::from(is_first_ac_for_user);
+            tx.execute(
+                "UPDATE users
+                 SET submission_count = submission_count + 1,
+                     solved_count = solved_count + $1
+                 WHERE id = $2",
+                &[&solved_inc, &user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to update user counters: {e}"))?;
+        }
+        if let Some(contest_id) = contest_id {
+            Self::recompute_contest_standing_tx(&tx, contest_id, user_id).await?;
+        }
 
         tx.commit()
             .await
             .map_err(|e| format!("Failed to commit submission verdict update: {e}"))?;
 
-        Ok(())
+        Ok(true)
     }
 
     fn row_to_submission(r: &Row) -> Option<SubmissionRecord> {
@@ -2296,9 +2848,16 @@ impl Database {
         limit: i64,
         only_user: Option<i64>,
         only_username: Option<&str>,
+        only_problem_id: Option<i64>,
+        contest_filter: SubmissionContestFilter,
     ) -> Result<Vec<SubmissionRecord>, String> {
         let client = self.client().await?;
         let capped = limit.clamp(1, 200);
+        let (contest_mode, contest_id_param): (i32, Option<i64>) = match contest_filter {
+            SubmissionContestFilter::All => (0, None),
+            SubmissionContestFilter::PracticeOnly => (1, None),
+            SubmissionContestFilter::Contest(cid) => (2, Some(cid)),
+        };
         let rows = client
             .query(
                 "SELECT s.id, s.user_id, u.username, s.problem_id, p.code, p.title,
@@ -2311,9 +2870,22 @@ impl Database {
                  JOIN problems p ON p.id = s.problem_id
                  WHERE ($2::BIGINT IS NULL OR s.user_id = $2)
                    AND ($3::TEXT IS NULL OR LOWER(u.username) = LOWER($3))
+                   AND ($4::BIGINT IS NULL OR s.problem_id = $4)
+                   AND (
+                     $5::INT = 0
+                     OR ($5::INT = 1 AND s.contest_id IS NULL)
+                     OR ($5::INT = 2 AND s.contest_id = $6)
+                   )
                  ORDER BY s.created_at DESC
                  LIMIT $1",
-                &[&capped, &only_user, &only_username],
+                &[
+                    &capped,
+                    &only_user,
+                    &only_username,
+                    &only_problem_id,
+                    &contest_mode,
+                    &contest_id_param,
+                ],
             )
             .await
             .map_err(|e| format!("Query list_submissions failed: {e}"))?;
@@ -2715,6 +3287,31 @@ impl Database {
             .transaction()
             .await
             .map_err(|e| format!("Failed to start contest standing tx: {e}"))?;
+        Self::recompute_contest_standing_tx(&tx, contest_id, user_id).await?;
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit contest standing update: {e}"))?;
+        Ok(())
+    }
+
+    async fn recompute_contest_standing_tx(
+        tx: &tokio_postgres::Transaction<'_>,
+        contest_id: i64,
+        user_id: i64,
+    ) -> Result<(), String> {
+        // The contest's creator and admins are not contestants, so they get no row (#85).
+        let organizer = tx
+            .query_opt(
+                "SELECT 1 FROM contests c, users u
+                 WHERE c.id = $1 AND u.id = $2
+                   AND (c.created_by = u.id OR u.role::text = 'admin')",
+                &[&contest_id, &user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check contest organizer: {e}"))?;
+        if organizer.is_some() {
+            return Ok(());
+        }
 
         // Serialise recomputes of the same row (two verdicts of one student
         // can finish at the same time).
@@ -2810,9 +3407,6 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to upsert contest_standings: {e}"))?;
 
-        tx.commit()
-            .await
-            .map_err(|e| format!("Failed to commit contest standing update: {e}"))?;
         Ok(())
     }
 
@@ -2843,6 +3437,22 @@ impl Database {
             .iter()
             .filter_map(|r| Self::row_to_submission(r).map(|s| (s, r.get::<_, Option<String>>(19))))
             .collect())
+    }
+
+    /// Id and instructor_id of the active class with this code, if it exists.
+    pub async fn get_class_id_and_instructor_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<(i64, i64)>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&code],
+            )
+            .await
+            .map_err(|e| format!("Query get_class_id_and_instructor_by_code failed: {e}"))?;
+        Ok(row.map(|r| (r.get(0), r.get(1))))
     }
 
     /// Id of the class with this code, if it exists.
@@ -2888,7 +3498,7 @@ impl Database {
 
         let assignment_rows = client
             .query(
-                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct
+                "SELECT id, class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_at
                  FROM class_assignments
                  WHERE class_id = ANY($1)
                  ORDER BY deadline ASC, id ASC",
@@ -2906,6 +3516,7 @@ impl Database {
             let aid: i64 = row.get(0);
             let cid: i64 = row.get(1);
             let deadline: DateTime<Utc> = row.get(4);
+            let created_at: DateTime<Utc> = row.get(7);
             assignment_ids.push(aid);
             assignment_class_map.insert(aid, cid);
             assignment_dtos.insert(
@@ -2916,6 +3527,7 @@ impl Database {
                         id: aid,
                         title: row.get(2),
                         description_md: row.get(3),
+                        created_at: Some(created_at.to_rfc3339()),
                         deadline: deadline.to_rfc3339(),
                         problem_count: 0,
                         allow_late: row.get(5),
@@ -2932,9 +3544,15 @@ impl Database {
                     "SELECT ap.assignment_id, p.id, p.code, p.slug, p.title, p.difficulty::text, ap.points,
                             (SELECT MIN(s.created_at)
                              FROM submissions s
-                             WHERE s.user_id = $2 AND s.problem_id = p.id AND s.verdict = 'Accepted') AS first_ac
+                             WHERE s.user_id = $2
+                               AND s.problem_id = p.id
+                               AND s.verdict = 'Accepted'
+                               AND s.contest_id IS NULL
+                               AND s.created_at >= GREATEST(ca.created_at, COALESCE(cm.joined_at, ca.created_at))) AS first_ac
                      FROM assignment_problems ap
+                     JOIN class_assignments ca ON ca.id = ap.assignment_id
                      JOIN problems p ON p.id = ap.problem_id
+                     LEFT JOIN class_members cm ON cm.class_id = ca.class_id AND cm.user_id = $2
                      WHERE ap.assignment_id = ANY($1)
                      ORDER BY ap.sort_order ASC, p.id ASC",
                     &[&assignment_ids, &viewer_id],
@@ -3001,7 +3619,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -3015,7 +3634,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -3032,7 +3652,8 @@ impl Database {
                 client
                     .query(
                         "SELECT c.id, c.code, c.name, c.semester, u.full_name,
-                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint
+                                (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
+                                c.instructor_id, c.invite_code
                          FROM classes c
                          JOIN users u ON u.id = c.instructor_id
                          WHERE c.is_archived = FALSE
@@ -3055,6 +3676,14 @@ impl Database {
             .into_iter()
             .map(|r| {
                 let cid: i64 = r.get(0);
+                let instructor_id: i64 = r.get(6);
+                let raw_invite: String = r.get(7);
+                let is_instructor = role.is_admin() || instructor_id == user_id;
+                let invite_code = if is_instructor {
+                    Some(raw_invite)
+                } else {
+                    None
+                };
                 let assignments = assignments_map.remove(&cid).unwrap_or_default();
                 let problem_count = Self::distinct_problem_count(&assignments);
                 ClassroomDto {
@@ -3063,6 +3692,8 @@ impl Database {
                     name: r.get(2),
                     semester: r.get(3),
                     instructor_name: r.get(4),
+                    is_instructor,
+                    invite_code,
                     student_count: i32::try_from(r.get::<_, i64>(5)).unwrap_or(0),
                     problem_count,
                     assignments,
@@ -3082,7 +3713,8 @@ impl Database {
             .query_opt(
                 "SELECT c.id, c.code, c.name, c.semester, u.full_name, c.instructor_id,
                         (SELECT COUNT(*) FROM class_members cm WHERE cm.class_id = c.id)::bigint,
-                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2),
+                        c.invite_code
                  FROM classes c
                  JOIN users u ON u.id = c.instructor_id
                  WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
@@ -3098,7 +3730,9 @@ impl Database {
         let cid: i64 = r.get(0);
         let instructor_id: i64 = r.get(5);
         let is_member: bool = r.get(7);
-        let allowed = viewer_role.is_admin() || instructor_id == viewer_id || is_member;
+        let raw_invite: String = r.get(8);
+        let can_manage = viewer_role.is_admin() || instructor_id == viewer_id;
+        let allowed = can_manage || is_member;
         if !allowed {
             return Ok(ClassAccessResult::Forbidden);
         }
@@ -3114,6 +3748,8 @@ impl Database {
             name: r.get(2),
             semester: r.get(3),
             instructor_name: r.get(4),
+            is_instructor: can_manage,
+            invite_code: if can_manage { Some(raw_invite) } else { None },
             student_count: i32::try_from(r.get::<_, i64>(6)).unwrap_or(0),
             problem_count,
             assignments,
@@ -3153,16 +3789,17 @@ impl Database {
             .get(0);
         if exists {
             return Ok(Err(ClassActionError::Conflict(format!(
-                "Class code '{code}' already exists."
+                "Mã lớp '{code}' đã tồn tại."
             ))));
         }
 
+        let invite_code = generate_class_invite_code();
         let row = client
             .query_one(
-                "INSERT INTO classes (code, name, semester, instructor_id)
-                 VALUES ($1, $2, $3, $4)
-                 RETURNING id, code, name, semester",
-                &[&code, &name, &semester, &instructor_id],
+                "INSERT INTO classes (code, name, semester, instructor_id, invite_code)
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id, code, name, semester, invite_code",
+                &[&code, &name, &semester, &instructor_id, &invite_code],
             )
             .await
             .map_err(|e| format!("Failed to insert class: {e}"))?;
@@ -3182,30 +3819,159 @@ impl Database {
             name: row.get(2),
             semester: row.get(3),
             instructor_name,
+            is_instructor: true,
+            invite_code: Some(row.get(4)),
             student_count: 0,
             problem_count: 0,
             assignments: Vec::new(),
         }))
     }
 
-    pub async fn join_class_by_code(
+    pub async fn update_class(
         &self,
-        code: &str,
+        class_code: &str,
+        name: &str,
+        semester: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<ClassroomDto, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, code, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let canonical_code: String = r.get(1);
+        let instructor_id: i64 = r.get(2);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được chỉnh sửa lớp này."
+                    .to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET name = $2, semester = $3 WHERE id = $1",
+                &[&class_id, &name, &semester],
+            )
+            .await
+            .map_err(|e| format!("Failed to update class '{canonical_code}': {e}"))?;
+
+        match self
+            .get_class_detail(&canonical_code, actor_id, actor_role)
+            .await?
+        {
+            ClassAccessResult::Allowed(dto) => Ok(Ok(dto)),
+            _ => Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{canonical_code}'."
+            )))),
+        }
+    }
+
+    pub async fn archive_class(
+        &self,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá lớp này.".to_string(),
+            )));
+        }
+
+        client
+            .execute(
+                "UPDATE classes SET is_archived = TRUE WHERE id = $1",
+                &[&class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to archive class '{class_code}': {e}"))?;
+        Ok(Ok(()))
+    }
+
+    pub async fn regenerate_class_invite_code(
+        &self,
+        class_code: &str,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<String, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class '{class_code}': {e}"))?;
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được đổi mã mời.".to_string(),
+            )));
+        }
+
+        let new_code = generate_class_invite_code();
+        client
+            .execute(
+                "UPDATE classes SET invite_code = $2 WHERE id = $1",
+                &[&class_id, &new_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to regenerate class invite code: {e}"))?;
+        Ok(Ok(new_code))
+    }
+
+    pub async fn join_class_by_invite_code(
+        &self,
+        invite_code: &str,
         user_id: i64,
+        user_role: UserRole,
     ) -> Result<Option<ClassroomDto>, String> {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT c.id FROM classes c WHERE UPPER(c.code) = UPPER($1) AND c.is_archived = FALSE",
-                &[&code],
+                "SELECT c.id, c.code FROM classes c WHERE UPPER(c.invite_code) = UPPER($1) AND c.is_archived = FALSE",
+                &[&invite_code],
             )
             .await
-            .map_err(|e| format!("Failed to locate class by code: {e}"))?;
+            .map_err(|e| format!("Failed to locate class by invite code: {e}"))?;
 
         let Some(r) = row else {
             return Ok(None);
         };
         let class_id: i64 = r.get(0);
+        let class_code: String = r.get(1);
 
         client
             .execute(
@@ -3216,7 +3982,7 @@ impl Database {
             .map_err(|e| format!("Failed to join class: {e}"))?;
 
         match self
-            .get_class_detail(code, user_id, UserRole::Member)
+            .get_class_detail(&class_code, user_id, user_role)
             .await?
         {
             ClassAccessResult::Allowed(dto) => Ok(Some(dto)),
@@ -3248,14 +4014,15 @@ impl Database {
 
         let Some(cr) = class_row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code}' not found."
+                "Không tìm thấy lớp '{class_code}'."
             ))));
         };
         let class_id: i64 = cr.get(0);
         let instructor_id: i64 = cr.get(1);
         if !actor_role.is_admin() && instructor_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can create assignments.".to_string(),
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được giao bài tập."
+                    .to_string(),
             )));
         }
 
@@ -3280,17 +4047,17 @@ impl Database {
         for pid in problem_ids {
             if !problem_meta.contains_key(pid) {
                 return Ok(Err(ClassActionError::BadRequest(format!(
-                    "Problem ID {pid} does not exist."
+                    "Đề bài ID {pid} không tồn tại."
                 ))));
             }
         }
 
         let penalty = late_penalty_pct.clamp(0, 100);
-        let assignment_id: i64 = tx
+        let inserted_assign = tx
             .query_one(
                 "INSERT INTO class_assignments (class_id, title, description_md, deadline, allow_late, late_penalty_pct, created_by)
                  VALUES ($1, $2, $3, $4, $5, $6, $7)
-                 RETURNING id",
+                 RETURNING id, created_at",
                 &[
                     &class_id,
                     &title,
@@ -3302,8 +4069,9 @@ impl Database {
                 ],
             )
             .await
-            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?
-            .get(0);
+            .map_err(|e| format!("Failed to insert class_assignment: {e}"))?;
+        let assignment_id: i64 = inserted_assign.get(0);
+        let created_at: DateTime<Utc> = inserted_assign.get(1);
 
         let mut problems = Vec::with_capacity(problem_ids.len());
         let mut seen = HashSet::new();
@@ -3342,6 +4110,7 @@ impl Database {
             id: assignment_id,
             title: title.to_string(),
             description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
             deadline: deadline.to_rfc3339(),
             problem_count: i32::try_from(problems.len()).unwrap_or(0),
             allow_late,
@@ -3350,47 +4119,330 @@ impl Database {
         }))
     }
 
-    /// Ensures the class exists and the actor is either its instructor or an administrator.
-    pub async fn check_class_instructor_access(
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_class_assignment(
         &self,
-        class_code_or_id: &str,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+        title: &str,
+        description_md: Option<&str>,
+        deadline: DateTime<Utc>,
+        allow_late: bool,
+        late_penalty_pct: i32,
+        problem_ids: &[i64],
+    ) -> Result<Result<ClassroomAssignmentDto, ClassActionError>, String> {
+        let mut client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment update: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được sửa bài tập.".to_string(),
+            )));
+        }
+
+        let existing = client
+            .query_opt(
+                "SELECT deadline, created_at FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup assignment {assignment_id}: {e}"))?;
+        let Some(existing_row) = existing else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        };
+        let current_deadline: DateTime<Utc> = existing_row.get(0);
+        let created_at: DateTime<Utc> = existing_row.get(1);
+        if deadline != current_deadline && deadline <= Utc::now() {
+            return Ok(Err(ClassActionError::BadRequest(
+                "Hạn nộp mới của bài tập phải nằm ở thời điểm trong tương lai.".to_string(),
+            )));
+        }
+
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to start assignment update transaction: {e}"))?;
+
+        let valid_problems = tx
+            .query(
+                "SELECT id, code, slug, title, difficulty::text FROM problems WHERE id = ANY($1)",
+                &[&problem_ids],
+            )
+            .await
+            .map_err(|e| format!("Failed to verify problem_ids: {e}"))?;
+        let mut problem_meta: HashMap<i64, (String, String, String, String)> = HashMap::new();
+        for pr in valid_problems {
+            problem_meta.insert(pr.get(0), (pr.get(1), pr.get(2), pr.get(3), pr.get(4)));
+        }
+        for pid in problem_ids {
+            if !problem_meta.contains_key(pid) {
+                return Ok(Err(ClassActionError::BadRequest(format!(
+                    "Đề bài ID {pid} không tồn tại."
+                ))));
+            }
+        }
+
+        let penalty = if allow_late {
+            late_penalty_pct.clamp(0, 100)
+        } else {
+            0
+        };
+        tx.execute(
+            "UPDATE class_assignments
+             SET title = $3, description_md = $4, deadline = $5, allow_late = $6, late_penalty_pct = $7
+             WHERE id = $1 AND class_id = $2",
+            &[
+                &assignment_id,
+                &class_id,
+                &title,
+                &description_md,
+                &deadline,
+                &allow_late,
+                &penalty,
+            ],
+        )
+        .await
+        .map_err(|e| format!("Failed to update assignment {assignment_id}: {e}"))?;
+
+        tx.execute(
+            "DELETE FROM assignment_problems WHERE assignment_id = $1",
+            &[&assignment_id],
+        )
+        .await
+        .map_err(|e| format!("Failed to clear assignment problems: {e}"))?;
+
+        let mut problems = Vec::with_capacity(problem_ids.len());
+        let mut seen = HashSet::new();
+        for (idx, pid) in problem_ids.iter().enumerate() {
+            if !seen.insert(*pid) {
+                continue;
+            }
+            let sort_order = i32::try_from(idx + 1).unwrap_or(0);
+            tx.execute(
+                "INSERT INTO assignment_problems (assignment_id, problem_id, sort_order, points)
+                 VALUES ($1, $2, $3, 100)",
+                &[&assignment_id, pid, &sort_order],
+            )
+            .await
+            .map_err(|e| format!("Failed to attach problem {pid}: {e}"))?;
+
+            if let Some((code, slug, p_title, difficulty)) = problem_meta.get(pid) {
+                problems.push(AssignmentProblemDto {
+                    problem_id: *pid,
+                    code: code.clone(),
+                    slug: slug.clone(),
+                    title: p_title.clone(),
+                    difficulty: difficulty.clone(),
+                    points: 100,
+                    is_solved: false,
+                    is_late_solved: false,
+                });
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit assignment update transaction: {e}"))?;
+
+        Ok(Ok(ClassroomAssignmentDto {
+            id: assignment_id,
+            title: title.to_string(),
+            description_md: description_md.map(str::to_string),
+            created_at: Some(created_at.to_rfc3339()),
+            deadline: deadline.to_rfc3339(),
+            problem_count: i32::try_from(problems.len()).unwrap_or(0),
+            allow_late,
+            late_penalty_pct: penalty,
+            problems,
+        }))
+    }
+
+    pub async fn delete_class_assignment(
+        &self,
+        class_code: &str,
+        assignment_id: i64,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<(), ClassActionError>, String> {
+        let client = self.client().await?;
+        let class_row = client
+            .query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
+            )
+            .await
+            .map_err(|e| format!("Failed to lookup class for assignment delete: {e}"))?;
+        let Some(cr) = class_row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{class_code}'."
+            ))));
+        };
+        let class_id: i64 = cr.get(0);
+        let instructor_id: i64 = cr.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá bài tập.".to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_assignments WHERE id = $1 AND class_id = $2",
+                &[&assignment_id, &class_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to delete assignment {assignment_id}: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy bài tập #{assignment_id} trong lớp '{class_code}'."
+            ))));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Removes a student from a classroom (instructor/Admin removes any member; member removes self) (#88).
+    pub async fn remove_class_member(
+        &self,
+        class_code: &str,
+        target_user_id: i64,
         actor_id: i64,
         actor_role: UserRole,
     ) -> Result<Result<(), ClassActionError>, String> {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT instructor_id FROM classes WHERE (UPPER(code) = UPPER($1) OR id::text = $1) AND is_archived = FALSE",
-                &[&class_code_or_id],
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&class_code],
             )
             .await
-            .map_err(|e| format!("Failed to check class instructor access: {e}"))?;
-
+            .map_err(|e| format!("Failed to lookup class for member removal: {e}"))?;
         let Some(r) = row else {
             return Ok(Err(ClassActionError::NotFound(format!(
-                "Class '{class_code_or_id}' not found."
+                "Không tìm thấy lớp '{class_code}'."
             ))));
         };
-        let instructor_id: i64 = r.get(0);
-        if !actor_role.is_admin() && instructor_id != actor_id {
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        let can_manage = actor_role.is_admin() || instructor_id == actor_id;
+        if !can_manage && target_user_id != actor_id {
             return Ok(Err(ClassActionError::Forbidden(
-                "Only the class instructor or an administrator can access this class gradebook."
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xoá thành viên khác."
                     .to_string(),
+            )));
+        }
+
+        let deleted = client
+            .execute(
+                "DELETE FROM class_members WHERE class_id = $1 AND user_id = $2",
+                &[&class_id, &target_user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to remove member from class: {e}"))?;
+        if deleted == 0 {
+            return Ok(Err(ClassActionError::NotFound(
+                "Thành viên này không có trong lớp học.".to_string(),
             )));
         }
         Ok(Ok(()))
     }
 
+    /// Determines whether the viewer is the class instructor/admin, an enrolled member, or unauthorized (#88).
+    pub async fn check_class_gradebook_viewer(
+        &self,
+        class_code: &str,
+        viewer_id: i64,
+        viewer_role: UserRole,
+    ) -> Result<GradebookAccess, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT c.id,
+                        c.instructor_id,
+                        EXISTS (SELECT 1 FROM class_members cm WHERE cm.class_id = c.id AND cm.user_id = $2)
+                 FROM classes c
+                 WHERE UPPER(c.code) = UPPER($1)
+                   AND c.is_archived = FALSE",
+                &[&class_code, &viewer_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check class gradebook access: {e}"))?;
+        let Some(r) = row else {
+            return Ok(GradebookAccess::NotFound);
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        let is_member: bool = r.get(2);
+        if viewer_role.is_admin() || instructor_id == viewer_id {
+            Ok(GradebookAccess::Instructor(class_id))
+        } else if is_member {
+            Ok(GradebookAccess::Member(class_id))
+        } else {
+            Ok(GradebookAccess::Forbidden)
+        }
+    }
+
+    /// Ensures the class exists and the actor is either its instructor or an administrator.
+    pub async fn check_class_instructor_access(
+        &self,
+        target: GradebookClass<'_>,
+        actor_id: i64,
+        actor_role: UserRole,
+    ) -> Result<Result<i64, ClassActionError>, String> {
+        let client = self.client().await?;
+        let row = match target {
+            GradebookClass::Code(code) => client.query_opt(
+                "SELECT id, instructor_id FROM classes WHERE UPPER(code) = UPPER($1) AND is_archived = FALSE",
+                &[&code],
+            ).await,
+            GradebookClass::Id(id) => client.query_opt(
+                "SELECT id, instructor_id FROM classes WHERE id = $1 AND is_archived = FALSE",
+                &[&id],
+            ).await,
+        }
+        .map_err(|e| format!("Failed to check class instructor access: {e}"))?;
+
+        let Some(r) = row else {
+            return Ok(Err(ClassActionError::NotFound(format!(
+                "Không tìm thấy lớp '{target}'."
+            ))));
+        };
+        let class_id: i64 = r.get(0);
+        let instructor_id: i64 = r.get(1);
+        if !actor_role.is_admin() && instructor_id != actor_id {
+            return Ok(Err(ClassActionError::Forbidden(
+                "Chỉ giảng viên phụ trách lớp hoặc quản trị viên mới được xem hoặc xuất bảng điểm lớp này."
+                    .to_string(),
+            )));
+        }
+        Ok(Ok(class_id))
+    }
+
     pub async fn get_class_grades(
         &self,
-        class_code_or_id: &str,
+        class_id: i64,
         viewer_filter_user_id: Option<i64>,
     ) -> Result<Option<Vec<StudentGradeDto>>, String> {
         let client = self.client().await?;
         let class_row = client
             .query_opt(
-                "SELECT id, code FROM classes WHERE (UPPER(code) = UPPER($1) OR id::text = $1) AND is_archived = FALSE",
-                &[&class_code_or_id],
+                "SELECT id, code FROM classes WHERE id = $1 AND is_archived = FALSE",
+                &[&class_id],
             )
             .await
             .map_err(|e| format!("Query class lookup failed: {e}"))?;
@@ -3403,18 +4455,25 @@ impl Database {
 
         let assigned_rows = client
             .query(
-                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points
+                "SELECT ap.problem_id, ca.deadline, ca.allow_late, ca.late_penalty_pct, ap.points,
+                        ca.created_at, ca.id, ca.title, p.code
                  FROM class_assignments ca
                  JOIN assignment_problems ap ON ap.assignment_id = ca.id
-                 WHERE ca.class_id = $1",
+                 JOIN problems p ON p.id = ap.problem_id
+                 WHERE ca.class_id = $1
+                 ORDER BY ca.deadline ASC, ca.id ASC, ap.sort_order ASC, p.id ASC",
                 &[&class_id],
             )
             .await
             .map_err(|e| format!("Query class assignment problems failed: {e}"))?;
 
         struct AssignedItem {
+            assignment_id: i64,
+            assignment_title: String,
             problem_id: i64,
+            problem_code: String,
             deadline: DateTime<Utc>,
+            created_at: DateTime<Utc>,
             allow_late: bool,
             late_penalty_pct: i32,
             points: i32,
@@ -3427,6 +4486,10 @@ impl Database {
                 allow_late: r.get(2),
                 late_penalty_pct: r.get(3),
                 points: r.get(4),
+                created_at: r.get(5),
+                assignment_id: r.get(6),
+                assignment_title: r.get(7),
+                problem_code: r.get(8),
             })
             .collect();
 
@@ -3436,10 +4499,11 @@ impl Database {
             .collect::<HashSet<_>>()
             .len();
         let total_i32 = i32::try_from(total_problems_distinct).unwrap_or(0);
+        let now = Utc::now();
 
         let member_rows = client
             .query(
-                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name
+                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name, cm.joined_at
                  FROM class_members cm
                  JOIN users u ON u.id = cm.user_id
                  WHERE cm.class_id = $1
@@ -3462,59 +4526,93 @@ impl Database {
             .into_iter()
             .collect();
 
-        let mut first_ac_map: HashMap<(i64, i64), DateTime<Utc>> = HashMap::new();
-        let mut sub_stats_map: HashMap<i64, (i32, Option<DateTime<Utc>>)> = HashMap::new();
-
-        if !problem_ids.is_empty() {
-            let ac_rows = client
+        // Only consider non-contest submissions created on or after the earliest assignment creation (#87).
+        struct SubAttempt {
+            is_ac: bool,
+            created_at: DateTime<Utc>,
+        }
+        let mut user_problem_subs: HashMap<(i64, i64), Vec<SubAttempt>> = HashMap::new();
+        if let Some(earliest_assignment_at) = assigned.iter().map(|a| a.created_at).min() {
+            let sub_rows = client
                 .query(
-                    "SELECT user_id, problem_id, MIN(created_at)
+                    "SELECT user_id, problem_id, (verdict = 'Accepted') AS is_ac, created_at
                      FROM submissions
                      WHERE user_id = ANY($1)
                        AND problem_id = ANY($2)
-                       AND verdict = 'Accepted'
-                     GROUP BY user_id, problem_id",
-                    &[&member_ids, &problem_ids],
+                       AND contest_id IS NULL
+                       AND created_at >= $3",
+                    &[&member_ids, &problem_ids, &earliest_assignment_at],
                 )
                 .await
-                .map_err(|e| format!("Query accepted submissions failed: {e}"))?;
+                .map_err(|e| format!("Query class submissions failed: {e}"))?;
 
-            for r in ac_rows {
-                first_ac_map.insert((r.get(0), r.get(1)), r.get(2));
-            }
-
-            let stat_rows = client
-                .query(
-                    "SELECT user_id, COUNT(*)::bigint, MAX(created_at)
-                     FROM submissions
-                     WHERE user_id = ANY($1) AND problem_id = ANY($2)
-                     GROUP BY user_id",
-                    &[&member_ids, &problem_ids],
-                )
-                .await
-                .map_err(|e| format!("Query submission stats failed: {e}"))?;
-
-            for r in stat_rows {
-                sub_stats_map.insert(
-                    r.get(0),
-                    (i32::try_from(r.get::<_, i64>(1)).unwrap_or(0), r.get(2)),
-                );
+            for r in sub_rows {
+                user_problem_subs
+                    .entry((r.get(0), r.get(1)))
+                    .or_default()
+                    .push(SubAttempt {
+                        is_ac: r.get(2),
+                        created_at: r.get(3),
+                    });
             }
         }
 
         let mut out = Vec::with_capacity(member_rows.len());
         for r in member_rows {
             let uid: i64 = r.get(0);
+            let joined_at: DateTime<Utc> = r.get(3);
             let mut best_by_problem: HashMap<i64, (f64, f64, bool)> = HashMap::new();
+            let mut best_due_by_problem: HashMap<i64, (f64, f64)> = HashMap::new();
+            let mut earliest_cutoff_by_problem: HashMap<i64, DateTime<Utc>> = HashMap::new();
+            let mut problem_details = Vec::with_capacity(assigned.len());
+
             for item in &assigned {
-                let first_ac = first_ac_map.get(&(uid, item.problem_id)).copied();
-                let (earned, solved, _) = score_assignment_problem(
+                let cutoff = item.created_at.max(joined_at);
+                earliest_cutoff_by_problem
+                    .entry(item.problem_id)
+                    .and_modify(|existing| {
+                        if cutoff < *existing {
+                            *existing = cutoff;
+                        }
+                    })
+                    .or_insert(cutoff);
+
+                let first_ac = user_problem_subs
+                    .get(&(uid, item.problem_id))
+                    .and_then(|list| {
+                        list.iter()
+                            .filter(|s| s.is_ac && s.created_at >= cutoff)
+                            .map(|s| s.created_at)
+                            .min()
+                    });
+                let (earned, solved, is_late) = score_assignment_problem(
                     first_ac,
                     item.deadline,
                     item.allow_late,
                     item.late_penalty_pct,
                     item.points,
                 );
+                let is_due = item.deadline <= now;
+                let status = if solved {
+                    if is_late {
+                        "late"
+                    } else {
+                        "solved"
+                    }
+                } else {
+                    "unsolved"
+                };
+                problem_details.push(StudentProblemGradeDto {
+                    assignment_id: item.assignment_id,
+                    assignment_title: item.assignment_title.clone(),
+                    problem_id: item.problem_id,
+                    problem_code: item.problem_code.clone(),
+                    status: status.to_string(),
+                    earned_points: (earned * 100.0).round() / 100.0,
+                    max_points: item.points,
+                    is_due,
+                });
+
                 let max_pts = f64::from(item.points.max(0));
                 let entry = best_by_problem
                     .entry(item.problem_id)
@@ -3527,6 +4625,18 @@ impl Database {
                 }
                 if solved {
                     entry.2 = true;
+                }
+
+                if is_due {
+                    let due_entry = best_due_by_problem
+                        .entry(item.problem_id)
+                        .or_insert((0.0, max_pts));
+                    if earned > due_entry.0 {
+                        due_entry.0 = earned;
+                    }
+                    if max_pts > due_entry.1 {
+                        due_entry.1 = max_pts;
+                    }
                 }
             }
 
@@ -3547,20 +4657,429 @@ impl Database {
                 0.0
             };
 
-            let (submissions_count, last_sub) =
-                sub_stats_map.get(&uid).copied().unwrap_or((0, None));
+            let due_total_problems = i32::try_from(best_due_by_problem.len()).unwrap_or(0);
+            let mut due_earned_sum = 0.0;
+            let mut due_possible_sum = 0.0;
+            for (earned, max_pts) in best_due_by_problem.values() {
+                due_earned_sum += earned;
+                due_possible_sum += max_pts;
+            }
+            let due_grade_10 = if due_possible_sum > 0.0 {
+                ((due_earned_sum / due_possible_sum) * 10.0 * 100.0).round() / 100.0
+            } else {
+                0.0
+            };
+
+            let mut submissions_count_usize = 0usize;
+            let mut last_sub: Option<DateTime<Utc>> = None;
+            for (pid, cutoff) in &earliest_cutoff_by_problem {
+                if let Some(list) = user_problem_subs.get(&(uid, *pid)) {
+                    for attempt in list.iter().filter(|s| s.created_at >= *cutoff) {
+                        submissions_count_usize += 1;
+                        last_sub = Some(match last_sub {
+                            Some(prev) => prev.max(attempt.created_at),
+                            None => attempt.created_at,
+                        });
+                    }
+                }
+            }
+            let submissions_count = i32::try_from(submissions_count_usize).unwrap_or(0);
             out.push(StudentGradeDto {
+                user_id: uid,
                 student_code: r.get(1),
                 full_name: r.get(2),
                 class_code: canonical_code.clone(),
                 solved_problems: solved_count,
                 total_problems: total_i32,
                 grade_10,
+                due_grade_10,
+                due_total_problems,
                 submissions_count,
                 last_submission_at: last_sub.map(|t| t.to_rfc3339()),
+                problem_details,
             });
         }
 
         Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod submission_recovery_tests {
+    use super::*;
+
+    /// Requires an isolated PostgreSQL database supplied in TEST_DATABASE_URL.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database"]
+    async fn pending_and_expired_claims_are_recovered_and_old_workers_are_fenced() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let db = Database::connect(&url).expect("database configuration");
+        db.ensure_schema_and_seed("recovery-test-password")
+            .await
+            .expect("schema");
+        let client = db.client().await.expect("fixture connection");
+        let suffix: String = client
+            .query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
+            .await
+            .expect("unique suffix")
+            .get(0);
+        let username = format!("recovery_{suffix}");
+        let email = format!("{suffix}@recovery.test");
+        let user: i64 = client
+            .query_one(
+                "INSERT INTO users (username, email, full_name, password_hash)
+             VALUES ($1, $2, 'Recovery test', 'unused') RETURNING id",
+                &[&username, &email],
+            )
+            .await
+            .expect("fixture user")
+            .get(0);
+        let env_slug = format!("recovery-{suffix}");
+        let environment: i64 = client
+            .query_one(
+                "INSERT INTO db_environments (slug, name, allowed_tables)
+             VALUES ($1, 'Recovery test', '{}') RETURNING id",
+                &[&env_slug],
+            )
+            .await
+            .expect("fixture environment")
+            .get(0);
+        let code = &suffix[..30];
+        let problem: i64 = client.query_one(
+            "INSERT INTO problems (code, slug, title, environment_id, statement_md, solution_queries)
+             VALUES ($1, $2, 'Recovery test', $3, '', '{}') RETURNING id",
+            &[&code, &env_slug, &environment],
+        ).await.expect("fixture problem").get(0);
+        let dataset: i64 = client
+            .query_one(
+                "INSERT INTO environment_datasets
+             (environment_id, dialect, dataset_name, schema_namespace, ddl_script, seed_script)
+             VALUES ($1, 'sqlite', 'Recovery test', $2, '', '') RETURNING id",
+                &[&environment, &env_slug],
+            )
+            .await
+            .expect("fixture dataset")
+            .get(0);
+        let contest: i64 = client
+            .query_one(
+                "INSERT INTO contests (slug, title, start_time, end_time)
+             VALUES ($1, 'Recovery test', now() - interval '1 hour', now() + interval '1 hour')
+             RETURNING id",
+                &[&env_slug],
+            )
+            .await
+            .expect("fixture contest")
+            .get(0);
+        client
+            .execute(
+                "INSERT INTO contest_problems (contest_id, problem_id, display_label)
+             VALUES ($1, $2, 'A')",
+                &[&contest, &problem],
+            )
+            .await
+            .expect("fixture contest problem");
+        let submission = db
+            .create_submission(
+                user,
+                problem,
+                Some(contest),
+                Dialect::Sqlite,
+                "SELECT 1",
+                0,
+                1,
+                None,
+            )
+            .await
+            .expect("pending submission");
+
+        // Competing instances may discover a row before its in-memory dispatch.
+        let (left, right) = tokio::join!(
+            db.claim_submission(None),
+            db.claim_submission(Some(submission))
+        );
+        let left = left.expect("left claim");
+        let right = right.expect("right claim");
+        assert_ne!(left.is_some(), right.is_some());
+        let old = left.or(right).expect("one winner").1;
+        assert!(db
+            .renew_submission_claim(submission, old)
+            .await
+            .expect("renew"));
+        assert!(db
+            .insert_submission_test_result(
+                submission,
+                old,
+                dataset,
+                Verdict::WrongAnswer,
+                1,
+                None,
+                0
+            )
+            .await
+            .expect("initial test result"));
+
+        // Advance database time deterministically without sleeping.
+        client.execute("UPDATE submissions SET judge_lease_until = clock_timestamp() - interval '1 second' WHERE id = $1", &[&submission])
+            .await.expect("expire claim");
+        assert!(!db
+            .renew_submission_claim(submission, old)
+            .await
+            .expect("expired renewal"));
+        let new = db
+            .claim_submission(Some(submission))
+            .await
+            .expect("recovery claim")
+            .expect("recovered")
+            .1;
+        assert!(new > old);
+        assert!(!db
+            .insert_submission_test_result(
+                submission,
+                old,
+                dataset,
+                Verdict::Accepted,
+                1,
+                None,
+                100
+            )
+            .await
+            .expect("stale test result"));
+        assert!(!db
+            .update_submission_verdict(
+                submission,
+                old,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("stale verdict"));
+        let count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM submission_test_results WHERE submission_id = $1",
+                &[&submission],
+            )
+            .await
+            .expect("result count")
+            .get(0);
+        assert_eq!(count, 0);
+        assert!(db
+            .insert_submission_test_result(
+                submission,
+                new,
+                dataset,
+                Verdict::Accepted,
+                1,
+                None,
+                100
+            )
+            .await
+            .expect("recovered test result"));
+        assert!(db
+            .update_submission_verdict(
+                submission,
+                new,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("recovered verdict"));
+        assert!(!db
+            .update_submission_verdict(
+                submission,
+                new,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            )
+            .await
+            .expect("duplicate verdict"));
+        let row = client.query_one(
+            "SELECT s.verdict::text, p.submission_count, p.accepted_count, u.submission_count, u.solved_count
+             FROM submissions s JOIN problems p ON p.id = s.problem_id JOIN users u ON u.id = s.user_id
+             WHERE s.id = $1", &[&submission],
+        ).await.expect("final state");
+        assert_eq!(row.get::<_, String>(0), "Accepted");
+        for index in 1..5 {
+            assert_eq!(row.get::<_, i32>(index), 1);
+        }
+        let repeated = db
+            .create_submission(user, problem, None, Dialect::Sqlite, "SELECT 1", 0, 1, None)
+            .await
+            .expect("repeated submission");
+        let system_error = db
+            .create_submission(user, problem, None, Dialect::Sqlite, "SELECT 1", 0, 1, None)
+            .await
+            .expect("system-error submission");
+        let (_, repeated_generation) = db
+            .claim_submission(Some(repeated))
+            .await
+            .expect("claim repeated")
+            .expect("repeated claim");
+        let (_, error_generation) = db
+            .claim_submission(Some(system_error))
+            .await
+            .expect("claim error")
+            .expect("error claim");
+        let (ac_result, error_result) = tokio::join!(
+            db.update_submission_verdict(
+                repeated,
+                repeated_generation,
+                Verdict::Accepted,
+                100,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            ),
+            db.update_submission_verdict(
+                system_error,
+                error_generation,
+                Verdict::SystemError,
+                0,
+                0,
+                1,
+                None,
+                None,
+                None,
+                None,
+                problem,
+                user
+            ),
+        );
+        assert!(ac_result.expect("repeated verdict"));
+        assert!(error_result.expect("system-error verdict"));
+        let counts = client
+            .query_one(
+                "SELECT u.submission_count, u.solved_count, p.submission_count, p.accepted_count
+             FROM users u CROSS JOIN problems p WHERE u.id = $1 AND p.id = $2",
+                &[&user, &problem],
+            )
+            .await
+            .expect("counts");
+        assert_eq!(
+            (
+                counts.get::<_, i32>(0),
+                counts.get::<_, i32>(1),
+                counts.get::<_, i32>(2),
+                counts.get::<_, i32>(3)
+            ),
+            (2, 1, 2, 2)
+        );
+        client
+            .execute(
+                "UPDATE users SET submission_count = 42, solved_count = 60 WHERE id = $1",
+                &[&user],
+            )
+            .await
+            .expect("corrupt user counters");
+        client
+            .execute(
+                "UPDATE problems SET submission_count = 42, accepted_count = 60 WHERE id = $1",
+                &[&problem],
+            )
+            .await
+            .expect("corrupt problem counters");
+        client
+            .execute(
+                "DELETE FROM sqljudge_migrations WHERE name = '0009_reconcile_submission_counters'",
+                &[],
+            )
+            .await
+            .expect("reset migration marker in isolated database");
+        let second_client = db.client().await.expect("second migration connection");
+        let (first, second) = tokio::join!(
+            client.batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL),
+            second_client.batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL),
+        );
+        first.expect("first reconciliation");
+        second.expect("concurrent reconciliation");
+        drop(second_client);
+        db.ensure_schema_and_seed("recovery-test-password")
+            .await
+            .expect("repeated startup");
+        let counts = client
+            .query_one(
+                "SELECT u.submission_count, u.solved_count, p.submission_count, p.accepted_count
+             FROM users u CROSS JOIN problems p WHERE u.id = $1 AND p.id = $2",
+                &[&user, &problem],
+            )
+            .await
+            .expect("reconciled counts");
+        assert_eq!(
+            (
+                counts.get::<_, i32>(0),
+                counts.get::<_, i32>(1),
+                counts.get::<_, i32>(2),
+                counts.get::<_, i32>(3)
+            ),
+            (2, 1, 2, 2)
+        );
+        client
+            .execute("UPDATE users SET solved_count = 60 WHERE id = $1", &[&user])
+            .await
+            .expect("change after repair");
+        client
+            .batch_execute(RECONCILE_SUBMISSION_COUNTERS_SQL)
+            .await
+            .expect("repeat migration");
+        let solved: i32 = client
+            .query_one("SELECT solved_count FROM users WHERE id = $1", &[&user])
+            .await
+            .expect("one-time marker")
+            .get(0);
+        assert_eq!(solved, 60);
+        let standing_count: i64 = client
+            .query_one(
+                "SELECT count(*) FROM contest_standings WHERE contest_id = $1 AND user_id = $2",
+                &[&contest, &user],
+            )
+            .await
+            .expect("contest standing")
+            .get(0);
+        assert_eq!(standing_count, 1);
+        client
+            .execute("DELETE FROM contests WHERE id = $1", &[&contest])
+            .await
+            .expect("delete contest");
+        client
+            .execute("DELETE FROM users WHERE id = $1", &[&user])
+            .await
+            .expect("delete user");
+        client
+            .execute("DELETE FROM problems WHERE id = $1", &[&problem])
+            .await
+            .expect("delete problem");
+        client
+            .execute("DELETE FROM db_environments WHERE id = $1", &[&environment])
+            .await
+            .expect("delete environment");
     }
 }

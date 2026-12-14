@@ -5,14 +5,16 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Code, Copy, Inbox } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { DIALECT_LABEL, VERDICT_LABEL, formatDateTimeSec, useAsync } from '@/lib/ui';
+import { DIALECT_LABEL, VERDICT_LABEL, formatDateTimeSec, useAsync, useNow } from '@/lib/ui';
 import { Empty, Loading, Verdict, DialectBadge } from '@/components/ui-kit';
 import { DiffDetail } from '@/components/ResultPanel';
+import { submissionRetry } from './retry';
 
 export default function SubmissionDetailPage() {
   const { id } = useParams<{ id: string }>();
   const provider = getDataProvider();
   const [copied, setCopied] = React.useState(false);
+  const now = useNow();
   const { data, loading } = useAsync(async () => {
     const numericId = Number(id);
     const [directSub, problems] = await Promise.all([
@@ -24,7 +26,13 @@ export default function SubmissionDetailPage() {
       const subs = await provider.getSubmissions(200);
       sub = subs.find((s) => String(s.id) === id) ?? null;
     }
-    return { sub, problem: sub ? problems.find((p) => p.id === sub.problem_id) ?? null : null };
+    const contestId = sub?.contest_id;
+    const contest = contestId != null
+      ? await provider.getContests().then((contests) => contests.find((c) => c.id === contestId) ?? null).catch(() => null)
+      : null;
+    const problem = sub && (problems.find((p) => p.id === sub.problem_id)
+      ?? contest?.problems.find((p) => p.problem_id === sub.problem_id));
+    return { sub, problem, contest };
   }, [id]);
 
   if (loading) return <div className="container"><Loading /></div>;
@@ -36,6 +44,9 @@ export default function SubmissionDetailPage() {
       </div>
     );
   }
+  const retry = data.problem && now !== null
+    ? submissionRetry(data.problem.slug, sub.contest_id, data.contest, now)
+    : null;
 
   const copy = async () => {
     try {
@@ -63,7 +74,11 @@ export default function SubmissionDetailPage() {
         </div>
         {data.problem && (
           <div className="page-actions">
-            <Link className="btn" href={`/problems/${data.problem.slug}`}><Code /> Làm lại đề này</Link>
+            {retry?.href ? (
+              <Link className="btn" href={retry.href}><Code /> {retry.label}</Link>
+            ) : retry ? (
+              <span className="muted small">{retry.label}</span>
+            ) : null}
           </div>
         )}
       </div>
