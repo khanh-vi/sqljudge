@@ -804,7 +804,7 @@ pub async fn join_contest(
                     StatusCode::FORBIDDEN,
                     Json(serde_json::json!({
                         "error_code": "INVALID_CONTEST_PASSWORD",
-                        "message": "Invalid or missing contest access password."
+                        "message": "Mật khẩu kỳ thi không đúng hoặc còn trống."
                     })),
                 ));
             }

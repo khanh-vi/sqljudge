@@ -1335,6 +1335,7 @@ export class AxumApiDataProvider implements DataProvider {
       freeze_time: raw.freeze_time,
       penalty_minutes: raw.penalty_minutes ?? 20,
       is_published: raw.is_published ?? true,
+      privacy_mode: raw.privacy_mode,
       is_joined: raw.is_joined,
       enable_plagiarism_detection: raw.enable_plagiarism_detection ?? true,
       can_manage: raw.can_manage,

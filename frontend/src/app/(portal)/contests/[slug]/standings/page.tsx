@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Snowflake, Trophy } from 'lucide-react';
 import type { ContestStanding, ProblemStanding } from '@/types/fulgor';
-import { getDataProvider } from '@/services/data-provider';
+import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { contestFreezeAt, contestStatus, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
@@ -41,14 +41,21 @@ export default function StandingsPage() {
   const now = useNow();
   const currentUser = useCurrentUser();
   const { data, loading } = useAsync(async () => {
-    const [contest, standings] = await Promise.all([provider.getContestBySlug(slug), provider.getContestStandings(slug)]);
-    return { contest, standings };
+    const contest = await provider.getContestBySlug(slug);
+    if (!contest) return { contest, standings: [] as ContestStanding[], blocked: null as ApiHttpError | null };
+    // Lỗi của bảng xếp hạng (chưa đăng nhập, chưa đăng ký) khác với kỳ thi không tồn tại.
+    try {
+      return { contest, standings: await provider.getContestStandings(slug), blocked: null as ApiHttpError | null };
+    } catch (err) {
+      if (err instanceof ApiHttpError) return { contest, standings: [] as ContestStanding[], blocked: err };
+      throw err;
+    }
   }, [slug]);
   const [rows, setRows] = React.useState<ContestStanding[] | null>(null);
 
   // Tự cập nhật bảng xếp hạng khi kỳ thi chưa kết thúc.
   React.useEffect(() => {
-    if (!data?.contest) return;
+    if (!data?.contest || data.blocked) return;
     setRows(data.standings);
     if (contestStatus(data.contest, Date.now()) === 'ended') return;
     return provider.subscribeContestStandings(slug, setRows);
@@ -60,6 +67,27 @@ export default function StandingsPage() {
     return (
       <div className="container">
         <div className="card"><Empty icon={<Trophy />} title="Không tìm thấy kỳ thi"><Link href="/contests">Quay lại danh sách kỳ thi →</Link></Empty></div>
+      </div>
+    );
+  }
+
+  const blocked = data?.blocked;
+  if (blocked) {
+    const needLogin = blocked.status === 401;
+    return (
+      <div className="container">
+        <nav className="breadcrumb">
+          <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
+          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
+        </nav>
+        <div className="card">
+          <Empty icon={<Trophy />} title={needLogin ? "Cần đăng nhập để xem bảng xếp hạng" : "Chưa xem được bảng xếp hạng"}>
+            <p className="muted">{needLogin ? "Hãy đăng nhập rồi quay lại trang này." : "Bạn cần đăng ký tham gia kỳ thi này để xem bảng xếp hạng khi kỳ thi đang diễn ra."}</p>
+            {needLogin
+              ? <Link href={`/login?next=${encodeURIComponent(`/contests/${contest.slug}/standings`)}`}>Đăng nhập →</Link>
+              : <Link href={`/contests/${contest.slug}`}>Về trang kỳ thi để đăng ký →</Link>}
+          </Empty>
+        </div>
       </div>
     );
   }
