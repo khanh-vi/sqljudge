@@ -207,6 +207,11 @@ export interface Contest {
   enable_plagiarism_detection?: boolean;
   enable_clarifications?: boolean;
   created_by_user_id?: number;
+  /** Người xem là người tạo kỳ thi hoặc admin: được sửa và xoá. */
+  can_manage?: boolean;
+  /** Lớp được tham gia (kỳ thi theo lớp). */
+  class_id?: number | null;
+  requires_password?: boolean;
   problems: ContestProblem[];
 }
 
@@ -571,4 +576,23 @@ export interface CreateContestInput {
   enable_plagiarism_detection?: boolean;
   enable_clarifications?: boolean;
   problem_customizations?: Record<number, { label: string; points: number }>;
+}
+
+/** Các trường có thể sửa của một kỳ thi; chỉ gửi những trường được phép sửa ở trạng thái hiện tại. */
+export interface UpdateContestInput {
+  title?: string;
+  description_md?: string;
+  rule_type?: ScoringRule;
+  allowed_dialects?: SqlDialect[];
+  start_time?: string;
+  end_time?: string;
+  /** Chuỗi rỗng để bỏ đóng băng. */
+  freeze_time?: string;
+  penalty_minutes?: number;
+  problem_ids?: number[];
+  problem_customizations?: Record<number, { label: string; points: number }>;
+  privacy_mode?: 'public' | 'password' | 'classroom';
+  access_password?: string;
+  class_code?: string;
+  enable_plagiarism_detection?: boolean;
 }

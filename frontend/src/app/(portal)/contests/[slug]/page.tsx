@@ -2,10 +2,9 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { Check, Copy, FileText, Trophy } from 'lucide-react';
+import { useParams, useRouter } from 'next/navigation';
+import { Check, Copy, FileText, Pencil, Trash2, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { isContestJoinedLocally, markContestJoinedLocally } from '@/services/auth-role';
 import {
   DIALECT_LABEL, contestFreezeAt, contestStatus, formatDateTime, formatDuration, isOrganizer, useAsync, useNow, useRole,
 } from '@/lib/ui';
@@ -16,6 +15,8 @@ import { Markdown } from '@/components/Markdown';
 export default function ContestDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const provider = getDataProvider();
+  const router = useRouter();
+  const [deleting, setDeleting] = React.useState(false);
   const role = useRole();
   const now = useNow();
   const [joined, setJoined] = React.useState(false);
@@ -38,9 +39,26 @@ export default function ContestDetailPage() {
   }, [startMs, reload]);
 
   React.useEffect(() => {
-    setJoined(Boolean(data?.contest?.is_joined || isContestJoinedLocally(slug)));
+    setJoined(Boolean(data?.contest?.is_joined)); // chỉ tin server, không lưu trên máy dùng chung
   }, [slug, data?.contest?.is_joined]);
 
+
+  // Xoá kỳ thi: chưa có bài nộp thì xoá hẳn, đã có bài nộp thì chỉ ẩn để sinh viên còn lịch sử.
+  const removeContest = async () => {
+    if (!contest) return;
+    const ok = window.confirm(
+      `Xoá kỳ thi "${contest.title}"?\n\nNếu chưa có ai nộp bài thì kỳ thi bị xoá hẳn. Nếu đã có bài nộp thì kỳ thi chỉ bị ẩn khỏi danh sách.`,
+    );
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await provider.deleteContest(contest.slug);
+      router.push('/contests');
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : 'Xoá kỳ thi thất bại.');
+      setDeleting(false);
+    }
+  };
   if (loading || now === null) return <div className="container"><Loading /></div>;
   const contest = data?.contest;
   if (!contest) {
@@ -74,7 +92,6 @@ export default function ContestDetailPage() {
     setSubmittingJoin(true);
     try {
       await provider.joinContest(contest.slug, password);
-      markContestJoinedLocally(contest.slug);
       setJoined(true);
       reload(); // đăng ký xong server mới trả danh sách đề
     } catch (err) {
@@ -115,8 +132,16 @@ export default function ContestDetailPage() {
           {(status !== 'upcoming' || organizer) && (
             <Link className="btn" href={`/contests/${contest.slug}/standings`}><Trophy />Bảng xếp hạng</Link>
           )}
-          {organizer && (
+          {organizer && contest.enable_plagiarism_detection !== false && (
             <Link className="btn" href={`/contests/${contest.slug}/plagiarism`}><Copy />Bài làm giống nhau</Link>
+          )}
+          {contest.can_manage && status !== 'ended' && (
+            <Link className="btn" href={`/contests/${contest.slug}/edit`}><Pencil />Sửa kỳ thi</Link>
+          )}
+          {contest.can_manage && (
+            <button type="button" className="btn btn-ghost" onClick={removeContest} disabled={deleting}>
+              <Trash2 />{deleting ? 'Đang xoá...' : 'Xoá kỳ thi'}
+            </button>
           )}
         </div>
         {joinError && <div className="msg msg-error" style={{ marginTop: '.8rem' }}>{joinError}</div>}

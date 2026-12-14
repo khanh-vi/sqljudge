@@ -69,8 +69,8 @@ export default function StandingsPage() {
   const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
   const board = rows ?? data.standings;
   const freezeAt = contestFreezeAt(contest);
-  const frozen = freezeAt !== null && now >= freezeAt
-    && board.some((r) => Object.values(r.problem_breakdown).some((c) => c.status === 'frozen'));
+  // Nhãn đóng băng hiện ngay từ giờ đóng băng, không chờ có bài nộp bị ẩn.
+  const frozen = freezeAt !== null && now >= freezeAt && status !== 'ended';
 
   return (
     <div className="container wide">
@@ -145,7 +145,7 @@ export default function StandingsPage() {
         {icpc ? (
           <>
             <span><span className="sb-cell sb-ac">+2<small>45</small></span> đúng ở phút 45, sau 2 lần sai</span>
-            <span><span className="sb-cell sb-first">+<small>8</small></span> giải đầu tiên</span>
+            <span><span className="sb-cell sb-first">+<small>8</small></span> giải nhanh nhất bài đó</span>
             <span><span className="sb-cell sb-wa">−3</span> sai 3 lần</span>
           </>
         ) : (

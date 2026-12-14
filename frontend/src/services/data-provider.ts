@@ -25,6 +25,7 @@ import {
   UserRole,
   RoleAuditEntry,
   CreateContestInput,
+  UpdateContestInput,
   EnvironmentSummary,
   SaveEnvironmentInput,
   ProblemDraftInput,
@@ -137,6 +138,9 @@ export interface DataProvider {
   getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+  updateContest(slug: string, input: UpdateContestInput): Promise<void>;
+  /** "deleted": đã xoá hẳn; "hidden": kỳ thi đã có bài nộp nên chỉ bị ẩn. */
+  deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }>;
 
   getEnvironments(): Promise<EnvironmentSummary[]>;
 
@@ -661,6 +665,24 @@ export class MockDataProvider implements DataProvider {
     return { contestId: id, slug: input.slug };
   }
 
+  async updateContest(slug: string, input: UpdateContestInput): Promise<void> {
+    await sleep(80);
+    const c = mockContests.find((x) => x.slug === slug);
+    if (!c) throw new Error('Không tìm thấy kỳ thi.');
+    if (input.title !== undefined) c.title = input.title;
+    if (input.description_md !== undefined) c.description_md = input.description_md;
+    if (input.start_time !== undefined) c.start_time = input.start_time;
+    if (input.end_time !== undefined) c.end_time = input.end_time;
+    if (input.freeze_time !== undefined) c.freeze_time = input.freeze_time || undefined;
+  }
+
+  async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
+    await sleep(80);
+    const i = mockContests.findIndex((x) => x.slug === slug);
+    if (i >= 0) mockContests.splice(i, 1);
+    return { action: 'deleted' };
+  }
+
   private mockEnvs: EnvironmentSummary[] = Object.entries(environmentsMap).map(([slug, meta], i) => ({
     id: i + 1,
     slug,
@@ -897,6 +919,10 @@ export class AxumApiDataProvider implements DataProvider {
       penalty_minutes: raw.penalty_minutes ?? 20,
       is_published: raw.is_published ?? true,
       is_joined: raw.is_joined,
+      enable_plagiarism_detection: raw.enable_plagiarism_detection ?? true,
+      can_manage: raw.can_manage,
+      class_id: raw.class_id,
+      requires_password: raw.requires_password,
       problems: raw.problems ?? [],
     };
   }
@@ -1257,6 +1283,24 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    return res.json();
+  }
+
+  async updateContest(slug: string, input: UpdateContestInput): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to update contest');
+  }
+
+  async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+      method: 'DELETE',
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to delete contest');
     return res.json();
   }
 
