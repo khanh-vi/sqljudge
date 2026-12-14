@@ -95,6 +95,18 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   });
 
   const contestState = contest && now !== null ? contestStatus(contest, now) : null;
+  // Sau khi kỳ thi kết thúc, server không nhận bài nộp mang contest_id nữa (403 CONTEST_ENDED),
+  // nên nộp như luyện tập thường, đúng với dòng chữ "không tính điểm".
+  const contestEnded = contestState === 'ended';
+
+  // Hộp thoại hết giờ: chỉ hiện khi kỳ thi kết thúc ngay lúc trang đang mở
+  // (vào trang khi kỳ thi đã kết thúc từ trước thì chỉ có dòng chữ ở thanh trên).
+  const prevContestState = React.useRef<typeof contestState>(null);
+  const [endedDialog, setEndedDialog] = React.useState(false);
+  React.useEffect(() => {
+    if (prevContestState.current === 'running' && contestState === 'ended') setEndedDialog(true);
+    prevContestState.current = contestState;
+  }, [contestState]);
 
   const run = async () => {
     if (busy) return;
@@ -116,7 +128,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     if (!code.trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
     setResult({ kind: 'running', mode: 'submit' });
     try {
-      const { submissionId } = await provider.submitQuery(problem.id, dialect, code, contest?.id);
+      const { submissionId } = await provider.submitQuery(problem.id, dialect, code, contestEnded ? undefined : contest?.id);
       unsubscribeRef.current?.();
       unsubscribeRef.current = provider.subscribeSubmissionProgress(submissionId, (ev) => {
         if (ev.verdict === 'Judging' || ev.verdict === 'Pending') {
@@ -152,6 +164,25 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
 
   return (
     <div className="workspace" style={{ '--ws-left': leftW ? `${leftW}px` : undefined } as React.CSSProperties}>
+      {endedDialog && contest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="contest-ended-title"
+          style={{ position: 'fixed', inset: 0, zIndex: 100, display: 'grid', placeItems: 'center', background: 'rgba(13,17,28,.55)' }}
+        >
+          <div style={{ background: 'var(--surface)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 14, boxShadow: 'var(--shadow)', padding: '1.5rem', maxWidth: 420, width: 'calc(100% - 2rem)' }}>
+            <h2 id="contest-ended-title" style={{ margin: '0 0 .5rem', fontSize: '1.15rem' }}>Đã hết thời gian làm bài</h2>
+            <p className="muted" style={{ margin: '0 0 1.1rem' }}>
+              Kỳ thi <strong>{contest.title}</strong> đã kết thúc. Bạn có thể tiếp tục làm để ôn tập, nhưng các bài nộp từ giờ sẽ không được tính điểm.
+            </p>
+            <div style={{ display: 'flex', gap: '.6rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => setEndedDialog(false)}>Tiếp tục (không tính điểm)</button>
+              <Link className="btn btn-primary" href={`/contests/${contest.slug}/standings`}>Xem bảng xếp hạng</Link>
+            </div>
+          </div>
+        </div>
+      )}
       {/* ---------------- Bên trái: đề bài ---------------- */}
       <section className="pane" aria-label="Đề bài">
         <div className="pane-head">
