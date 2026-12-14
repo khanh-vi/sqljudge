@@ -22,10 +22,20 @@ export default function ContestDetailPage() {
   const [submittingJoin, setSubmittingJoin] = React.useState(false);
   const [joinError, setJoinError] = React.useState<string | null>(null);
 
-  const { data, loading } = useAsync(async () => {
+  const { data, loading, reload } = useAsync(async () => {
     const [contest, problems] = await Promise.all([provider.getContestBySlug(slug), provider.getProblems()]);
     return { contest, problems };
   }, [slug]);
+
+  // Server chỉ trả danh sách đề cho người đã đăng ký khi kỳ thi đã bắt đầu, nên tải lại khi đến giờ thi.
+  const startMs = data?.contest ? new Date(data.contest.start_time).getTime() : null;
+  React.useEffect(() => {
+    if (startMs === null) return;
+    const wait = startMs - Date.now();
+    if (wait <= 0 || wait > 2_000_000_000) return;
+    const timer = setTimeout(reload, wait + 500);
+    return () => clearTimeout(timer);
+  }, [startMs, reload]);
 
   React.useEffect(() => {
     setJoined(Boolean(data?.contest?.is_joined || isContestJoinedLocally(slug)));
@@ -66,6 +76,7 @@ export default function ContestDetailPage() {
       await provider.joinContest(contest.slug, password);
       markContestJoinedLocally(contest.slug);
       setJoined(true);
+      reload(); // đăng ký xong server mới trả danh sách đề
     } catch (err) {
       setJoinError(err instanceof Error ? err.message : 'Đăng ký tham gia thất bại.');
     } finally {
