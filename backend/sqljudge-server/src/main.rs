@@ -175,6 +175,7 @@ async fn run_worker_loop(
         let total_datasets = datasets.len();
         let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
+            contest_id: job.contest_id,
             verdict: Verdict::Judging,
             current_dataset: 0,
             total_datasets,
@@ -196,6 +197,7 @@ async fn run_worker_loop(
             let current_num = idx + 1;
             let _ = state.event_broadcaster.send(SubmissionEvent {
                 submission_id: job.id,
+                contest_id: job.contest_id,
                 verdict: Verdict::Judging,
                 current_dataset: current_num,
                 total_datasets,
@@ -226,6 +228,7 @@ async fn run_worker_loop(
                             let position = snap.waiting.saturating_add(1);
                             let _ = state.event_broadcaster.send(SubmissionEvent {
                                 submission_id: job.id,
+                                contest_id: job.contest_id,
                                 verdict: Verdict::Pending,
                                 current_dataset: current_num,
                                 total_datasets,
@@ -375,8 +378,16 @@ async fn run_worker_loop(
             }
 
             if let Some(cid) = job.contest_id {
-                if let Err(err) = db.recompute_contest_standing(cid, job.user_id).await {
-                    warn!("Failed to update DB contest standings: {err}");
+                if !sqljudge_server::routes::contests::is_excluded_from_standings(
+                    &state,
+                    cid,
+                    job.user_id,
+                )
+                .await
+                {
+                    if let Err(err) = db.recompute_contest_standing(cid, job.user_id).await {
+                        warn!("Failed to update DB contest standings: {err}");
+                    }
                 }
             }
         } else {
@@ -393,14 +404,23 @@ async fn run_worker_loop(
                 }
             }
             if let Some(cid) = job.contest_id {
-                state
-                    .record_contest_standing_in_memory(cid, job.user_id)
-                    .await;
+                if !sqljudge_server::routes::contests::is_excluded_from_standings(
+                    &state,
+                    cid,
+                    job.user_id,
+                )
+                .await
+                {
+                    state
+                        .record_contest_standing_in_memory(cid, job.user_id)
+                        .await;
+                }
             }
         }
 
         let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
+            contest_id: job.contest_id,
             verdict: final_verdict,
             current_dataset: passed_count,
             total_datasets,

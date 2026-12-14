@@ -59,6 +59,10 @@ fn redact_submission_for_viewer(
         rec.source_code = String::new();
         rec.ast_fingerprint = None;
     }
+    // The expected/actual result tables are for the author only (#79).
+    if !viewer.is_some_and(|u| u.id == rec.user_id) {
+        rec.diff_payload = None;
+    }
     let can_view_ip = viewer.is_some_and(|u| u.role.is_subadmin_or_higher());
     if !can_view_ip {
         rec.submitter_ip = None;
@@ -173,6 +177,17 @@ pub async fn submit_solution(
                 })),
             ));
         };
+
+        if !crate::routes::contests::can_view_contest(&contest, Some(&auth_user)) {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "CONTEST_NOT_FOUND",
+                    "message": "Contest not found."
+                })),
+            ));
+        }
 
         {
             let now = Utc::now();
@@ -477,6 +492,7 @@ pub async fn stream_submission_verdicts(
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
+            contest_id: sub.contest_id,
             verdict: sub.verdict,
             current_dataset: sub.passed_test_count,
             total_datasets: sub.total_test_count,
