@@ -86,6 +86,42 @@ fn extract_optional_user(headers: &HeaderMap) -> Option<AuthUser> {
     })
 }
 
+/// Admin, or the teacher who created the contest.
+pub(crate) fn is_contest_organizer(contest: &ContestRecord, user: &AuthUser) -> bool {
+    user.role.is_admin() || (user.role.is_subadmin_or_higher() && contest.created_by == user.id)
+}
+
+/// Looks a contest up by id, in the database or in the in-memory store.
+pub(crate) async fn load_contest_by_id(
+    state: &AppState,
+    contest_id: i64,
+) -> Result<Option<ContestRecord>, String> {
+    if let Some(ref db) = state.db {
+        return db.get_contest_by_id(contest_id).await;
+    }
+    let contests = crate::state::read_lock(&state.contests);
+    Ok(contests.values().find(|c| c.id == contest_id).cloned())
+}
+
+/// Who may see the problem list of a contest in the contest APIs (#84).
+///
+/// Before the start the problems are secret, so only the organizers see them. While the contest
+/// runs, only registered participants do. Once it has ended the problems are open to everyone.
+fn viewer_sees_contest_problems(
+    contest: &ContestRecord,
+    viewer: Option<&AuthUser>,
+    is_joined: bool,
+    now: DateTime<Utc>,
+) -> bool {
+    if now >= contest.end_time {
+        return true;
+    }
+    if viewer.is_some_and(|u| is_contest_organizer(contest, u)) {
+        return true;
+    }
+    is_joined && now >= contest.start_time
+}
+
 /// Helper to calculate contest timing state.
 fn compute_contest_status(c: &ContestRecord, now: DateTime<Utc>) -> String {
     if now < c.start_time {
@@ -165,7 +201,11 @@ pub async fn list_contests(
             }
             None => false,
         };
-        let problems = load_contest_problem_dtos(&state, c.id).await;
+        let problems = if viewer_sees_contest_problems(&c, user_opt.as_ref(), is_joined, now) {
+            load_contest_problem_dtos(&state, c.id).await
+        } else {
+            Vec::new()
+        };
         out.push(ContestListDto {
             id: c.id,
             slug: c.slug.clone(),
@@ -251,7 +291,11 @@ pub async fn get_contest(
         None => false,
     };
 
-    let problems = load_contest_problem_dtos(&state, contest.id).await;
+    let problems = if viewer_sees_contest_problems(&contest, user_opt.as_ref(), is_joined, now) {
+        load_contest_problem_dtos(&state, contest.id).await
+    } else {
+        Vec::new()
+    };
 
     Ok(Json(ContestListDto {
         id: contest.id,

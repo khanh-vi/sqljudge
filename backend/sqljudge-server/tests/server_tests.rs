@@ -2337,3 +2337,245 @@ async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(one["is_solved"], true);
 }
+
+/// GET without any credentials.
+async fn get_anonymous(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Creates a contest as `token` and returns its id. `start_hours` / `end_hours` are offsets from now.
+async fn create_contest_at(
+    app: &axum::Router,
+    token: &str,
+    slug: &str,
+    start_hours: i64,
+    end_hours: i64,
+    password: Option<&str>,
+) -> i64 {
+    let mut payload = running_contest_payload(slug);
+    payload["start_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(start_hours)).to_rfc3339());
+    payload["end_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(end_hours)).to_rfc3339());
+    if let Some(pw) = password {
+        payload["access_password"] = serde_json::json!(pw);
+    }
+    let (status, json) = send_json(app, "POST", "/api/v1/contests", token, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    json["contestId"].as_i64().unwrap()
+}
+
+fn contest_submission_record(
+    id: i64,
+    user_id: i64,
+    username: &str,
+    contest_id: i64,
+) -> sqljudge_server::models::SubmissionRecord {
+    sqljudge_server::models::SubmissionRecord {
+        id,
+        user_id,
+        username: username.to_string(),
+        problem_id: 1,
+        problem_code: "P1".to_string(),
+        problem_title: "Problem 1".to_string(),
+        contest_id: Some(contest_id),
+        dialect: Dialect::Sqlite,
+        source_code: "SELECT 1".to_string(),
+        ast_fingerprint: None,
+        verdict: fulgor_core::Verdict::Accepted,
+        score: 100,
+        passed_test_count: 1,
+        total_test_count: 1,
+        execution_time_ms: Some(1),
+        error_message: None,
+        diff_payload: None,
+        submitter_ip: None,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+/// #79: results of a contest that has not ended are visible only to the author, the contest's
+/// teacher and admins; once it ends they become public again.
+#[tokio::test]
+async fn contest_submissions_are_hidden_until_the_contest_ends() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let author = create_jwt(790, "hide_author", UserRole::Member).unwrap();
+    let rival = create_jwt(791, "hide_rival", UserRole::Member).unwrap();
+
+    let running_id = create_contest_at(&app, &teacher, "hide-running", -1, 2, None).await;
+    let ended_id = create_contest_at(&app, &teacher, "hide-ended", -5, -1, None).await;
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(contest_submission_record(
+            9001,
+            790,
+            "hide_author",
+            running_id,
+        ));
+        subs.push(contest_submission_record(
+            9002,
+            790,
+            "hide_author",
+            ended_id,
+        ));
+    }
+
+    let ids_in_list = |json: &serde_json::Value| -> Vec<i64> {
+        json.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_i64().unwrap())
+            .collect()
+    };
+
+    // Anonymous visitors and other students: running-contest submission is hidden everywhere.
+    let (status, list) = get_anonymous(&app, "/api/v1/submissions?limit=200").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!ids_in_list(&list).contains(&9001));
+    let (status, json) = get_anonymous(&app, "/api/v1/submissions/9001").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error_code"], "SUBMISSION_NOT_FOUND");
+
+    for token in [&rival, &other_teacher] {
+        let (_, list) = send_json(&app, "GET", "/api/v1/submissions?limit=200", token, None).await;
+        assert!(!ids_in_list(&list).contains(&9001));
+        let (status, _) = send_json(&app, "GET", "/api/v1/submissions/9001", token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // The author, the contest's teacher and admins can see it.
+    for token in [&author, &teacher, &admin] {
+        let (_, list) = send_json(&app, "GET", "/api/v1/submissions?limit=200", token, None).await;
+        assert!(ids_in_list(&list).contains(&9001));
+        let (status, _) = send_json(&app, "GET", "/api/v1/submissions/9001", token, None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // A contest that has ended no longer hides anything.
+    let (_, list) = get_anonymous(&app, "/api/v1/submissions?limit=200").await;
+    assert!(ids_in_list(&list).contains(&9002));
+    let (status, _) = get_anonymous(&app, "/api/v1/submissions/9002").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// #84: the contest APIs must not hand out the problem list before the contest starts, and during
+/// the contest only to registered participants.
+#[tokio::test]
+async fn contest_api_hides_problem_list_from_people_who_may_not_see_it() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let student = create_jwt(795, "list_student", UserRole::Member).unwrap();
+
+    let problem_count = |json: &serde_json::Value| json["problems"].as_array().unwrap().len();
+    let listed_problem_count = |list: &serde_json::Value, slug: &str| -> usize {
+        let entry = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["slug"] == slug)
+            .unwrap();
+        problem_count(entry)
+    };
+
+    // Upcoming contest with a password.
+    create_contest_at(
+        &app,
+        &teacher,
+        "list-upcoming",
+        1,
+        3,
+        Some("Room-Password-2026"),
+    )
+    .await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-upcoming").await;
+    assert_eq!(json["status"], "UPCOMING");
+    assert_eq!(problem_count(&json), 0);
+    let (_, list) = get_anonymous(&app, "/api/v1/contests").await;
+    assert_eq!(listed_problem_count(&list, "list-upcoming"), 0);
+
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &other_teacher,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+
+    // Registered, but the contest has not started: still hidden.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/list-upcoming/join",
+        &student,
+        Some(serde_json::json!({ "access_password": "Room-Password-2026" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+
+    // The creator and admins always see the problems.
+    for token in [&teacher, &admin] {
+        let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-upcoming", token, None).await;
+        assert_eq!(problem_count(&json), 1);
+        let (_, list) = send_json(&app, "GET", "/api/v1/contests", token, None).await;
+        assert_eq!(listed_problem_count(&list, "list-upcoming"), 1);
+    }
+
+    // Running contest: only registered participants see the problems.
+    create_contest_at(&app, &teacher, "list-running", -1, 2, None).await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-running").await;
+    assert_eq!(problem_count(&json), 0);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-running", &student, None).await;
+    assert_eq!(problem_count(&json), 0);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/list-running/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-running", &student, None).await;
+    assert_eq!(problem_count(&json), 1);
+    let (_, list) = send_json(&app, "GET", "/api/v1/contests", &student, None).await;
+    assert_eq!(listed_problem_count(&list, "list-running"), 1);
+
+    // Ended contest: the problems are open to everyone.
+    create_contest_at(&app, &teacher, "list-ended", -5, -1, None).await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-ended").await;
+    assert_eq!(problem_count(&json), 1);
+}
