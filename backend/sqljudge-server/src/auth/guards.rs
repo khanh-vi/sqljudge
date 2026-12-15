@@ -37,22 +37,6 @@ pub struct AuthUser {
     pub role: UserRole,
 }
 
-fn extract_stream_query_token(parts: &Parts) -> Option<String> {
-    if !parts.uri.path().trim_end_matches('/').ends_with("/stream") {
-        return None;
-    }
-    let query = parts.uri.query()?;
-    for pair in query.split('&') {
-        if let Some(raw_token) = pair.strip_prefix("token=") {
-            let trimmed = raw_token.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 #[async_trait]
 impl<S> FromRequestParts<S> for AuthUser
 where
@@ -61,7 +45,7 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        // 1. Try Bearer header -> auth_token cookie -> ?token= for SSE EventSource /stream
+        // 1. Try Bearer header, then the auth_token cookie. Never the URL: it ends up in logs.
         let token = if let Some(auth_header) = parts.headers.get(header::AUTHORIZATION) {
             let auth_str = auth_header.to_str().map_err(|_| AuthError {
                 status: StatusCode::UNAUTHORIZED,
@@ -92,8 +76,6 @@ where
             }
             if let Some(t) = extracted {
                 t
-            } else if let Some(t) = extract_stream_query_token(parts) {
-                t
             } else {
                 return Err(AuthError {
                     status: StatusCode::UNAUTHORIZED,
@@ -102,8 +84,6 @@ where
                         .to_string(),
                 });
             }
-        } else if let Some(t) = extract_stream_query_token(parts) {
-            t
         } else {
             return Err(AuthError {
                 status: StatusCode::UNAUTHORIZED,

@@ -938,8 +938,22 @@ async fn submissions_privacy_redaction_and_stream_authorization() {
         .unwrap();
     assert_eq!(forbidden_stream.status(), StatusCode::FORBIDDEN);
 
-    // 5. Owner can authenticate SSE /stream via ?token= query parameter
+    // 5. Owner can open the SSE /stream with the Authorization header
     let owner_stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submissions/{sub_id}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_stream.status(), StatusCode::OK);
+
+    // 6. A token in the URL is not accepted any more (it would end up in server and proxy logs)
+    let url_token = app
         .oneshot(
             Request::builder()
                 .uri(format!(
@@ -950,7 +964,7 @@ async fn submissions_privacy_redaction_and_stream_authorization() {
         )
         .await
         .unwrap();
-    assert_eq!(owner_stream.status(), StatusCode::OK);
+    assert_eq!(url_token.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1181,7 +1195,7 @@ async fn test_contest_sse_stream_authorization_and_data() {
     let unjoined_json: serde_json::Value = serde_json::from_slice(&unjoined_bytes).unwrap();
     assert_eq!(unjoined_json["error_code"], "CONTEST_NOT_JOINED");
 
-    // 3. Register user 3 and connect via ?token= query parameter -> 200 OK with text/event-stream
+    // 3. Register user 3 and connect with the Authorization header -> 200 OK with text/event-stream
     let joined_member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
     let join_res = app
         .clone()
@@ -1204,9 +1218,11 @@ async fn test_contest_sse_stream_authorization_and_data() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/api/v1/contests/{contest_slug}/stream?token={joined_member_token}"
-                ))
+                .uri(format!("/api/v1/contests/{contest_slug}/stream"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {joined_member_token}"),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -4984,4 +5000,35 @@ async fn live_scoreboard_unfreezes_by_itself_when_the_contest_ends() {
     // No submission and no edit: once the contest is over the board opens by itself.
     let second = next_event(&mut body).await;
     assert!(second.contains("\"accepted\""), "board is open: {second}");
+}
+
+#[tokio::test]
+async fn scoreboard_stream_does_not_accept_a_token_in_the_url() {
+    let app = setup_test_app();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let slug = "fulgor-national-sql-cup-2026";
+
+    let with_header = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{slug}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(with_header.status(), StatusCode::OK);
+
+    let in_url = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{slug}/stream?token={admin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(in_url.status(), StatusCode::UNAUTHORIZED);
 }
