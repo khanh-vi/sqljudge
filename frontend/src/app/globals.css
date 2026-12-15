@@ -240,7 +240,7 @@ textarea { min-height: 90px; resize: vertical; }
 .field label, .field > .label { display: block; font-weight: 600; font-size: .9rem; margin-bottom: .35rem; }
 .field .helptext { display: block; color: var(--muted); font-size: .82rem; margin-top: .3rem; }
 .field ul.errorlist, .errorlist { list-style: none; padding: 0; margin: .3rem 0 0; color: var(--bad); font-size: .85rem; }
-.field.has-error input, .field.has-error textarea { border-color: var(--bad); }
+.field.has-error input, .field.has-error textarea, .field.has-error select, .field.has-error .choices { border-color: var(--bad); }
 .field-check label { display: flex; align-items: center; font-weight: 500; }
 .field .choices { display: grid; gap: .3rem; max-height: 320px; overflow-y: auto; padding: .5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
 .field .choices label { font-weight: 400; margin: 0; display: flex; align-items: center; padding: .25rem .35rem; border-radius: 4px; }

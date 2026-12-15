@@ -5,9 +5,25 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Lock } from 'lucide-react';
 import type { CreateContestInput, ScoringRule, SqlDialect, UpdateContestInput } from '@/types/fulgor';
+
+/** Các ô có thể báo lỗi, theo thứ tự từ trên xuống dưới. `id` là phần tử nhận con trỏ khi ô sai. */
+const FIELD_ORDER = [
+  ['title', 'title'],
+  ['slug', 'slug'],
+  ['start', 'start'],
+  ['end', 'end'],
+  ['freeze', 'freeze'],
+  ['problems', 'problems-choices'],
+  ['password', 'pw'],
+  ['classCode', 'cls'],
+  ['dialects', 'dialects-choices'],
+] as const;
+type FieldKey = (typeof FIELD_ORDER)[number][0];
+type FieldErrors = Partial<Record<FieldKey, string>>;
 import { getDataProvider } from '@/services/data-provider';
 import { DIALECTS, DIALECT_LABEL, DIFFICULTY_LABEL, isOrganizer, slugify, useAsync, useRole } from '@/lib/ui';
 import { Empty, Loading } from '@/components/ui-kit';
+import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
 /** Chuỗi cho ô datetime-local theo giờ máy người dùng. */
 function toLocalInput(d: Date): string {
@@ -43,7 +59,19 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const [hideVerdict, setHideVerdict] = React.useState(false);
   const [clarifications, setClarifications] = React.useState(true);
   const [picked, setPicked] = React.useState<Picked>({});
+  // `errors`: lỗi chung (từ server). Lỗi nhập liệu hiện ngay dưới từng ô, xem validate().
   const [errors, setErrors] = React.useState<string[]>([]);
+  const errorRef = useScrollIntoView<HTMLDivElement>(errors);
+  const [attempted, setAttempted] = React.useState(false);
+  const [focusTick, setFocusTick] = React.useState(0);
+  const focusIdRef = React.useRef<string | null>(null);
+  // Sau khi bấm Tạo/Lưu mà có ô sai: cuộn tới ô sai đầu tiên và đưa con trỏ vào đó.
+  React.useEffect(() => {
+    const el = focusIdRef.current ? document.getElementById(focusIdRef.current) : null;
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.focus({ preventScroll: true });
+  }, [focusTick]);
   const [saving, setSaving] = React.useState(false);
 
   // Đề và lớp lấy từ server (database), không dùng dữ liệu mẫu.
@@ -145,39 +173,59 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const toggleDialect = (d: SqlDialect) =>
     setDialects((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const errs: string[] = [];
+  /** Kiểm tra dữ liệu nhập, trả lỗi theo từng ô (nhiều lỗi của một ô được nối lại). */
+  const validate = (): FieldErrors => {
+    const found: FieldErrors = {};
+    const add = (key: FieldKey, msg: string) => { found[key] = found[key] ? `${found[key]} ${msg}` : msg; };
     const startMs = Date.parse(start);
     const endMs = Date.parse(end);
-    if (!title.trim()) errs.push('Nhập tên kỳ thi.');
-    else if (title.trim().length > 255) errs.push('Tên kỳ thi dài tối đa 255 ký tự.');
+    if (!title.trim()) add('title', 'Nhập tên kỳ thi.');
+    else if (title.trim().length > 255) add('title', 'Tên kỳ thi dài tối đa 255 ký tự.');
     if (editing) { /* mã kỳ thi không đổi khi sửa */ }
-    else if (!slug.trim()) errs.push('Nhập mã kỳ thi.');
-    else if (slug.trim().length < 3 || slug.trim().length > 120) errs.push('Mã kỳ thi dài từ 3 đến 120 ký tự.');
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) errs.push('Chọn thời gian bắt đầu và kết thúc.');
-    else if (endMs <= startMs) errs.push('Thời gian kết thúc phải sau thời gian bắt đầu.');
-    else if (endMs <= Date.now()) errs.push('Thời gian kết thúc đã qua, hãy chọn một thời điểm trong tương lai.');
-    if (freeze && freezeInvalid) errs.push('Số phút đóng băng phải từ 1 trở lên.');
-    else if (freeze && Number.isFinite(endMs) && freezeMinutes * 60000 >= endMs - startMs) errs.push('Thời gian đóng băng phải ngắn hơn thời lượng kỳ thi.');
-    if (!order.length) errs.push('Chọn ít nhất một đề.');
+    else if (!slug.trim()) add('slug', 'Nhập mã kỳ thi.');
+    else if (slug.trim().length < 3 || slug.trim().length > 120) add('slug', 'Mã kỳ thi dài từ 3 đến 120 ký tự.');
+    if (!Number.isFinite(startMs)) add('start', 'Chọn thời gian bắt đầu.');
+    if (!Number.isFinite(endMs)) add('end', 'Chọn thời gian kết thúc.');
+    else if (Number.isFinite(startMs) && endMs <= startMs) add('end', 'Thời gian kết thúc phải sau thời gian bắt đầu.');
+    else if (endMs <= Date.now()) add('end', 'Thời gian kết thúc đã qua, hãy chọn một thời điểm trong tương lai.');
+    if (freeze && freezeInvalid) add('freeze', 'Số phút đóng băng phải từ 1 trở lên.');
+    else if (freeze && Number.isFinite(endMs) && Number.isFinite(startMs) && freezeMinutes * 60000 >= endMs - startMs) add('freeze', 'Thời gian đóng băng phải ngắn hơn thời lượng kỳ thi.');
+    if (!order.length) add('problems', 'Chọn ít nhất một đề.');
     const labels = order.map((id) => picked[id]?.label.trim() ?? '');
-    if (new Set(labels).size !== labels.length) errs.push('Nhãn đề (A, B, …) không được trùng nhau.');
-    if (ruleType === 'ioi' && order.some((id) => !((picked[id]?.points ?? 0) > 0))) errs.push('Điểm của mỗi đề phải lớn hơn 0.');
-    if (!dialects.length) errs.push('Chọn ít nhất một loại SQL.');
+    if (new Set(labels).size !== labels.length) add('problems', 'Nhãn đề (A, B, …) không được trùng nhau.');
+    if (ruleType === 'ioi' && order.some((id) => !((picked[id]?.points ?? 0) > 0))) add('problems', 'Điểm của mỗi đề phải lớn hơn 0.');
+    if (!dialects.length) add('dialects', 'Chọn ít nhất một loại SQL.');
     else {
       // Đề không có dữ liệu chấm cho loại SQL nào của kỳ thi thì thí sinh không nộp được.
       const unsolvable = order
         .map((id) => problems?.find((p) => p.id === id))
         .filter((p) => p?.supported_dialects?.length && !p.supported_dialects.some((d) => dialects.includes(d)));
       if (unsolvable.length) {
-        errs.push(`Đề ${unsolvable.map((p) => p?.code).join(', ')} không chấm được bằng loại SQL đã chọn cho kỳ thi.`);
+        add('dialects', `Đề ${unsolvable.map((p) => p?.code).join(', ')} không chấm được bằng loại SQL đã chọn cho kỳ thi.`);
       }
     }
-    if (privacy === 'password' && !password.trim() && !(editing && existing?.requires_password)) errs.push('Nhập mật khẩu cho kỳ thi.');
-    if (privacy === 'classroom' && !classCode) errs.push('Chọn lớp được tham gia.');
-    setErrors(errs);
-    if (errs.length) return;
+    if (privacy === 'password' && !password.trim() && !(editing && existing?.requires_password)) add('password', 'Nhập mật khẩu cho kỳ thi.');
+    if (privacy === 'classroom' && !classCode) add('classCode', 'Chọn lớp được tham gia.');
+    return found;
+  };
+  // Từ lần bấm đầu tiên, lỗi tự cập nhật khi người dùng sửa ô (hết sai thì mất lỗi ngay).
+  const fe: FieldErrors = attempted ? validate() : {};
+  const fieldErr = (key: FieldKey) => (fe[key] ? <span id={`${key}-error`} role="alert" className="helptext" style={{ color: 'var(--bad)' }}>{fe[key]}</span> : null);
+  const bad = (key: FieldKey) => ({ 'aria-invalid': fe[key] ? true : undefined, 'aria-describedby': fe[key] ? `${key}-error` : undefined });
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    setAttempted(true);
+    setErrors([]);
+    const found = validate();
+    const first = FIELD_ORDER.find(([key]) => found[key]);
+    if (first) {
+      focusIdRef.current = first[1];
+      setFocusTick((n) => n + 1);
+      return;
+    }
 
     if (editing && editSlug) {
       const safe: UpdateContestInput = {
@@ -254,20 +302,22 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
         </div>
       </div>
 
-      {errors.length > 0 && <div className="msg msg-error">{errors.join(' ')}</div>}
+      {errors.length > 0 && <div ref={errorRef} role="alert" className="msg msg-error">{errors.join(' ')}</div>}
 
       <form className="form" onSubmit={submit} noValidate>
         <div className="card"><div className="card-body form">
-          <div className="field">
+          <div className={`field${fe.title ? ' has-error' : ''}`}>
             <label htmlFor="title">Tên kỳ thi</label>
-            <input id="title" value={title} maxLength={255} placeholder="Kỳ thi thực hành SQL HK1-2026" onChange={(e) => {
+            <input id="title" value={title} maxLength={255} placeholder="Kỳ thi thực hành SQL HK1-2026" {...bad('title')} onChange={(e) => {
               setTitle(e.target.value);
               if (!slugTouched) setSlug(slugify(e.target.value));
             }} />
+            {fieldErr('title')}
           </div>
-          <div className="field">
+          <div className={`field${fe.slug ? ' has-error' : ''}`}>
             <label htmlFor="slug">Mã kỳ thi</label>
-            <input id="slug" className="mono" disabled={editing} value={slug} onChange={(e) => { setSlugTouched(true); setSlug(slugify(e.target.value)); }} />
+            <input id="slug" className="mono" disabled={editing} value={slug} {...bad('slug')} onChange={(e) => { setSlugTouched(true); setSlug(slugify(e.target.value)); }} />
+            {fieldErr('slug')}
             <span className="helptext">Dùng trong đường dẫn: /contests/{slug || 'ma-ky-thi'}</span>
           </div>
           <div className="field">
@@ -278,8 +328,8 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
 
         <div className="card"><div className="card-head"><h3>Thời gian &amp; thể thức</h3></div><div className="card-body form">
           <div className="form-row">
-            <div className="field"><label htmlFor="start">Bắt đầu</label><input id="start" type="datetime-local" disabled={lockCore} value={start} onChange={(e) => setStart(e.target.value)} /></div>
-            <div className="field"><label htmlFor="end">Kết thúc</label><input id="end" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} /></div>
+            <div className={`field${fe.start ? ' has-error' : ''}`}><label htmlFor="start">Bắt đầu</label><input id="start" type="datetime-local" disabled={lockCore} value={start} {...bad('start')} onChange={(e) => setStart(e.target.value)} />{fieldErr('start')}</div>
+            <div className={`field${fe.end ? ' has-error' : ''}`}><label htmlFor="end">Kết thúc</label><input id="end" type="datetime-local" value={end} {...bad('end')} onChange={(e) => setEnd(e.target.value)} />{fieldErr('end')}</div>
           </div>
           <div className="form-row">
             <div className="field">
@@ -301,10 +351,12 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
           </div>
           {freeze && (
             <div className="form-row">
-              <div className="field">
+              <div className={`field${fe.freeze || freezeInvalid ? ' has-error' : ''}`}>
                 <label htmlFor="freeze">Đóng băng trước khi kết thúc (phút)</label>
-                <input id="freeze" type="number" min={1} value={freezeText} onChange={(e) => setFreezeText(e.target.value)} aria-invalid={freezeInvalid} />
-                {freezeInvalid && <span className="helptext" style={{ color: 'var(--bad)' }}>Số phút đóng băng phải từ 1 trở lên.</span>}
+                <input id="freeze" type="number" min={1} value={freezeText} onChange={(e) => setFreezeText(e.target.value)} aria-invalid={freezeInvalid || Boolean(fe.freeze)} aria-describedby={fe.freeze || freezeInvalid ? 'freeze-error' : undefined} />
+                {fe.freeze
+                  ? fieldErr('freeze')
+                  : freezeInvalid && <span id="freeze-error" className="helptext" style={{ color: 'var(--bad)' }}>Số phút đóng băng phải từ 1 trở lên.</span>}
               </div>
               <div className="field" style={{ alignSelf: 'end' }}>
                 <span className="helptext">Bảng xếp hạng tự mở băng khi kỳ thi kết thúc.</span>
@@ -314,13 +366,13 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
         </div></div>
 
         <div className="card"><div className="card-head"><h3>Đề thi</h3><span className="muted small">{order.length} đề đã chọn</span></div><div className="card-body">
-          <div className="field">
+          <div className={`field${fe.problems ? ' has-error' : ''}`}>
             {problemsLoading && <Loading text="Đang tải danh sách đề…" />}
             {problemsError && <div className="msg msg-error">Không tải được danh sách đề: {problemsError}</div>}
             {!problemsLoading && !problemsError && !problems?.length && (
               <Empty title="Chưa có đề nào">Thêm đề vào ngân hàng đề trước khi tạo kỳ thi.</Empty>
             )}
-            <div className="choices">
+            <div className="choices" id="problems-choices" tabIndex={-1} {...bad('problems')}>
               {(problems ?? []).map((p) => {
                 const sel = picked[p.id];
                 const supported = p.supported_dialects?.length
@@ -344,6 +396,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
                 );
               })}
             </div>
+            {fieldErr('problems')}
             <span className="helptext">Đề được sắp theo nhãn (A, B, C…), bạn có thể đổi nhãn{ruleType === 'ioi' ? ' và điểm tối đa của từng đề' : ''}.</span>
           </div>
         </div></div>
@@ -358,10 +411,10 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
             </div>
           </div>
           {privacy === 'password' && (
-            <div className="field"><label htmlFor="pw">Mật khẩu</label><input id="pw" value={password} placeholder={editing && existing?.requires_password ? "Để trống nếu giữ mật khẩu cũ" : undefined} onChange={(e) => setPassword(e.target.value)} /></div>
+            <div className={`field${fe.password ? ' has-error' : ''}`}><label htmlFor="pw">Mật khẩu</label><input id="pw" value={password} placeholder={editing && existing?.requires_password ? "Để trống nếu giữ mật khẩu cũ" : undefined} {...bad('password')} onChange={(e) => setPassword(e.target.value)} />{fieldErr('password')}</div>
           )}
           {privacy === 'classroom' && (
-            <div className="field">
+            <div className={`field${fe.classCode ? ' has-error' : ''}`}>
               <label htmlFor="cls">Lớp</label>
               {classesLoading && <Loading text="Đang tải danh sách lớp…" />}
               {classesError && <div className="msg msg-error">Không tải được danh sách lớp: {classesError}</div>}
@@ -369,19 +422,21 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
                 <span className="helptext">Chưa có lớp nào. Tạo lớp trước, hoặc chọn &quot;Mọi người&quot; / &quot;Có mật khẩu&quot;.</span>
               )}
               {!!classrooms?.length && (
-                <select id="cls" disabled={lockCore} value={classCode} onChange={(e) => setClassCode(e.target.value)}>
+                <select id="cls" disabled={lockCore} value={classCode} {...bad('classCode')} onChange={(e) => setClassCode(e.target.value)}>
                   {classrooms.map((c) => <option key={c.code} value={c.code}>{c.code} – {c.name}</option>)}
                 </select>
               )}
+              {fieldErr('classCode')}
             </div>
           )}
-          <div className="field">
+          <div className={`field${fe.dialects ? ' has-error' : ''}`}>
             <span className="label">Loại SQL được dùng</span>
-            <div className="checks">
+            <div className="checks" id="dialects-choices" tabIndex={-1} {...bad('dialects')}>
               {DIALECTS.map((d) => (
                 <label key={d}><input type="checkbox" disabled={lockCore} checked={dialects.includes(d)} onChange={() => toggleDialect(d)} />{DIALECT_LABEL[d]}</label>
               ))}
             </div>
+            {fieldErr('dialects')}
           </div>
           <div className="checks">
             <label><input type="checkbox" checked={plagiarism} onChange={(e) => setPlagiarism(e.target.checked)} />Phát hiện bài làm giống nhau</label>

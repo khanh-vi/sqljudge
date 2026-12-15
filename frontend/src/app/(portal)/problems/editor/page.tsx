@@ -34,6 +34,7 @@ import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
 import { ErProblemEditor } from '@/components/ErProblemEditor';
+import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
 function buildProblemToml(d: ProblemDraftInput): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -115,6 +116,7 @@ function ProblemEditorInner() {
   const [saving, setSaving] = React.useState(false);
   const [togglingVisibility, setTogglingVisibility] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode } | null>(null);
+  const statusRef = useScrollIntoView<HTMLDivElement>(statusMsg);
   const [showToml, setShowToml] = React.useState(false);
 
   // Environment editor state
@@ -632,7 +634,7 @@ function ProblemEditorInner() {
           )}
 
           {statusMsg && (
-            <div className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
+            <div ref={statusRef} role="alert" className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
               {statusMsg.text}
             </div>
           )}

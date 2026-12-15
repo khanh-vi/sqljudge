@@ -242,9 +242,21 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     prevContestState.current = contestState;
   }, [contestState]);
 
+  // Lưu bản nháp ngay khi biết người dùng phải đăng nhập lại: localStorage có thể vừa bị xoá,
+  // và sang /login rồi quay lại thì đoạn SQL đang gõ sẽ mất (#111).
+  const keepDraft = () => {
+    if (code.trim()) writeStorage(draftKey, code);
+  };
+  // Khi phiên đăng nhập mất giữa chừng, nút Nộp/Chạy thử đổi thành liên kết "Đăng nhập": bấm nó
+  // không qua run() hay submit(), nên lưu nháp ngay lúc đó.
+  React.useEffect(() => {
+    if (ready && needsLogin && code.trim()) writeStorage(draftKey, code);
+  }, [ready, needsLogin, code, draftKey]);
+
   const run = async () => {
     if (busy) return;
     if (needsLogin) {
+      keepDraft();
       setResult({ kind: 'error', message: 'Bạn cần đăng nhập để chạy thử và nộp bài.', loginHref });
       return;
     }
@@ -255,6 +267,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
       setResult({ kind: 'run', diff });
     } catch (e) {
       const isAuthErr = e instanceof ApiHttpError && e.status === 401;
+      if (isAuthErr) keepDraft();
       setResult({
         kind: 'error',
         message: workspaceError(e, 'Chạy thử thất bại. Vui lòng kiểm tra câu SQL và thử lại.'),
@@ -269,6 +282,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const submit = async () => {
     if (busy) return;
     if (needsLogin) {
+      keepDraft();
       setResult({ kind: 'error', message: 'Bạn cần đăng nhập để chạy thử và nộp bài.', loginHref });
       return;
     }
@@ -308,6 +322,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
       });
     } catch (e) {
       const isAuthErr = e instanceof ApiHttpError && e.status === 401;
+      if (isAuthErr) keepDraft();
       setResult({
         kind: 'error',
         message: workspaceError(e, 'Nộp bài thất bại. Vui lòng kiểm tra câu SQL và thử lại.'),

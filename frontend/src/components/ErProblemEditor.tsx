@@ -30,6 +30,7 @@ import {
 import { ErCanvas } from '@/components/ErCanvas';
 import { Markdown } from '@/components/Markdown';
 import { Loading } from '@/components/ui-kit';
+import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
 const ER_TAGS = [
   'er',
@@ -82,6 +83,7 @@ export function ErProblemEditor() {
   const [showExportFiles, setShowExportFiles] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const statusRef = useScrollIntoView<HTMLDivElement>(statusMsg);
 
   const refreshList = React.useCallback(async () => {
     try {
@@ -232,7 +234,7 @@ export function ErProblemEditor() {
       </div>
 
       {statusMsg && (
-        <div className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
+        <div ref={statusRef} role="alert" className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
           {statusMsg.text}
         </div>
       )}
