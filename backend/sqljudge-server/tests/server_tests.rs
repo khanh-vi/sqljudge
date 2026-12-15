@@ -131,10 +131,26 @@ async fn registration_validates_fields_and_reports_identity_conflicts() {
         register(valid.clone()).await.unwrap().status(),
         StatusCode::OK
     );
-    for (field, value, code) in [
-        ("username", "NEW.STUDENT", "USERNAME_ALREADY_EXISTS"),
-        ("email", "student@EXAMPLE.COM", "EMAIL_ALREADY_EXISTS"),
-        ("student_code", "S123", "STUDENT_CODE_ALREADY_EXISTS"),
+    // The UI shows these messages as they are, so they must be Vietnamese (#109).
+    for (field, value, code, message) in [
+        (
+            "username",
+            "NEW.STUDENT",
+            "USERNAME_ALREADY_EXISTS",
+            "Tên đăng nhập này đã có người dùng.",
+        ),
+        (
+            "email",
+            "student@EXAMPLE.COM",
+            "EMAIL_ALREADY_EXISTS",
+            "Email này đã được đăng ký.",
+        ),
+        (
+            "student_code",
+            "S123",
+            "STUDENT_CODE_ALREADY_EXISTS",
+            "Mã số sinh viên này đã được đăng ký.",
+        ),
     ] {
         let mut payload = valid.clone();
         payload["username"] = serde_json::json!("another.student");
@@ -146,6 +162,52 @@ async fn registration_validates_fields_and_reports_identity_conflicts() {
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error_code"], code);
+        assert_eq!(json["message"], message);
+    }
+}
+
+#[tokio::test]
+async fn wrong_credentials_and_short_password_errors_are_vietnamese() {
+    let app = setup_test_app();
+    for (uri, payload, status, message) in [
+        (
+            "/api/v1/auth/login",
+            serde_json::json!({ "username": "admin", "password": "wrong" }),
+            StatusCode::UNAUTHORIZED,
+            "Sai tên đăng nhập hoặc mật khẩu.",
+        ),
+        (
+            "/api/v1/auth/login",
+            serde_json::json!({ "username": "no-such-user", "password": "wrong" }),
+            StatusCode::UNAUTHORIZED,
+            "Sai tên đăng nhập hoặc mật khẩu.",
+        ),
+        (
+            "/api/v1/auth/register",
+            serde_json::json!({
+                "username": "short.pw", "email": "short@example.com",
+                "password": "12345", "full_name": "Short"
+            }),
+            StatusCode::BAD_REQUEST,
+            "Mật khẩu phải có ít nhất 6 ký tự.",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["message"], message);
     }
 }
 

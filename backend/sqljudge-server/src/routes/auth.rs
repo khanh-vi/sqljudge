@@ -275,15 +275,15 @@ pub async fn register(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
     {
-        Some("Username must be 3 to 50 characters and contain only letters, digits, underscores, periods, or hyphens.")
+        Some("Tên đăng nhập dài 3 đến 50 ký tự, chỉ gồm chữ không dấu, chữ số và các dấu _ . -")
     } else if email.len() > 120 || !valid_email(email) {
-        Some("Email must be a valid address of at most 120 characters.")
+        Some("Email không hợp lệ hoặc dài quá 120 ký tự.")
     } else if full_name.is_empty() || full_name.chars().count() > 120 {
-        Some("Full name must contain 1 to 120 characters.")
+        Some("Họ và tên không được để trống và dài tối đa 120 ký tự.")
     } else if student_code.is_some_and(|code| code.chars().count() > 30) {
-        Some("Student code must contain at most 30 characters.")
+        Some("Mã số sinh viên dài tối đa 30 ký tự.")
     } else if payload.password.len() < 6 {
-        Some("Password must be at least 6 characters.")
+        Some("Mật khẩu phải có ít nhất 6 ký tự.")
     } else {
         None
     };
@@ -313,15 +313,16 @@ pub async fn register(
         )
         .await
         .map_err(|e| match e {
-            CreateUserError::UsernameTaken => {
-                registration_error("USERNAME_ALREADY_EXISTS", "Username is already registered.")
-            }
+            CreateUserError::UsernameTaken => registration_error(
+                "USERNAME_ALREADY_EXISTS",
+                "Tên đăng nhập này đã có người dùng.",
+            ),
             CreateUserError::EmailTaken => {
-                registration_error("EMAIL_ALREADY_EXISTS", "Email is already registered.")
+                registration_error("EMAIL_ALREADY_EXISTS", "Email này đã được đăng ký.")
             }
             CreateUserError::StudentCodeTaken => registration_error(
                 "STUDENT_CODE_ALREADY_EXISTS",
-                "Student code is already registered.",
+                "Mã số sinh viên này đã được đăng ký.",
             ),
             CreateUserError::Database(message) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -338,7 +339,7 @@ pub async fn register(
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
                     "error_code": "USERNAME_ALREADY_EXISTS",
-                    "message": format!("Username '{}' is already registered.", trimmed_username)
+                    "message": "Tên đăng nhập này đã có người dùng."
                 })),
             ));
         }
@@ -350,7 +351,7 @@ pub async fn register(
         {
             return Err(registration_error(
                 "EMAIL_ALREADY_EXISTS",
-                "Email is already registered.",
+                "Email này đã được đăng ký.",
             ));
         }
         if student_code.is_some_and(|code| {
@@ -360,7 +361,7 @@ pub async fn register(
         }) {
             return Err(registration_error(
                 "STUDENT_CODE_ALREADY_EXISTS",
-                "Student code is already registered.",
+                "Mã số sinh viên này đã được đăng ký.",
             ));
         }
         let new_id = (users.keys().copied().max().unwrap_or(0)) + 1;
@@ -445,7 +446,7 @@ pub async fn login(
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
                         "error_code": "INVALID_CREDENTIALS",
-                        "message": "Invalid username or password."
+                        "message": "Sai tên đăng nhập hoặc mật khẩu."
                     })),
                 )
             })?
@@ -459,7 +460,7 @@ pub async fn login(
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
                         "error_code": "INVALID_CREDENTIALS",
-                        "message": "Invalid username or password."
+                        "message": "Sai tên đăng nhập hoặc mật khẩu."
                     })),
                 )
             })?
@@ -470,7 +471,7 @@ pub async fn login(
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({
                     "error_code": "USER_NOT_FOUND",
-                    "message": "User record not found."
+                    "message": "Không tìm thấy tài khoản."
                 })),
             )
         })?
@@ -482,7 +483,7 @@ pub async fn login(
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
                 "error_code": "INVALID_CREDENTIALS",
-                "message": "Invalid username or password."
+                "message": "Sai tên đăng nhập hoặc mật khẩu."
             })),
         ));
     }
