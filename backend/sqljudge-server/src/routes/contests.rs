@@ -424,7 +424,7 @@ async fn build_problem_labels(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "NO_PROBLEMS",
-            "A contest needs at least one problem.",
+            "Kỳ thi cần có ít nhất một đề.",
         ));
     }
     let mut seen_ids = std::collections::HashSet::new();
@@ -432,7 +432,7 @@ async fn build_problem_labels(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "DUPLICATE_PROBLEM",
-            "Each problem can appear only once in a contest.",
+            "Mỗi đề chỉ được xuất hiện một lần trong kỳ thi.",
         ));
     }
     for pid in problem_ids {
@@ -459,7 +459,7 @@ async fn build_problem_labels(
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_POINTS",
-                "Problem points must be greater than 0.",
+                "Điểm của đề phải lớn hơn 0.",
             ));
         }
     }
@@ -484,7 +484,7 @@ async fn build_problem_labels(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_LABEL",
-            "Problem labels must be at most 10 characters.",
+            "Nhãn đề tối đa 10 ký tự.",
         ));
     }
     let mut seen_labels = std::collections::HashSet::new();
@@ -495,7 +495,7 @@ async fn build_problem_labels(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "DUPLICATE_LABEL",
-            "Problem labels must be unique.",
+            "Nhãn đề không được trùng nhau.",
         ));
     }
     Ok(problems_with_labels)
@@ -513,7 +513,7 @@ pub async fn create_contest(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "error_code": "INVALID_START_TIME",
-                    "message": "start_time must be a valid RFC3339 timestamp."
+                    "message": "Thời gian bắt đầu không hợp lệ."
                 })),
             )
         })?;
@@ -524,7 +524,7 @@ pub async fn create_contest(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({
                     "error_code": "INVALID_END_TIME",
-                    "message": "end_time must be a valid RFC3339 timestamp."
+                    "message": "Thời gian kết thúc không hợp lệ."
                 })),
             )
         })?;
@@ -533,7 +533,7 @@ pub async fn create_contest(
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error_code": "INVALID_CONTEST_WINDOW",
-                "message": "end_time must be after start_time."
+                "message": "Thời gian kết thúc phải sau thời gian bắt đầu."
             })),
         ));
     }
@@ -541,7 +541,7 @@ pub async fn create_contest(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "CONTEST_ALREADY_ENDED",
-            "end_time is already in the past.",
+            "Thời gian kết thúc đã ở trong quá khứ.",
         ));
     }
 
@@ -558,7 +558,7 @@ pub async fn create_contest(
                         StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({
                             "error_code": "INVALID_FREEZE_TIME",
-                            "message": "freeze_time must be a valid RFC3339 timestamp."
+                            "message": "Thời gian đóng băng không hợp lệ."
                         })),
                     )
                 })?,
@@ -570,7 +570,7 @@ pub async fn create_contest(
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_FREEZE_TIME",
-                "freeze_time must be after start_time and before end_time.",
+                "Thời gian đóng băng phải sau lúc bắt đầu và trước lúc kết thúc.",
             ));
         }
     }
@@ -584,21 +584,21 @@ pub async fn create_contest(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_SLUG",
-            "slug must be 3-120 characters: lowercase letters, digits and '-'.",
+            "Đường dẫn (slug) dài 3-120 ký tự, chỉ gồm chữ thường, chữ số và dấu '-'.",
         ));
     }
     if payload.title.trim().is_empty() {
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_TITLE",
-            "title must not be empty.",
+            "Tên kỳ thi không được để trống.",
         ));
     }
     if payload.title.trim().chars().count() > MAX_CONTEST_TITLE_CHARS {
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_TITLE",
-            "title must be at most 255 characters.",
+            "Tên kỳ thi tối đa 255 ký tự.",
         ));
     }
     let problems_with_labels = build_problem_labels(
@@ -621,7 +621,7 @@ pub async fn create_contest(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_PRIVACY",
-            "Choose either a password or a class, not both.",
+            "Chỉ chọn mật khẩu hoặc lớp, không chọn cả hai.",
         ));
     }
     let class_id = match class_code {
@@ -676,7 +676,7 @@ pub async fn create_contest(
                 contest_error(
                     StatusCode::CONFLICT,
                     "CONTEST_SLUG_EXISTS",
-                    &format!("Contest '{slug}' already exists."),
+                    &format!("Kỳ thi '{slug}' đã tồn tại."),
                 )
             } else {
                 contest_error(
@@ -693,7 +693,7 @@ pub async fn create_contest(
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({
                     "error_code": "CONTEST_SLUG_EXISTS",
-                    "message": format!("Contest '{slug}' already exists.")
+                    "message": format!("Kỳ thi '{slug}' đã tồn tại.")
                 })),
             ));
         }
@@ -807,7 +807,7 @@ pub async fn join_contest(
                     return Err(contest_error(
                         StatusCode::FORBIDDEN,
                         "NOT_IN_CONTEST_CLASS",
-                        "This contest is only open to students of its class.",
+                        "Kỳ thi này chỉ dành cho sinh viên của lớp.",
                     ));
                 }
             }
@@ -831,9 +831,7 @@ pub async fn join_contest(
     Ok(Json(JoinContestResponse {
         success: true,
         contest_slug: slug,
-        message:
-            "Successfully registered and joined contest. Problems and live scoreboard unlocked."
-                .to_string(),
+        message: "Đăng ký thành công. Đã mở danh sách đề và bảng xếp hạng trực tiếp.".to_string(),
     }))
 }
 
@@ -856,7 +854,7 @@ async fn verify_contest_access(
         return Err(AuthError {
             status: StatusCode::NOT_FOUND,
             code: "CONTEST_NOT_FOUND",
-            message: "Contest not found.".to_string(),
+            message: "Không tìm thấy kỳ thi.".to_string(),
         });
     }
 
@@ -888,7 +886,8 @@ async fn verify_contest_access(
         return Err(AuthError {
             status: StatusCode::FORBIDDEN,
             code: "CONTEST_NOT_JOINED",
-            message: "You must register and join this contest before accessing problems or the live scoreboard.".to_string(),
+            message: "Bạn cần đăng ký kỳ thi này trước khi xem đề hoặc bảng xếp hạng trực tiếp."
+                .to_string(),
         });
     }
 
@@ -896,8 +895,7 @@ async fn verify_contest_access(
         return Err(AuthError {
             status: StatusCode::FORBIDDEN,
             code: "CONTEST_NOT_STARTED",
-            message: "Contest has not started yet. Please wait for the countdown to reach zero."
-                .to_string(),
+            message: "Kỳ thi chưa bắt đầu. Vui lòng chờ đến giờ.".to_string(),
         });
     }
 
@@ -1161,7 +1159,7 @@ pub async fn get_plagiarism_report(
         return Err(contest_error(
             StatusCode::FORBIDDEN,
             "PLAGIARISM_DISABLED",
-            "Similar-submissions detection is turned off for this contest.",
+            "Kỳ thi này không bật tính năng phát hiện bài làm giống nhau.",
         ));
     }
 
@@ -1250,7 +1248,7 @@ fn parse_time(raw: &str, code: &str, field: &str) -> Result<DateTime<Utc>, ApiEr
             contest_error(
                 StatusCode::BAD_REQUEST,
                 code,
-                &format!("{field} must be a valid RFC3339 timestamp."),
+                &format!("{field} không hợp lệ."),
             )
         })
 }
@@ -1262,7 +1260,7 @@ fn require_contest_organizer(contest: &ContestRecord, user: &AuthUser) -> Result
         Err(contest_error(
             StatusCode::FORBIDDEN,
             "NOT_CONTEST_OWNER",
-            "Only the contest creator or an admin can change this contest.",
+            "Chỉ người tạo kỳ thi hoặc quản trị viên mới được sửa kỳ thi này.",
         ))
     }
 }
@@ -1328,7 +1326,7 @@ pub async fn update_contest(
         return Err(contest_error(
             StatusCode::CONFLICT,
             "CONTEST_ENDED_LOCKED",
-            "An ended contest can no longer be changed.",
+            "Kỳ thi đã kết thúc thì không sửa được nữa.",
         ));
     }
     let started = now >= contest.start_time;
@@ -1345,7 +1343,7 @@ pub async fn update_contest(
         return Err(contest_error(
             StatusCode::CONFLICT,
             "CONTEST_STARTED_LOCKED",
-            "Once a contest has started only its title, rules text, end time, freeze, password and plagiarism report can change.",
+            "Khi kỳ thi đã bắt đầu, chỉ sửa được tên, nội dung luật, giờ kết thúc, giờ đóng băng, mật khẩu và báo cáo bài giống nhau.",
         ));
     }
 
@@ -1355,14 +1353,14 @@ pub async fn update_contest(
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_TITLE",
-                "title must not be empty.",
+                "Tên kỳ thi không được để trống.",
             ));
         }
         if title.chars().count() > MAX_CONTEST_TITLE_CHARS {
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_TITLE",
-                "title must be at most 255 characters.",
+                "Tên kỳ thi tối đa 255 ký tự.",
             ));
         }
         contest.title = title.to_string();
@@ -1382,14 +1380,14 @@ pub async fn update_contest(
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "INVALID_CONTEST_WINDOW",
-            "end_time must be after start_time.",
+            "Thời gian kết thúc phải sau thời gian bắt đầu.",
         ));
     }
     if contest.end_time <= now {
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
             "CONTEST_ALREADY_ENDED",
-            "end_time is already in the past.",
+            "Thời gian kết thúc đã ở trong quá khứ.",
         ));
     }
     if let Some(raw) = payload.freeze_time.as_deref() {
@@ -1404,7 +1402,7 @@ pub async fn update_contest(
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_FREEZE_TIME",
-                "freeze_time must be after start_time and before end_time.",
+                "Thời gian đóng băng phải sau lúc bắt đầu và trước lúc kết thúc.",
             ));
         }
     }
@@ -1438,7 +1436,7 @@ pub async fn update_contest(
                     return Err(contest_error(
                         StatusCode::BAD_REQUEST,
                         "INVALID_PRIVACY",
-                        "This contest has no password; choose the password option first.",
+                        "Kỳ thi này chưa có mật khẩu; hãy chọn chế độ có mật khẩu trước.",
                     ));
                 }
                 contest.access_password_hash = Some(hash_contest_password(pw)?);
@@ -1456,7 +1454,7 @@ pub async fn update_contest(
                     return Err(contest_error(
                         StatusCode::BAD_REQUEST,
                         "INVALID_PRIVACY",
-                        "Enter a password for the contest.",
+                        "Hãy nhập mật khẩu cho kỳ thi.",
                     ));
                 }
             }
@@ -1472,7 +1470,7 @@ pub async fn update_contest(
                     contest_error(
                         StatusCode::BAD_REQUEST,
                         "INVALID_PRIVACY",
-                        "Choose the class that may join.",
+                        "Hãy chọn lớp được tham gia.",
                     )
                 })?;
             contest.class_id = Some(class_id_for_organizer(&state, code, &auth_user).await?);
@@ -1482,7 +1480,7 @@ pub async fn update_contest(
             return Err(contest_error(
                 StatusCode::BAD_REQUEST,
                 "INVALID_PRIVACY",
-                "privacy_mode must be public, password or classroom.",
+                "Chế độ riêng tư phải là công khai, mật khẩu hoặc lớp học.",
             ));
         }
     }
