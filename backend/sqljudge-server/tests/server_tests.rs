@@ -4799,3 +4799,131 @@ async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(missing, serde_json::json!([]));
 }
+
+fn register_class(state: &AppState, id: i64, code: &str, instructor_id: i64) {
+    state
+        .classes
+        .write()
+        .unwrap()
+        .push(sqljudge_server::models::ClassroomDto {
+            id,
+            code: code.to_string(),
+            name: code.to_string(),
+            semester: "HK1".to_string(),
+            instructor_name: "Teacher".to_string(),
+            student_count: 0,
+            problem_count: 0,
+            assignments: Vec::new(),
+            invite_code: None,
+            is_instructor: false,
+        });
+    state
+        .class_instructors
+        .write()
+        .unwrap()
+        .insert(id, instructor_id);
+}
+
+#[tokio::test]
+async fn editing_a_contest_cannot_attach_it_to_a_class_of_another_teacher() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    register_class(&state, 5101, "OWN-CLASS", 2);
+    register_class(&state, 5102, "OTHER-CLASS", 5);
+    create_contest_at(&app, &teacher, "edit-class", 1, 3, None).await;
+    let uri = "/api/v1/contests/edit-class";
+
+    let attach =
+        |code: &str| serde_json::json!({ "privacy_mode": "classroom", "class_code": code });
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(attach("OTHER-CLASS"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "FORBIDDEN");
+
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(attach("own-class"))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = send_json(&app, "PUT", uri, &admin, Some(attach("OTHER-CLASS"))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+}
+
+#[tokio::test]
+async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(820, "sse_student", UserRole::Member).unwrap();
+    let contest_id = create_contest_at(&app, &teacher, "sse-extend", -1, 2, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/sse-extend/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Frozen for half an hour, and the contest is about to end.
+    let set_end = |hours_from_now_ms: i64| {
+        let mut contests = state.contests.write().unwrap();
+        let c = contests.get_mut("sse-extend").unwrap();
+        c.freeze_time = Some(chrono::Utc::now() - chrono::Duration::minutes(30));
+        c.end_time = chrono::Utc::now() + chrono::Duration::milliseconds(hours_from_now_ms);
+    };
+    set_end(1500);
+    let mut other = standing_row(821, "sse_other", Some(600));
+    for cell in other.problem_breakdown.values_mut() {
+        cell.submitted_after_freeze = Some(true);
+        cell.pre_freeze_score = Some(0);
+    }
+    state
+        .contest_standings
+        .write()
+        .unwrap()
+        .insert("sse-extend".to_string(), vec![other]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/contests/sse-extend/stream")
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    async fn next_event(body: &mut Body) -> String {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+            .await
+            .expect("an event arrives")
+            .unwrap()
+            .unwrap();
+        String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+    }
+    let first = next_event(&mut body).await;
+    assert!(first.contains("\"frozen\""), "frozen at first: {first}");
+
+    // The teacher extends the contest while the board is frozen; the old end time then passes.
+    set_end(3_600_000);
+    tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+    let _ = state.event_broadcaster.send(SubmissionEvent {
+        submission_id: 1,
+        contest_id: Some(contest_id),
+        verdict: fulgor_core::Verdict::Accepted,
+        current_dataset: 1,
+        total_datasets: 1,
+        score: Some(100),
+        output: None,
+        diff: None,
+        message: None,
+    });
+    let second = next_event(&mut body).await;
+    assert!(
+        second.contains("\"frozen\""),
+        "still frozen after the extension: {second}"
+    );
+}

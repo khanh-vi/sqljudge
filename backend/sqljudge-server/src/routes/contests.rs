@@ -615,37 +615,7 @@ pub async fn create_contest(
     }
     let class_id = match class_code {
         None => None,
-        Some(code) => {
-            let found = if let Some(ref db) = state.db {
-                db.get_class_id_and_instructor_by_code(code)
-                    .await
-                    .map_err(|e| {
-                        contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
-                    })?
-            } else {
-                let classes = crate::state::read_lock(&state.classes);
-                let instructors = crate::state::read_lock(&state.class_instructors);
-                classes
-                    .iter()
-                    .find(|c| c.code.eq_ignore_ascii_case(code))
-                    .and_then(|c| instructors.get(&c.id).map(|inst_id| (c.id, *inst_id)))
-            };
-            let (cid, instructor_id) = found.ok_or_else(|| {
-                contest_error(
-                    StatusCode::BAD_REQUEST,
-                    "CLASS_NOT_FOUND",
-                    &format!("Không tìm thấy lớp '{code}'."),
-                )
-            })?;
-            if !subadmin.0.role.is_admin() && instructor_id != subadmin.0.id {
-                return Err(contest_error(
-                    StatusCode::FORBIDDEN,
-                    "FORBIDDEN",
-                    "Chỉ giảng viên phụ trách lớp này hoặc quản trị viên mới được gắn kỳ thi cho lớp.",
-                ));
-            }
-            Some(cid)
-        }
+        Some(code) => Some(class_id_for_organizer(&state, code, &subadmin.0).await?),
     };
 
     let access_password_hash = match payload
@@ -1135,7 +1105,12 @@ pub async fn stream_contest_standings(
             }
             // Everything that arrived meanwhile is covered by the refresh below.
             while rx.try_recv().is_ok() {}
-            if let Ok(updated) = compute_standings_for_viewer(&state_clone, &contest_clone, &auth_user_clone).await {
+            // Reload the contest every time: its times may have been edited (e.g. a longer freeze).
+            let current = match load_contest_by_id(&state_clone, contest_clone.id).await {
+                Ok(Some(c)) => c,
+                _ => contest_clone.clone(),
+            };
+            if let Ok(updated) = compute_standings_for_viewer(&state_clone, &current, &auth_user_clone).await {
                 let json = serde_json::to_string(&updated).unwrap_or_default();
                 yield Ok(Event::default().data(json));
             }
@@ -1266,25 +1241,39 @@ fn require_contest_organizer(contest: &ContestRecord, user: &AuthUser) -> Result
     }
 }
 
-async fn class_id_by_code(state: &AppState, code: &str) -> Result<i64, ApiError> {
+/// Finds the class `code` and checks that `user` may attach contests to it: the class's instructor or an admin.
+async fn class_id_for_organizer(
+    state: &AppState,
+    code: &str,
+    user: &AuthUser,
+) -> Result<i64, ApiError> {
     let found = if let Some(ref db) = state.db {
-        db.get_class_id_by_code(code)
+        db.get_class_id_and_instructor_by_code(code)
             .await
             .map_err(|e| contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e))?
     } else {
         let classes = crate::state::read_lock(&state.classes);
+        let instructors = crate::state::read_lock(&state.class_instructors);
         classes
             .iter()
             .find(|c| c.code.eq_ignore_ascii_case(code))
-            .map(|c| c.id)
+            .and_then(|c| instructors.get(&c.id).map(|inst_id| (c.id, *inst_id)))
     };
-    found.ok_or_else(|| {
+    let (class_id, instructor_id) = found.ok_or_else(|| {
         contest_error(
             StatusCode::BAD_REQUEST,
             "CLASS_NOT_FOUND",
-            &format!("Class '{code}' does not exist."),
+            &format!("Không tìm thấy lớp '{code}'."),
         )
-    })
+    })?;
+    if !user.role.is_admin() && instructor_id != user.id {
+        return Err(contest_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "Chỉ giảng viên phụ trách lớp này hoặc quản trị viên mới được gắn kỳ thi cho lớp.",
+        ));
+    }
+    Ok(class_id)
 }
 
 fn hash_contest_password(password: &str) -> Result<String, ApiError> {
@@ -1460,7 +1449,7 @@ pub async fn update_contest(
                         "Choose the class that may join.",
                     )
                 })?;
-            contest.class_id = Some(class_id_by_code(&state, code).await?);
+            contest.class_id = Some(class_id_for_organizer(&state, code, &auth_user).await?);
             contest.access_password_hash = None;
         }
         Some(_) => {
