@@ -112,6 +112,19 @@ struct RateLimiterState {
     auth_buckets: HashMap<String, (Instant, f64)>,
     subnet_buckets: HashMap<String, (Instant, f64)>,
     active_judging_users: HashMap<i64, Instant>,
+    /// Recent failed login attempts per (lower-cased) username (#20).
+    failed_logins: HashMap<String, Vec<Instant>>,
+}
+
+/// Failed logins allowed for one account inside [`LOGIN_FAILURE_WINDOW`] before it is locked.
+pub const MAX_LOGIN_FAILURES: usize = 5;
+/// Sliding window for counting failed logins of one account.
+pub const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+/// Bound on tracked usernames so random-username spraying cannot grow memory forever.
+const MAX_TRACKED_LOGIN_ACCOUNTS: usize = 50_000;
+
+fn login_key(username: &str) -> String {
+    username.trim().to_lowercase()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -264,6 +277,64 @@ impl RateLimiter {
         RateLimitVerdict::Allowed
     }
 
+    /// Returns `Some(retry_after_secs)` while an account is locked because of too many
+    /// failed logins (per account, independent of the client's IP) (#20).
+    pub fn login_locked_for(&self, username: &str) -> Option<u64> {
+        self.login_locked_for_at(username, Instant::now())
+    }
+
+    fn login_locked_for_at(&self, username: &str, now: Instant) -> Option<u64> {
+        let mut state = match self.state.lock() {
+            Ok(s) => s,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let key = login_key(username);
+        let failures = state.failed_logins.get_mut(&key)?;
+        failures.retain(|t| now.duration_since(*t) < LOGIN_FAILURE_WINDOW);
+        if failures.is_empty() {
+            state.failed_logins.remove(&key);
+            return None;
+        }
+        if failures.len() < MAX_LOGIN_FAILURES {
+            return None;
+        }
+        // Unlocks once enough of the oldest failures leave the window.
+        let pivot = failures[failures.len() - MAX_LOGIN_FAILURES];
+        let remaining = LOGIN_FAILURE_WINDOW.saturating_sub(now.duration_since(pivot));
+        Some(remaining.as_secs_f64().ceil().max(1.0) as u64)
+    }
+
+    /// Records one failed login (wrong password or unknown username).
+    pub fn record_login_failure(&self, username: &str) {
+        self.record_login_failure_at(username, Instant::now());
+    }
+
+    fn record_login_failure_at(&self, username: &str, now: Instant) {
+        let mut state = match self.state.lock() {
+            Ok(s) => s,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if state.failed_logins.len() >= MAX_TRACKED_LOGIN_ACCOUNTS {
+            state.failed_logins.retain(|_, failures| {
+                failures.retain(|t| now.duration_since(*t) < LOGIN_FAILURE_WINDOW);
+                !failures.is_empty()
+            });
+        }
+        let failures = state.failed_logins.entry(login_key(username)).or_default();
+        failures.retain(|t| now.duration_since(*t) < LOGIN_FAILURE_WINDOW);
+        failures.push(now);
+        // Only the newest MAX_LOGIN_FAILURES entries matter for the lock decision.
+        let excess = failures.len().saturating_sub(MAX_LOGIN_FAILURES);
+        failures.drain(..excess);
+    }
+
+    /// Forgets failed logins after a successful login.
+    pub fn clear_login_failures(&self, username: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.failed_logins.remove(&login_key(username));
+        }
+    }
+
     /// Releases the active judging semaphore when evaluation completes.
     pub fn release_judging(&self, user_id: i64) {
         if let Ok(mut state) = self.state.lock() {
@@ -335,5 +406,38 @@ mod tests {
             rl.check_auth("203.0.113.20"),
             RateLimitVerdict::SubnetThrottled { .. }
         ));
+    }
+
+    #[test]
+    fn account_locks_after_repeated_failed_logins_and_unlocks_later() {
+        let rl = RateLimiter::new();
+        let t0 = Instant::now();
+        for i in 0..MAX_LOGIN_FAILURES {
+            assert_eq!(
+                rl.login_locked_for_at("sv_demo_01", t0),
+                None,
+                "attempt {i}"
+            );
+            rl.record_login_failure_at("SV_Demo_01 ", t0);
+        }
+        let retry = rl.login_locked_for_at("sv_demo_01", t0).expect("locked");
+        assert!(retry > 0 && retry <= LOGIN_FAILURE_WINDOW.as_secs());
+        // Another account is unaffected.
+        assert_eq!(rl.login_locked_for_at("sv_demo_02", t0), None);
+        // Unlocked once the window has passed.
+        let later = t0 + LOGIN_FAILURE_WINDOW + Duration::from_secs(1);
+        assert_eq!(rl.login_locked_for_at("sv_demo_01", later), None);
+    }
+
+    #[test]
+    fn successful_login_clears_failed_attempts() {
+        let rl = RateLimiter::new();
+        let t0 = Instant::now();
+        for _ in 0..MAX_LOGIN_FAILURES - 1 {
+            rl.record_login_failure_at("alice", t0);
+        }
+        rl.clear_login_failures("ALICE");
+        rl.record_login_failure_at("alice", t0);
+        assert_eq!(rl.login_locked_for_at("alice", t0), None);
     }
 }
