@@ -36,6 +36,58 @@ fn setup_test_app() -> axum::Router {
 }
 
 #[tokio::test]
+async fn repeated_wrong_passwords_lock_the_account_for_a_while() {
+    let app = setup_test_app();
+    let login = |username: &str, password: &str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "username": username, "password": password }).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+
+    // A correct login in between resets the counter.
+    for _ in 0..4 {
+        assert_eq!(
+            login("admin", "wrong").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        login("admin", "Password123!").await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    for _ in 0..5 {
+        assert_eq!(
+            login("admin", "wrong").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // Locked now: even the right password (and any letter case) is refused with 429.
+    let locked = login("ADMIN", "Password123!").await.unwrap();
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = locked.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error_code"], "ACCOUNT_LOGIN_LOCKED");
+    assert!(body["retry_after_secs"].as_u64().unwrap() > 0);
+
+    // Other accounts are not affected.
+    assert_eq!(
+        login("instructor_khanhvi", "Password123!")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
 async fn registration_validates_fields_and_reports_identity_conflicts() {
     let app = setup_test_app();
     let register = |payload: serde_json::Value| {
@@ -900,13 +952,27 @@ async fn submissions_privacy_redaction_and_stream_authorization() {
         .unwrap();
     assert_eq!(forbidden_stream.status(), StatusCode::FORBIDDEN);
 
-    // 5. Owner can authenticate SSE /stream via ?token= query parameter
-    let owner_stream = app
+    // 5. A token in the URL (?token=) is rejected: it would leak into logs (#83)
+    let query_token_stream = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!(
                     "/api/v1/submissions/{sub_id}/stream?token={owner_token}"
                 ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(query_token_stream.status(), StatusCode::UNAUTHORIZED);
+
+    // 6. Owner authenticates the stream with the Authorization header
+    let owner_stream = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/submissions/{sub_id}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1162,9 +1228,11 @@ async fn test_contest_sse_stream_authorization_and_data() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!(
-                    "/api/v1/contests/{contest_slug}/stream?token={joined_member_token}"
-                ))
+                .uri(format!("/api/v1/contests/{contest_slug}/stream"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {joined_member_token}"),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )

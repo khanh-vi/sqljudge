@@ -214,7 +214,7 @@ fn check_auth_rate_limit(
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(serde_json::json!({
                     "error_code": "AUTH_RATE_LIMIT_EXCEEDED",
-                    "message": format!("Too many authentication attempts. Retry in {retry_after_secs}s."),
+                    "message": format!("Bạn thử quá nhiều lần. Đợi khoảng {retry_after_secs} giây rồi thử lại."),
                     "retry_after_secs": retry_after_secs,
                 })),
             ));
@@ -413,6 +413,23 @@ pub async fn login(
 
     let trimmed_username = payload.username.trim();
 
+    // Per-account lock after repeated wrong passwords, whatever the client IP (#20).
+    // Checked before the password so guessing cannot continue while locked.
+    if let Some(retry_after_secs) = state.rate_limiter.login_locked_for(trimmed_username) {
+        let minutes = retry_after_secs.div_ceil(60);
+        return Err((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "error_code": "ACCOUNT_LOGIN_LOCKED",
+                "message": format!(
+                    "Tài khoản này đã nhập sai mật khẩu quá nhiều lần. Thử lại sau khoảng {minutes} phút."
+                ),
+                "retry_after_secs": retry_after_secs,
+            })),
+        ));
+    }
+    let login_failed = || state.rate_limiter.record_login_failure(trimmed_username);
+
     let user = if let Some(ref db) = state.db {
         db.find_user_by_username(trimmed_username)
             .await
@@ -423,6 +440,7 @@ pub async fn login(
                 )
             })?
             .ok_or_else(|| {
+                login_failed();
                 (
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
@@ -436,6 +454,7 @@ pub async fn login(
         let user_id = {
             let users_by_name = crate::state::read_lock(&state.users_by_username);
             users_by_name.get(&username_lower).copied().ok_or_else(|| {
+                login_failed();
                 (
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({
@@ -458,6 +477,7 @@ pub async fn login(
     };
 
     if !verify_password(&payload.password, &user.password_hash) {
+        login_failed();
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -466,6 +486,8 @@ pub async fn login(
             })),
         ));
     }
+
+    state.rate_limiter.clear_login_failures(trimmed_username);
 
     let token = create_jwt(user.id, &user.username, user.role).map_err(|e| {
         (

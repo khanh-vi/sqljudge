@@ -1585,20 +1585,64 @@ export class AxumApiDataProvider implements DataProvider {
     onUpdate: (standings: ContestStanding[]) => void
   ): () => void {
     if (typeof window === 'undefined') return () => {};
-    const token = getAuthToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const es = new EventSource(`${this.baseUrl}/api/v1/contests/${slug}/stream${qs}`);
-
-    es.onmessage = (e) => {
-      try {
-        const parsed = JSON.parse(e.data) as unknown;
-        if (Array.isArray(parsed)) onUpdate((parsed as WireStanding[]).map(normalizeStanding));
-      } catch (err) {
-        console.error('Contest SSE parsing error', err);
-      }
+    // fetch + Authorization header instead of EventSource, so the token never
+    // ends up in the URL (server logs, proxies, browser history) (#83).
+    const controller = new AbortController();
+    let stopped = false;
+    let timer: number | undefined;
+    let retryDelay = 2000;
+    const stop = () => {
+      stopped = true;
+      controller.abort();
+      clearTimeout(timer);
     };
-
-    return () => es.close();
+    const connect = async () => {
+      try {
+        const response = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/stream`, {
+          headers: this.authHeaders(),
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) throw new Error('Stream unavailable');
+        retryDelay = 2000;
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/);
+            buffer = buffer.slice(boundary + (separator?.[0].length ?? 2));
+            const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+            if (!data) continue;
+            try {
+              const parsed = JSON.parse(data) as unknown;
+              if (Array.isArray(parsed)) onUpdate((parsed as WireStanding[]).map(normalizeStanding));
+            } catch (err) {
+              console.error('Contest SSE parsing error', err);
+            }
+          }
+        }
+      } catch {
+        // Reconnect below, like EventSource would.
+      }
+      if (stopped) return;
+      // Catch up on anything missed while disconnected, then reconnect with backoff.
+      try {
+        onUpdate(await this.getContestStandings(slug));
+      } catch {
+        // Keep retrying until unsubscribed.
+      }
+      if (stopped) return;
+      timer = window.setTimeout(() => void connect(), retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30000);
+    };
+    void connect();
+    return stop;
   }
 
   async getClassrooms(): Promise<Classroom[]> {
