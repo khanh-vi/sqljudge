@@ -3,7 +3,6 @@
 import Link from 'next/link';
 import { Plus, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { isContestJoinedLocally } from '@/services/auth-role';
 import { contestStatus, isOrganizer, useAsync, useNow, useRole } from '@/lib/ui';
 import { ContestCard } from '@/components/ContestCard';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
@@ -41,7 +40,7 @@ export default function ContestsPage() {
         <section key={heading}>
           <h2>{heading} <span className="muted" style={{ fontWeight: 400 }}>· {list.length}</span></h2>
           <div className="cards">
-            {list.map((c) => <ContestCard key={c.id} contest={c} now={now!} joined={isContestJoinedLocally(c.slug)} />)}
+            {list.map((c) => <ContestCard key={c.id} contest={c} now={now!} joined={c.is_joined} />)}
           </div>
         </section>
       ))}

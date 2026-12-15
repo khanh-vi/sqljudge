@@ -11,13 +11,15 @@ use fulgor_ast::{compute_ast_fingerprint, verify_and_rewrite};
 use fulgor_core::{Dialect, Verdict};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::errors::source_too_large_error;
-use crate::models::SubmissionRecord;
+use crate::models::{ContestRecord, SubmissionRecord};
+use crate::routes::contests::{is_contest_organizer, load_contest_by_id};
 use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::{AppState, SubmissionJob};
 
@@ -64,11 +66,51 @@ fn redact_submission_for_viewer(
         rec.source_code = String::new();
         rec.ast_fingerprint = None;
     }
+    // The expected/actual result tables are for the author only (#79).
+    if !viewer.is_some_and(|u| u.id == rec.user_id) {
+        rec.diff_payload = None;
+    }
     let can_view_ip = viewer.is_some_and(|u| u.role.is_subadmin_or_higher());
     if !can_view_ip {
         rec.submitter_ip = None;
     }
     rec
+}
+
+/// Contest lookups made while serving one request (`None` = no such contest).
+type ContestCache = HashMap<i64, Option<ContestRecord>>;
+
+/// True when `viewer` must not see `rec` because it was submitted in a contest that has not ended
+/// (#79). Otherwise anyone could read results during the contest and the scoreboard freeze would
+/// be pointless. Only the author, the contest's teacher and admins may see them until it ends.
+/// A lookup that fails hides the submission rather than leaking it.
+async fn is_hidden_contest_submission(
+    state: &AppState,
+    rec: &SubmissionRecord,
+    viewer: Option<&AuthUser>,
+    cache: &mut ContestCache,
+) -> bool {
+    let Some(contest_id) = rec.contest_id else {
+        return false;
+    };
+    if viewer.is_some_and(|u| u.id == rec.user_id) {
+        return false;
+    }
+    if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(contest_id) {
+        match load_contest_by_id(state, contest_id).await {
+            Ok(found) => {
+                slot.insert(found);
+            }
+            Err(_) => return true,
+        }
+    }
+    match cache.get(&contest_id).and_then(Option::as_ref) {
+        Some(contest) => {
+            Utc::now() < contest.end_time
+                && !viewer.is_some_and(|u| is_contest_organizer(contest, u))
+        }
+        None => false,
+    }
 }
 
 /// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.
@@ -142,6 +184,17 @@ pub async fn submit_solution(
                 })),
             ));
         };
+
+        if !crate::routes::contests::can_view_contest(&contest, Some(&auth_user)) {
+            state.rate_limiter.release_judging(auth_user.id);
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error_code": "CONTEST_NOT_FOUND",
+                    "message": "Contest not found."
+                })),
+            ));
+        }
 
         {
             let now = Utc::now();
@@ -466,6 +519,7 @@ pub async fn stream_submission_verdicts(
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
+            contest_id: sub.contest_id,
             verdict: sub.verdict,
             current_dataset: sub.passed_test_count,
             total_datasets: sub.total_test_count,
@@ -607,10 +661,14 @@ pub async fn list_submissions(
         cloned
     };
 
-    let redacted: Vec<SubmissionRecord> = list
-        .into_iter()
-        .map(|rec| redact_submission_for_viewer(rec, viewer.as_ref()))
-        .collect();
+    let mut contests = ContestCache::new();
+    let mut redacted: Vec<SubmissionRecord> = Vec::with_capacity(list.len());
+    for rec in list {
+        if is_hidden_contest_submission(&state, &rec, viewer.as_ref(), &mut contests).await {
+            continue;
+        }
+        redacted.push(redact_submission_for_viewer(rec, viewer.as_ref()));
+    }
 
     Ok(Json(redacted))
 }
@@ -642,6 +700,18 @@ pub async fn get_submission_by_id(
             })),
         )
     })?;
+
+    // Answer 404, not 403, so a hidden contest submission looks the same as one that does not exist.
+    let mut contests = ContestCache::new();
+    if is_hidden_contest_submission(&state, &sub, viewer.as_ref(), &mut contests).await {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error_code": "SUBMISSION_NOT_FOUND",
+                "message": format!("Submission #{id} not found.")
+            })),
+        ));
+    }
 
     Ok(Json(redact_submission_for_viewer(sub, viewer.as_ref())))
 }

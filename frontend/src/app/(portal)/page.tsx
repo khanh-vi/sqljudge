@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { ArrowRight, CircleCheck, Database, ListChecks, Send, Shield, Table, Target, Trophy, Users, Zap } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { contestStatus, useAsync, useNow } from '@/lib/ui';
-import { isContestJoinedLocally } from '@/services/auth-role';
 import { HomeMockup } from '@/components/HomeMockup';
 import { ContestCard } from '@/components/ContestCard';
 
@@ -147,7 +146,7 @@ export default function HomePage() {
               <Link href="/contests">Xem tất cả <ArrowRight /></Link>
             </div>
             <div className="cards">
-              {live.map((c) => <ContestCard key={c.id} contest={c} now={now} joined={isContestJoinedLocally(c.slug)} />)}
+              {live.map((c) => <ContestCard key={c.id} contest={c} now={now} joined={c.is_joined} />)}
             </div>
           </section>
         )}

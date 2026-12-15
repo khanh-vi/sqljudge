@@ -218,16 +218,39 @@ pub fn mask_frozen_row(rule: ScoringRule, row: &mut ContestStandingRecord) {
     row.total_penalty_sec = penalty;
 }
 
-/// Sorts rows (score desc, penalty asc, user id) and assigns ranks 1..n.
+/// Time (seconds from the start) of the row's last solving submission. With
+/// equal points, whoever finished earlier ranks higher.
+fn last_solve_sec(row: &ContestStandingRecord) -> i64 {
+    row.problem_breakdown
+        .values()
+        .filter(|cell| cell.score > 0)
+        .filter_map(|cell| cell.solved_time_sec)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Sorts rows (score desc, penalty asc, last solve time asc) and assigns ranks.
+///
+/// Rows equal on all three share a rank ("1, 1, 1, 4"). The account id only
+/// decides the display order inside a tied group.
 pub fn sort_and_rank(rows: &mut [ContestStandingRecord]) {
-    rows.sort_by(|a, b| {
-        b.total_score
-            .cmp(&a.total_score)
-            .then_with(|| a.total_penalty_sec.cmp(&b.total_penalty_sec))
-            .then_with(|| a.user_id.cmp(&b.user_id))
-    });
+    let key = |r: &ContestStandingRecord| {
+        (
+            std::cmp::Reverse(r.total_score),
+            r.total_penalty_sec,
+            last_solve_sec(r),
+        )
+    };
+    rows.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.user_id.cmp(&b.user_id)));
+    let mut rank = 0;
+    let mut prev = None;
     for (idx, r) in rows.iter_mut().enumerate() {
-        r.rank = idx + 1;
+        let k = key(r);
+        if prev != Some(k) {
+            rank = idx + 1;
+            prev = Some(k);
+        }
+        r.rank = rank;
     }
 }
 
@@ -416,6 +439,79 @@ mod tests {
         assert_eq!((r.total_score, r.total_penalty_sec), (1, 10 * 60));
         assert_eq!(r.problem_breakdown["B"].status, "frozen");
         assert_eq!(r.problem_breakdown["B"].frozen_attempts, Some(2));
+    }
+
+    #[test]
+    fn icpc_ties_share_a_rank() {
+        let c = contest(ScoringRule::Icpc, None);
+        // Same score (1 solved) and same penalty (30 min) for 1, 2, 3.
+        let same = |id: i64| {
+            let b = build_breakdown(&c, &problems(), &[sub(id, 1, Verdict::Accepted, 30)]);
+            row(id, b, ScoringRule::Icpc)
+        };
+        // 4: one solve but more penalty; 5: two solves.
+        let slower = row(
+            4,
+            build_breakdown(&c, &problems(), &[sub(9, 1, Verdict::Accepted, 50)]),
+            ScoringRule::Icpc,
+        );
+        let two = row(
+            5,
+            build_breakdown(
+                &c,
+                &problems(),
+                &[
+                    sub(10, 1, Verdict::Accepted, 10),
+                    sub(11, 2, Verdict::Accepted, 20),
+                ],
+            ),
+            ScoringRule::Icpc,
+        );
+        let mut rows = vec![same(3), slower, same(1), two, same(2)];
+        sort_and_rank(&mut rows);
+        let ranks: Vec<(i64, usize)> = rows.iter().map(|r| (r.user_id, r.rank)).collect();
+        assert_eq!(ranks, vec![(5, 1), (1, 2), (2, 2), (3, 2), (4, 5)]);
+    }
+
+    #[test]
+    fn equal_points_are_ranked_by_the_earlier_last_solve() {
+        let c = contest(ScoringRule::Icpc, None);
+        // Both have 2 solves and 60 minutes of penalty: A solved at 10+50, B at 30+30.
+        let a = build_breakdown(
+            &c,
+            &problems(),
+            &[
+                sub(1, 1, Verdict::Accepted, 10),
+                sub(2, 2, Verdict::Accepted, 50),
+            ],
+        );
+        let b = build_breakdown(
+            &c,
+            &problems(),
+            &[
+                sub(3, 1, Verdict::Accepted, 30),
+                sub(4, 2, Verdict::Accepted, 30),
+            ],
+        );
+        let mut rows = vec![row(1, a, ScoringRule::Icpc), row(2, b, ScoringRule::Icpc)];
+        sort_and_rank(&mut rows);
+        // B finished everything earlier (minute 30 against minute 50).
+        assert_eq!((rows[0].user_id, rows[0].rank), (2, 1));
+        assert_eq!((rows[1].user_id, rows[1].rank), (1, 2));
+    }
+
+    #[test]
+    fn ioi_equal_points_are_ranked_by_the_earlier_last_improvement() {
+        let c = contest(ScoringRule::Ioi, None);
+        let early = build_breakdown(&c, &problems(), &[sub(1, 1, Verdict::Accepted, 10)]);
+        let late = build_breakdown(&c, &problems(), &[sub(2, 1, Verdict::Accepted, 40)]);
+        let mut rows = vec![
+            row(1, late, ScoringRule::Ioi),
+            row(2, early, ScoringRule::Ioi),
+        ];
+        sort_and_rank(&mut rows);
+        assert_eq!((rows[0].user_id, rows[0].rank), (2, 1));
+        assert_eq!((rows[1].user_id, rows[1].rank), (1, 2));
     }
 
     fn row(

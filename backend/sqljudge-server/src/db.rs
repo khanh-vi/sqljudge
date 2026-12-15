@@ -21,6 +21,8 @@ use crate::problem_bank::{BankEnvironment, ProblemBank, BANK_DIALECT, BANK_NAMES
 
 const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesis.sql");
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
+const CONTEST_PLAGIARISM_FLAG_SQL: &str =
+    include_str!("../../../migrations/0011_contest_plagiarism_flag.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 const DATASET_FK_SQL: &str =
@@ -314,6 +316,7 @@ fn row_to_contest(row: &Row) -> ContestRecord {
         is_published: row.get(13),
         created_by: row.get::<_, Option<i64>>(14).unwrap_or(1),
         created_at: row.get(15),
+        enable_plagiarism_detection: row.get(16),
     }
 }
 
@@ -454,6 +457,10 @@ impl Database {
             .batch_execute(CLASS_INVITE_CODE_SQL)
             .await
             .map_err(|e| format!("Failed to apply class_invite_code migration: {e}"))?;
+        client
+            .batch_execute(CONTEST_PLAGIARISM_FLAG_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply contest plagiarism flag migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -2918,7 +2925,7 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at
+                        is_published, created_by, created_at, enable_plagiarism_detection
                  FROM contests
                  ORDER BY start_time DESC",
                 &[],
@@ -2936,7 +2943,7 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at
+                        is_published, created_by, created_at, enable_plagiarism_detection
                  FROM contests WHERE slug = $1",
                 &[&slug],
             )
@@ -2953,7 +2960,7 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at
+                        is_published, created_by, created_at, enable_plagiarism_detection
                  FROM contests WHERE id = $1",
                 &[&id],
             )
@@ -2979,6 +2986,7 @@ impl Database {
         is_published: bool,
         created_by: i64,
         class_id: Option<i64>,
+        enable_plagiarism_detection: bool,
         problems_with_labels: &[(i64, String, i32)],
     ) -> Result<i64, String> {
         let mut client = self.client().await?;
@@ -3001,11 +3009,12 @@ impl Database {
                 "INSERT INTO contests (
                     slug, title, description_md, rule_type, allowed_dialects,
                     start_time, end_time, freeze_time, penalty_minutes,
-                    access_password_hash, is_published, created_by, class_id
+                    access_password_hash, is_published, created_by, class_id,
+                    enable_plagiarism_detection
                  ) VALUES (
                     $1, $2, $3, $4::text::scoring_rule,
                     COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
-                    $6, $7, $8, $9, $10, $11, $12, $13
+                    $6, $7, $8, $9, $10, $11, $12, $13, $14
                  ) RETURNING id",
                 &[
                     &slug,
@@ -3021,6 +3030,7 @@ impl Database {
                     &is_published,
                     &created_by,
                     &class_id,
+                    &enable_plagiarism_detection,
                 ],
             )
             .await
@@ -3050,6 +3060,118 @@ impl Database {
             .map_err(|e| format!("Failed to commit create_contest: {e}"))?;
 
         Ok(contest_id)
+    }
+
+    /// Saves every editable field of `contest`. With `problems`, the contest's
+    /// problem list is replaced as well.
+    pub async fn update_contest(
+        &self,
+        contest: &ContestRecord,
+        problems: Option<&[(i64, String, i32)]>,
+    ) -> Result<(), String> {
+        let mut client = self.client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| format!("Failed to start update_contest tx: {e}"))?;
+
+        let rule_str = match contest.rule_type {
+            ScoringRule::Icpc => "icpc",
+            ScoringRule::Ioi => "ioi",
+        };
+        let dialect_strs: Vec<String> = contest
+            .allowed_dialects
+            .iter()
+            .map(|d| d.as_str().to_string())
+            .collect();
+        tx.execute(
+            "UPDATE contests SET
+                title = $2, description_md = $3, rule_type = $4::text::scoring_rule,
+                allowed_dialects = COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
+                start_time = $6, end_time = $7, freeze_time = $8, penalty_minutes = $9,
+                access_password_hash = $10, class_id = $11, enable_plagiarism_detection = $12
+             WHERE id = $1",
+            &[
+                &contest.id,
+                &contest.title,
+                &contest.description_md,
+                &rule_str,
+                &dialect_strs,
+                &contest.start_time,
+                &contest.end_time,
+                &contest.freeze_time,
+                &contest.penalty_minutes,
+                &contest.access_password_hash,
+                &contest.class_id,
+                &contest.enable_plagiarism_detection,
+            ],
+        )
+        .await
+        .map_err(|e| format!("Failed to update contest: {e}"))?;
+
+        if let Some(list) = problems {
+            tx.execute(
+                "DELETE FROM contest_problems WHERE contest_id = $1",
+                &[&contest.id],
+            )
+            .await
+            .map_err(|e| format!("Failed to clear contest problems: {e}"))?;
+            for (idx, (problem_id, label, points)) in list.iter().enumerate() {
+                let sort_order = i32::try_from(idx + 1).unwrap_or(1);
+                tx.execute(
+                    "INSERT INTO contest_problems (contest_id, problem_id, display_label, points, sort_order)
+                     VALUES ($1, $2, $3, $4, $5)",
+                    &[&contest.id, problem_id, label, points, &sort_order],
+                )
+                .await
+                .map_err(|e| format!("Failed to insert contest_problem {label}: {e}"))?;
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| format!("Failed to commit update_contest: {e}"))?;
+        Ok(())
+    }
+
+    /// Number of submissions made inside the contest.
+    pub async fn contest_submission_count(&self, contest_id: i64) -> Result<i64, String> {
+        let client = self.client().await?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(*) FROM submissions WHERE contest_id = $1",
+                &[&contest_id],
+            )
+            .await
+            .map_err(|e| format!("Query contest_submission_count failed: {e}"))?;
+        Ok(row.get(0))
+    }
+
+    /// Hard delete. Only for contests without submissions: submissions,
+    /// participants and standings of the contest are removed with it.
+    pub async fn delete_contest(&self, contest_id: i64) -> Result<(), String> {
+        let client = self.client().await?;
+        client
+            .execute("DELETE FROM contests WHERE id = $1", &[&contest_id])
+            .await
+            .map_err(|e| format!("Failed to delete contest: {e}"))?;
+        Ok(())
+    }
+
+    pub async fn set_contest_published(
+        &self,
+        contest_id: i64,
+        published: bool,
+    ) -> Result<(), String> {
+        let client = self.client().await?;
+        client
+            .execute(
+                "UPDATE contests SET is_published = $2 WHERE id = $1",
+                &[&contest_id, &published],
+            )
+            .await
+            .map_err(|e| format!("Failed to update contest visibility: {e}"))?;
+        Ok(())
     }
 
     pub async fn is_contest_participant(
@@ -3177,6 +3299,20 @@ impl Database {
         contest_id: i64,
         user_id: i64,
     ) -> Result<(), String> {
+        // The contest's creator and admins are not contestants, so they get no row (#85).
+        let organizer = tx
+            .query_opt(
+                "SELECT 1 FROM contests c, users u
+                 WHERE c.id = $1 AND u.id = $2
+                   AND (c.created_by = u.id OR u.role::text = 'admin')",
+                &[&contest_id, &user_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to check contest organizer: {e}"))?;
+        if organizer.is_some() {
+            return Ok(());
+        }
+
         // Serialise recomputes of the same row (two verdicts of one student
         // can finish at the same time).
         tx.execute(
@@ -3323,7 +3459,10 @@ impl Database {
     pub async fn get_class_id_by_code(&self, code: &str) -> Result<Option<i64>, String> {
         let client = self.client().await?;
         let row = client
-            .query_opt("SELECT id FROM classes WHERE code = $1", &[&code])
+            .query_opt(
+                "SELECT id FROM classes WHERE UPPER(code) = UPPER($1)",
+                &[&code],
+            )
             .await
             .map_err(|e| format!("Query get_class_id_by_code failed: {e}"))?;
         Ok(row.map(|r| r.get(0)))

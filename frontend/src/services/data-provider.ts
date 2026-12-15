@@ -26,6 +26,7 @@ import {
   UserRole,
   RoleAuditEntry,
   CreateContestInput,
+  UpdateContestInput,
   EditableProblemSummary,
   EnvironmentEditorDetail,
   EnvironmentSummary,
@@ -182,6 +183,9 @@ export interface DataProvider {
   getRoleAuditLogs(): Promise<RoleAuditEntry[]>;
 
   createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }>;
+  updateContest(slug: string, input: UpdateContestInput): Promise<void>;
+  /** "deleted": đã xoá hẳn; "hidden": kỳ thi đã có bài nộp nên chỉ bị ẩn. */
+  deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }>;
 
   getTags(): Promise<Tag[]>;
 
@@ -930,6 +934,24 @@ export class MockDataProvider implements DataProvider {
     return { contestId: id, slug: input.slug };
   }
 
+  async updateContest(slug: string, input: UpdateContestInput): Promise<void> {
+    await sleep(80);
+    const c = mockContests.find((x) => x.slug === slug);
+    if (!c) throw new Error('Không tìm thấy kỳ thi.');
+    if (input.title !== undefined) c.title = input.title;
+    if (input.description_md !== undefined) c.description_md = input.description_md;
+    if (input.start_time !== undefined) c.start_time = input.start_time;
+    if (input.end_time !== undefined) c.end_time = input.end_time;
+    if (input.freeze_time !== undefined) c.freeze_time = input.freeze_time || undefined;
+  }
+
+  async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
+    await sleep(80);
+    const i = mockContests.findIndex((x) => x.slug === slug);
+    if (i >= 0) mockContests.splice(i, 1);
+    return { action: 'deleted' };
+  }
+
   private mockEnvs: EnvironmentSummary[] = Object.entries(environmentsMap).map(([slug, meta], i) => ({
     id: i + 1,
     slug,
@@ -1313,7 +1335,12 @@ export class AxumApiDataProvider implements DataProvider {
       freeze_time: raw.freeze_time,
       penalty_minutes: raw.penalty_minutes ?? 20,
       is_published: raw.is_published ?? true,
+      privacy_mode: raw.privacy_mode,
       is_joined: raw.is_joined,
+      enable_plagiarism_detection: raw.enable_plagiarism_detection ?? true,
+      can_manage: raw.can_manage,
+      class_id: raw.class_id,
+      requires_password: raw.requires_password,
       problems: raw.problems ?? [],
     };
   }
@@ -1585,20 +1612,57 @@ export class AxumApiDataProvider implements DataProvider {
     onUpdate: (standings: ContestStanding[]) => void
   ): () => void {
     if (typeof window === 'undefined') return () => {};
-    const token = getAuthToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-    const es = new EventSource(`${this.baseUrl}/api/v1/contests/${slug}/stream${qs}`);
+    // fetch (not EventSource) so the token travels in the Authorization header, never in the URL.
+    const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-    es.onmessage = (e) => {
+    const handleFrame = (data: string) => {
       try {
-        const parsed = JSON.parse(e.data) as unknown;
+        const parsed = JSON.parse(data) as unknown;
         if (Array.isArray(parsed)) onUpdate((parsed as WireStanding[]).map(normalizeStanding));
       } catch (err) {
         console.error('Contest SSE parsing error', err);
       }
     };
 
-    return () => es.close();
+    const connect = async (): Promise<void> => {
+      let retry = true;
+      try {
+        const response = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/stream`, {
+          headers: this.authHeaders(),
+          signal: controller.signal,
+        });
+        // Not signed in, not allowed or no such contest: reconnecting would not help.
+        if (response.status === 401 || response.status === 403 || response.status === 404) retry = false;
+        if (!response.ok || !response.body) throw new Error('Stream unavailable');
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary: number;
+          while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+            const frame = buffer.slice(0, boundary);
+            const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/);
+            buffer = buffer.slice(boundary + (separator?.[0].length ?? 2));
+            const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+            if (data) handleFrame(data);
+          }
+        }
+      } catch {
+        // Dropped connection: retry below unless the caller stopped.
+      }
+      if (retry && !controller.signal.aborted) retryTimer = setTimeout(() => void connect(), 3000);
+    };
+    void connect();
+
+    return () => {
+      controller.abort();
+      clearTimeout(retryTimer);
+    };
   }
 
   async getClassrooms(): Promise<Classroom[]> {
@@ -1824,6 +1888,24 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    return res.json();
+  }
+
+  async updateContest(slug: string, input: UpdateContestInput): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to update contest');
+  }
+
+  async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
+    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+      method: 'DELETE',
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Failed to delete contest');
     return res.json();
   }
 
