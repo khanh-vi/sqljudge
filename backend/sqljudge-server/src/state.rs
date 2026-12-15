@@ -36,6 +36,9 @@ pub fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmissionEvent {
     pub submission_id: i64,
+    /// Contest the submission belongs to (None for practice), so live scoreboards
+    /// only refresh for events of their own contest.
+    pub contest_id: Option<i64>,
     pub verdict: Verdict,
     pub current_dataset: usize,
     pub total_datasets: usize,
@@ -1014,6 +1017,7 @@ impl AppState {
                     is_published: true,
                     created_by: 2,
                     created_at: now - chrono::Duration::days(1),
+                    enable_plagiarism_detection: true,
                 },
             );
         }

@@ -45,8 +45,7 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        // 1. Try Bearer header -> auth_token cookie. Tokens in the URL (?token=) are
-        //    deliberately not accepted: they leak into logs and browser history (#83).
+        // 1. Try Bearer header, then the auth_token cookie. Never the URL: it ends up in logs.
         let token = if let Some(auth_header) = parts.headers.get(header::AUTHORIZATION) {
             let auth_str = auth_header.to_str().map_err(|_| AuthError {
                 status: StatusCode::UNAUTHORIZED,

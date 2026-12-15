@@ -61,6 +61,9 @@ pub struct ContestRecord {
     pub is_published: bool,
     pub created_by: i64,
     pub created_at: DateTime<Utc>,
+    /// When false, the "similar submissions" report is switched off for this contest.
+    #[serde(default = "crate::models::default_true")]
+    pub enable_plagiarism_detection: bool,
 }
 
 /// Participant registration gate record.
@@ -404,4 +407,10 @@ pub struct SubmissionRecord {
     pub diff_payload: Option<ResultSetDiff>,
     pub submitter_ip: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Serde default for flags that are on unless said otherwise.
+#[must_use]
+pub fn default_true() -> bool {
+    true
 }

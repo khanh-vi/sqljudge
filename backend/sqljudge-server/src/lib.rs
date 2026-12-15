@@ -134,7 +134,12 @@ pub fn create_app(state: AppState) -> Router {
             "/api/v1/contests",
             get(routes::contests::list_contests).post(routes::contests::create_contest),
         )
-        .route("/api/v1/contests/:slug", get(routes::contests::get_contest))
+        .route(
+            "/api/v1/contests/:slug",
+            get(routes::contests::get_contest)
+                .put(routes::contests::update_contest)
+                .delete(routes::contests::delete_contest),
+        )
         .route(
             "/api/v1/contests/:slug/join",
             post(routes::contests::join_contest),

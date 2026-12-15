@@ -471,13 +471,28 @@ async fn test_scoreboard_freeze_masking() {
         .await
         .unwrap();
 
-    // 1. Member views standings during freeze window -> masked cells
+    // Another student joins and looks at the board; the rows of others are masked for them.
+    let viewer_token = create_jwt(99, "student_viewer", UserRole::Member).unwrap();
+    let _ = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/contests/{contest_slug}/join"))
+                .header(header::AUTHORIZATION, format!("Bearer {viewer_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // 1. A student views other students' results during the freeze window -> masked cells
     let member_res = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/contests/{contest_slug}/standings"))
-                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .header(header::AUTHORIZATION, format!("Bearer {viewer_token}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -501,6 +516,7 @@ async fn test_scoreboard_freeze_masking() {
     // 2. Admin views standings during freeze window -> Unmasked God View
     let admin_token = create_jwt(1, "admin", UserRole::Admin).unwrap();
     let admin_res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/contests/{contest_slug}/standings"))
@@ -522,6 +538,28 @@ async fn test_scoreboard_freeze_masking() {
     // God view sees all accepted problems (A + B)
     assert_eq!(admin_json["standings"][0]["total_score"], 2);
     assert_eq!(admin_json["standings"][0]["total_penalty_sec"], 3600);
+
+    // 3. The student whose row it is still sees their own frozen result.
+    let own_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{contest_slug}/standings"))
+                .header(header::AUTHORIZATION, format!("Bearer {member_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let own_bytes = own_res.into_body().collect().await.unwrap().to_bytes();
+    let own_json: serde_json::Value = serde_json::from_slice(&own_bytes).unwrap();
+    let own_row = own_json["standings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["user_id"] == 3)
+        .unwrap();
+    assert_eq!(own_row["problem_breakdown"]["B"]["status"], "accepted");
 }
 
 #[tokio::test]
@@ -1014,23 +1052,9 @@ async fn submissions_privacy_redaction_and_stream_authorization() {
         .unwrap();
     assert_eq!(forbidden_stream.status(), StatusCode::FORBIDDEN);
 
-    // 5. A token in the URL (?token=) is rejected: it would leak into logs (#83)
-    let query_token_stream = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .uri(format!(
-                    "/api/v1/submissions/{sub_id}/stream?token={owner_token}"
-                ))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(query_token_stream.status(), StatusCode::UNAUTHORIZED);
-
-    // 6. Owner authenticates the stream with the Authorization header
+    // 5. Owner can open the SSE /stream with the Authorization header
     let owner_stream = app
+        .clone()
         .oneshot(
             Request::builder()
                 .uri(format!("/api/v1/submissions/{sub_id}/stream"))
@@ -1041,6 +1065,20 @@ async fn submissions_privacy_redaction_and_stream_authorization() {
         .await
         .unwrap();
     assert_eq!(owner_stream.status(), StatusCode::OK);
+
+    // 6. A token in the URL is not accepted any more (it would end up in server and proxy logs)
+    let url_token = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/submissions/{sub_id}/stream?token={owner_token}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(url_token.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -1130,13 +1168,15 @@ async fn password_protected_contest_and_environment_schema_routes() {
 
 #[tokio::test]
 async fn test_ended_contest_submission_rejected_and_semaphore_released() {
-    let app = setup_test_app();
+    let state = setup_test_state();
+    let app = create_app(state.clone());
     let subadmin_token = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
     let member_token = create_jwt(88, "student_tester", UserRole::Member).unwrap();
 
     // 1. Create a contest that has already ended
-    let past_start = (chrono::Utc::now() - chrono::Duration::hours(5)).to_rfc3339();
-    let past_end = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    // The API refuses a contest that is already over, so create it in the future and move it back below.
+    let past_start = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let past_end = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
 
     let create_payload = serde_json::json!({
         "title": "Ended Grand Prix",
@@ -1167,6 +1207,8 @@ async fn test_ended_contest_submission_rejected_and_semaphore_released() {
     let create_bytes = create_res.into_body().collect().await.unwrap().to_bytes();
     let create_json: serde_json::Value = serde_json::from_slice(&create_bytes).unwrap();
     let contest_id = create_json["contestId"].as_i64().unwrap();
+
+    set_contest_window(&state, "ended-grand-prix", -5, -1);
 
     // 2. Member joins the ended contest
     let join_res = app
@@ -1267,7 +1309,7 @@ async fn test_contest_sse_stream_authorization_and_data() {
     let unjoined_json: serde_json::Value = serde_json::from_slice(&unjoined_bytes).unwrap();
     assert_eq!(unjoined_json["error_code"], "CONTEST_NOT_JOINED");
 
-    // 3. Register user 3 and connect via ?token= query parameter -> 200 OK with text/event-stream
+    // 3. Register user 3 and connect with the Authorization header -> 200 OK with text/event-stream
     let joined_member_token = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
     let join_res = app
         .clone()
@@ -3870,6 +3912,852 @@ async fn problem_list_reports_solved_and_attempted_for_the_signed_in_viewer() {
     assert_eq!(one["is_solved"], true);
 }
 
+/// GET without any credentials.
+async fn get_anonymous(app: &axum::Router, uri: &str) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Creates a contest as `token` and returns its id. `start_hours` / `end_hours` are offsets from now.
+async fn create_contest_at(
+    app: &axum::Router,
+    token: &str,
+    slug: &str,
+    start_hours: i64,
+    end_hours: i64,
+    password: Option<&str>,
+) -> i64 {
+    let mut payload = running_contest_payload(slug);
+    payload["start_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(start_hours)).to_rfc3339());
+    payload["end_time"] =
+        serde_json::json!((chrono::Utc::now() + chrono::Duration::hours(end_hours)).to_rfc3339());
+    if let Some(pw) = password {
+        payload["access_password"] = serde_json::json!(pw);
+    }
+    let (status, json) = send_json(app, "POST", "/api/v1/contests", token, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    json["contestId"].as_i64().unwrap()
+}
+
+fn contest_submission_record(
+    id: i64,
+    user_id: i64,
+    username: &str,
+    contest_id: i64,
+) -> sqljudge_server::models::SubmissionRecord {
+    sqljudge_server::models::SubmissionRecord {
+        id,
+        user_id,
+        username: username.to_string(),
+        problem_id: 1,
+        problem_code: "P1".to_string(),
+        problem_title: "Problem 1".to_string(),
+        contest_id: Some(contest_id),
+        dialect: Dialect::Sqlite,
+        source_code: "SELECT 1".to_string(),
+        ast_fingerprint: None,
+        verdict: fulgor_core::Verdict::Accepted,
+        score: 100,
+        passed_test_count: 1,
+        total_test_count: 1,
+        execution_time_ms: Some(1),
+        error_message: None,
+        diff_payload: None,
+        submitter_ip: None,
+        created_at: chrono::Utc::now(),
+    }
+}
+
+/// #79: results of a contest that has not ended are visible only to the author, the contest's
+/// teacher and admins; once it ends they become public again.
+#[tokio::test]
+async fn contest_submissions_are_hidden_until_the_contest_ends() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let author = create_jwt(790, "hide_author", UserRole::Member).unwrap();
+    let rival = create_jwt(791, "hide_rival", UserRole::Member).unwrap();
+
+    let running_id = create_contest_at(&app, &teacher, "hide-running", -1, 2, None).await;
+    let ended_id = create_ended_contest(&state, &app, &teacher, "hide-ended", -5, -1).await;
+    {
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(contest_submission_record(
+            9001,
+            790,
+            "hide_author",
+            running_id,
+        ));
+        subs.push(contest_submission_record(
+            9002,
+            790,
+            "hide_author",
+            ended_id,
+        ));
+    }
+
+    let ids_in_list = |json: &serde_json::Value| -> Vec<i64> {
+        json.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_i64().unwrap())
+            .collect()
+    };
+
+    // Anonymous visitors and other students: running-contest submission is hidden everywhere.
+    let (status, list) = get_anonymous(&app, "/api/v1/submissions?limit=200").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!ids_in_list(&list).contains(&9001));
+    let (status, json) = get_anonymous(&app, "/api/v1/submissions/9001").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["error_code"], "SUBMISSION_NOT_FOUND");
+
+    for token in [&rival, &other_teacher] {
+        let (_, list) = send_json(&app, "GET", "/api/v1/submissions?limit=200", token, None).await;
+        assert!(!ids_in_list(&list).contains(&9001));
+        let (status, _) = send_json(&app, "GET", "/api/v1/submissions/9001", token, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    // The author, the contest's teacher and admins can see it.
+    for token in [&author, &teacher, &admin] {
+        let (_, list) = send_json(&app, "GET", "/api/v1/submissions?limit=200", token, None).await;
+        assert!(ids_in_list(&list).contains(&9001));
+        let (status, _) = send_json(&app, "GET", "/api/v1/submissions/9001", token, None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // A contest that has ended no longer hides anything.
+    let (_, list) = get_anonymous(&app, "/api/v1/submissions?limit=200").await;
+    assert!(ids_in_list(&list).contains(&9002));
+    let (status, _) = get_anonymous(&app, "/api/v1/submissions/9002").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// #84: the contest APIs must not hand out the problem list before the contest starts, and during
+/// the contest only to registered participants.
+#[tokio::test]
+async fn contest_api_hides_problem_list_from_people_who_may_not_see_it() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let student = create_jwt(795, "list_student", UserRole::Member).unwrap();
+
+    let problem_count = |json: &serde_json::Value| json["problems"].as_array().unwrap().len();
+    let listed_problem_count = |list: &serde_json::Value, slug: &str| -> usize {
+        let entry = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["slug"] == slug)
+            .unwrap();
+        problem_count(entry)
+    };
+
+    // Upcoming contest with a password.
+    create_contest_at(
+        &app,
+        &teacher,
+        "list-upcoming",
+        1,
+        3,
+        Some("Room-Password-2026"),
+    )
+    .await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-upcoming").await;
+    assert_eq!(json["status"], "UPCOMING");
+    assert_eq!(problem_count(&json), 0);
+    let (_, list) = get_anonymous(&app, "/api/v1/contests").await;
+    assert_eq!(listed_problem_count(&list, "list-upcoming"), 0);
+
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &other_teacher,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+
+    // Registered, but the contest has not started: still hidden.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/list-upcoming/join",
+        &student,
+        Some(serde_json::json!({ "access_password": "Room-Password-2026" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/list-upcoming",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(problem_count(&json), 0);
+
+    // The creator and admins always see the problems.
+    for token in [&teacher, &admin] {
+        let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-upcoming", token, None).await;
+        assert_eq!(problem_count(&json), 1);
+        let (_, list) = send_json(&app, "GET", "/api/v1/contests", token, None).await;
+        assert_eq!(listed_problem_count(&list, "list-upcoming"), 1);
+    }
+
+    // Running contest: only registered participants see the problems.
+    create_contest_at(&app, &teacher, "list-running", -1, 2, None).await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-running").await;
+    assert_eq!(problem_count(&json), 0);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-running", &student, None).await;
+    assert_eq!(problem_count(&json), 0);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/list-running/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, json) = send_json(&app, "GET", "/api/v1/contests/list-running", &student, None).await;
+    assert_eq!(problem_count(&json), 1);
+    let (_, list) = send_json(&app, "GET", "/api/v1/contests", &student, None).await;
+    assert_eq!(listed_problem_count(&list, "list-running"), 1);
+
+    // Ended contest: the problems are open to everyone.
+    create_ended_contest(&state, &app, &teacher, "list-ended", -5, -1).await;
+    let (_, json) = get_anonymous(&app, "/api/v1/contests/list-ended").await;
+    assert_eq!(problem_count(&json), 1);
+}
+
+#[tokio::test]
+async fn organizers_are_not_listed_as_contestants_on_the_scoreboard() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let contest_id = create_contest_at(&app, &teacher, "no-organizer-rows", -1, 2, None).await;
+
+    use sqljudge_server::routes::contests::is_excluded_from_standings as excluded;
+    assert!(excluded(&state, contest_id, 2).await, "creator is excluded");
+    assert!(excluded(&state, contest_id, 1).await, "admin is excluded");
+    assert!(!excluded(&state, contest_id, 795).await, "students count");
+
+    // A row saved before the fix for the creator is not shown either.
+    {
+        let mut map = state.contest_standings.write().unwrap();
+        let row = |user_id: i64, name: &str| sqljudge_server::models::ContestStandingRecord {
+            rank: 0,
+            user_id,
+            username: name.to_string(),
+            student_code: None,
+            full_name: name.to_string(),
+            total_score: 100,
+            total_penalty_sec: 0,
+            problem_breakdown: Default::default(),
+        };
+        map.insert(
+            "no-organizer-rows".to_string(),
+            vec![row(2, "instructor_khanhvi"), row(795, "student")],
+        );
+    }
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/no-organizer-rows/standings",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = json["standings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["student"]);
+}
+
+#[tokio::test]
+async fn plagiarism_report_can_be_switched_off_per_contest() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // On by default.
+    create_contest_at(&app, &teacher, "plag-default", -1, 2, None).await;
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/contests/plag-default/plagiarism",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (_, detail) = get_anonymous(&app, "/api/v1/contests/plag-default").await;
+    assert_eq!(detail["enable_plagiarism_detection"], true);
+
+    // Switched off at creation.
+    let mut payload = running_contest_payload("plag-off");
+    payload["enable_plagiarism_detection"] = serde_json::json!(false);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/contests/plag-off/plagiarism",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error_code"], "PLAGIARISM_DISABLED");
+    let (_, detail) = get_anonymous(&app, "/api/v1/contests/plag-off").await;
+    assert_eq!(detail["enable_plagiarism_detection"], false);
+}
+
+/// Moves an existing contest's window, so tests can have an ended contest
+/// (the API refuses to create one that is already over).
+fn set_contest_window(state: &AppState, slug: &str, start_hours: i64, end_hours: i64) {
+    let mut contests = state.contests.write().unwrap();
+    let rec = contests.get_mut(slug).unwrap();
+    rec.start_time = chrono::Utc::now() + chrono::Duration::hours(start_hours);
+    rec.end_time = chrono::Utc::now() + chrono::Duration::hours(end_hours);
+}
+
+/// Creates a contest as `token` and then moves it into the past.
+async fn create_ended_contest(
+    state: &AppState,
+    app: &axum::Router,
+    token: &str,
+    slug: &str,
+    start_hours: i64,
+    end_hours: i64,
+) -> i64 {
+    let id = create_contest_at(app, token, slug, 1, 2, None).await;
+    set_contest_window(state, slug, start_hours, end_hours);
+    id
+}
+
+#[tokio::test]
+async fn create_contest_rejects_past_end_and_long_text() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    // An end time in the past.
+    let mut past = running_contest_payload("already-over");
+    past["start_time"] =
+        serde_json::json!((chrono::Utc::now() - chrono::Duration::hours(5)).to_rfc3339());
+    past["end_time"] =
+        serde_json::json!((chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339());
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(past)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "CONTEST_ALREADY_ENDED");
+
+    // A title longer than the column (255) is a 400, not a 500.
+    let mut long_title = running_contest_payload("long-title");
+    long_title["title"] = serde_json::json!("x".repeat(256));
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &teacher, Some(long_title)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_TITLE");
+
+    // A problem label longer than 10 characters.
+    let mut long_label = running_contest_payload("long-label");
+    long_label["problem_customizations"] =
+        serde_json::json!({ "1": { "label": "ABCDEFGHIJK", "points": 100 } });
+    let (status, json) =
+        send_json(&app, "POST", "/api/v1/contests", &teacher, Some(long_label)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error_code"], "INVALID_LABEL");
+}
+
+#[tokio::test]
+async fn contest_password_with_spaces_is_trimmed_when_joining() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(796, "pw_student", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("spaced-password");
+    payload["access_password"] = serde_json::json!("  Room-Pass  ");
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+
+    // Typing it with the same spaces, or without them, both work.
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/spaced-password/join",
+        &student,
+        Some(serde_json::json!({ "access_password": "  Room-Pass  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+}
+
+#[tokio::test]
+async fn contest_class_code_is_matched_ignoring_case() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    state
+        .classes
+        .write()
+        .unwrap()
+        .push(sqljudge_server::models::ClassroomDto {
+            id: 4242,
+            code: "ZZ-LOP-1".to_string(),
+            name: "Case test".to_string(),
+            semester: "HK1".to_string(),
+            instructor_name: "Teacher".to_string(),
+            student_count: 0,
+            problem_count: 0,
+            assignments: Vec::new(),
+            invite_code: None,
+            is_instructor: true,
+        });
+    state.class_instructors.write().unwrap().insert(4242, 2);
+
+    let mut payload = running_contest_payload("class-lowercase");
+    payload["class_code"] = serde_json::json!("zz-lop-1");
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+}
+
+#[tokio::test]
+async fn contest_can_be_edited_before_it_starts_and_partly_after() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let student = create_jwt(797, "edit_student", UserRole::Member).unwrap();
+
+    // Upcoming contest (starts in 2 hours): everything can change.
+    create_contest_at(&app, &teacher, "edit-me", 2, 4, None).await;
+    let uri = "/api/v1/contests/edit-me";
+    let new_end = (chrono::Utc::now() + chrono::Duration::hours(6)).to_rfc3339();
+    let change = serde_json::json!({
+        "title": "Renamed",
+        "end_time": new_end,
+        "rule_type": "ioi",
+        "privacy_mode": "password",
+        "access_password": "  New-Pass  ",
+        "enable_plagiarism_detection": false,
+    });
+
+    // Not the creator: refused. A student: refused.
+    let (status, json) = send_json(&app, "PUT", uri, &other_teacher, Some(change.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "NOT_CONTEST_OWNER");
+    let (status, _) = send_json(&app, "PUT", uri, &student, Some(change.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The creator and an admin can.
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(change)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (_, detail) = send_json(&app, "GET", uri, &teacher, None).await;
+    assert_eq!(detail["title"], "Renamed");
+    assert_eq!(detail["rule_type"], "ioi");
+    assert_eq!(detail["requires_password"], true);
+    assert_eq!(detail["enable_plagiarism_detection"], false);
+    assert_eq!(detail["can_manage"], true);
+    let (_, as_student) = send_json(&app, "GET", uri, &student, None).await;
+    assert_eq!(as_student["can_manage"], false);
+
+    // The new password (spaces trimmed) lets a student in.
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/edit-me/join",
+        &student,
+        Some(serde_json::json!({ "access_password": "New-Pass" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &admin,
+        Some(serde_json::json!({ "description_md": "Rules" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A window that ends before it starts, or an empty title, is a 400.
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "end_time": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "title": "  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Once it has started: only the safe parts.
+    set_contest_window(&state, "edit-me", -1, 3);
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "rule_type": "icpc" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "CONTEST_STARTED_LOCKED");
+    let (status, _) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "problem_ids": [1] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let extended = (chrono::Utc::now() + chrono::Duration::hours(5)).to_rfc3339();
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "end_time": extended, "title": "Extended" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+
+    // An ended contest is read-only.
+    set_contest_window(&state, "edit-me", -5, -1);
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        uri,
+        &teacher,
+        Some(serde_json::json!({ "title": "Too late" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["error_code"], "CONTEST_ENDED_LOCKED");
+}
+
+#[tokio::test]
+async fn contest_without_submissions_is_deleted_and_one_with_submissions_is_hidden() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let student = create_jwt(798, "del_student", UserRole::Member).unwrap();
+
+    // No submissions: removed for good, and a rival cannot do it.
+    create_contest_at(&app, &teacher, "delete-me", 1, 3, None).await;
+    let (status, _) = send_json(
+        &app,
+        "DELETE",
+        "/api/v1/contests/delete-me",
+        &other_teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, json) =
+        send_json(&app, "DELETE", "/api/v1/contests/delete-me", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["action"], "deleted");
+    let (status, _) = get_anonymous(&app, "/api/v1/contests/delete-me").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // With a submission: hidden from everybody except its organizer.
+    let id = create_contest_at(&app, &teacher, "hide-me", -1, 2, None).await;
+    state
+        .submissions
+        .write()
+        .unwrap()
+        .push(contest_submission_record(9101, 798, "del_student", id));
+    let (status, json) =
+        send_json(&app, "DELETE", "/api/v1/contests/hide-me", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["action"], "hidden");
+
+    let (status, _) = send_json(&app, "GET", "/api/v1/contests/hide-me", &student, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/hide-me/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = send_json(&app, "GET", "/api/v1/contests", &student, None).await;
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["slug"] != "hide-me"));
+
+    let (status, _) = send_json(&app, "GET", "/api/v1/contests/hide-me", &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = send_json(&app, "GET", "/api/v1/contests", &teacher, None).await;
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["slug"] == "hide-me"));
+}
+
+#[tokio::test]
+async fn only_the_author_sees_the_result_diff_of_a_submission() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let author = create_jwt(799, "diff_author", UserRole::Member).unwrap();
+    let rival = create_jwt(800, "diff_rival", UserRole::Member).unwrap();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+
+    let mut rec = contest_submission_record(9201, 799, "diff_author", 0);
+    rec.contest_id = None; // a practice submission, visible to everybody
+    rec.diff_payload = Some(
+        serde_json::from_value(serde_json::json!({
+            "dataset_name": "d1",
+            "is_public": true,
+            "strict_order": false,
+            "actual": { "columns": ["a"], "rows": [["1"]], "total_rows": 1 },
+            "expected": { "columns": ["a"], "rows": [["2"]], "total_rows": 1 },
+            "diff_summary": {
+                "status": "WA_VALUE_MISMATCH",
+                "mismatched_row_indices": [0],
+                "mismatched_cells": [],
+                "missing_row_count": 0,
+                "extra_row_count": 0,
+                "hint_message": null
+            }
+        }))
+        .unwrap(),
+    );
+    state.submissions.write().unwrap().push(rec);
+
+    let uri = "/api/v1/submissions/9201";
+    let (status, json) = send_json(&app, "GET", uri, &author, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(!json["diff_payload"].is_null(), "the author sees the diff");
+
+    for token in [&rival, &teacher] {
+        let (status, json) = send_json(&app, "GET", uri, token, None).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert!(json["diff_payload"].is_null(), "others do not");
+    }
+    let (_, json) = get_anonymous(&app, uri).await;
+    assert!(json["diff_payload"].is_null());
+    let (_, list) = send_json(&app, "GET", "/api/v1/submissions", &rival, None).await;
+    let entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == 9201)
+        .unwrap();
+    assert!(entry["diff_payload"].is_null());
+}
+
+#[tokio::test]
+async fn only_the_contest_creator_or_an_admin_reads_the_plagiarism_report() {
+    let app = setup_test_app();
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    create_contest_at(&app, &teacher, "plag-owner", -1, 2, None).await;
+    let uri = "/api/v1/subadmin/contests/plag-owner/plagiarism";
+
+    let (status, _) = send_json(&app, "GET", uri, &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(&app, "GET", uri, &admin, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, json) = send_json(&app, "GET", uri, &other_teacher, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "NOT_CONTEST_OWNER");
+}
+
+fn standing_row(
+    user_id: i64,
+    name: &str,
+    solved_sec: Option<i64>,
+) -> sqljudge_server::models::ContestStandingRecord {
+    let mut breakdown = std::collections::HashMap::new();
+    if let Some(sec) = solved_sec {
+        breakdown.insert(
+            "A".to_string(),
+            sqljudge_server::models::ProblemScoreboardCell {
+                status: "accepted".to_string(),
+                attempts: 1,
+                penalty_minutes: i32::try_from(sec / 60).unwrap(),
+                score: 100,
+                solved_time_sec: Some(sec),
+                is_first_to_solve: None,
+                frozen_attempts: None,
+                submitted_after_freeze: None,
+                pre_freeze_score: None,
+            },
+        );
+    }
+    sqljudge_server::models::ContestStandingRecord {
+        rank: 0,
+        user_id,
+        username: name.to_string(),
+        student_code: None,
+        full_name: name.to_string(),
+        total_score: i32::from(solved_sec.is_some()),
+        total_penalty_sec: solved_sec.unwrap_or(0),
+        problem_breakdown: breakdown,
+    }
+}
+
+#[tokio::test]
+async fn scoreboard_marks_fastest_solve_and_students_keep_seeing_their_own_row() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let fast = create_jwt(810, "sb_fast", UserRole::Member).unwrap();
+    let slow = create_jwt(811, "sb_slow", UserRole::Member).unwrap();
+    let id = create_contest_at(&app, &teacher, "sb-fastest", -1, 3, None).await;
+    let _ = id;
+    for (token, name) in [(&fast, "sb_fast"), (&slow, "sb_slow")] {
+        let _ = name;
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/api/v1/contests/sb-fastest/join",
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    state.contest_standings.write().unwrap().insert(
+        "sb-fastest".to_string(),
+        vec![
+            standing_row(810, "sb_fast", Some(600)),
+            standing_row(811, "sb_slow", Some(1800)),
+        ],
+    );
+
+    let cell = |json: &serde_json::Value, who: &str| -> serde_json::Value {
+        json["standings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["username"] == who)
+            .unwrap()["problem_breakdown"]["A"]
+            .clone()
+    };
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/sb-fastest/standings",
+        &slow,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(cell(&json, "sb_fast")["is_first_to_solve"], true);
+    assert!(cell(&json, "sb_slow")["is_first_to_solve"].is_null());
+
+    // Freeze started 30 minutes ago and a result was submitted after it.
+    {
+        let mut contests = state.contests.write().unwrap();
+        contests.get_mut("sb-fastest").unwrap().freeze_time =
+            Some(chrono::Utc::now() - chrono::Duration::minutes(30));
+        let mut map = state.contest_standings.write().unwrap();
+        let rows = map.get_mut("sb-fastest").unwrap();
+        for row in rows.iter_mut() {
+            for cell in row.problem_breakdown.values_mut() {
+                cell.submitted_after_freeze = Some(true);
+                cell.pre_freeze_score = Some(0);
+            }
+        }
+    }
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/sb-fastest/standings",
+        &slow,
+        None,
+    )
+    .await;
+    assert_eq!(
+        cell(&json, "sb_slow")["status"],
+        "accepted",
+        "own row stays visible"
+    );
+    assert_eq!(
+        cell(&json, "sb_fast")["status"],
+        "frozen",
+        "others are hidden"
+    );
+}
+
+#[tokio::test]
+async fn ended_contest_scoreboard_is_open_to_signed_in_users_not_to_outsiders_of_a_class() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let outsider = create_jwt(812, "sb_outsider", UserRole::Member).unwrap();
+
+    create_ended_contest(&state, &app, &teacher, "sb-ended", -5, -1).await;
+    let uri = "/api/v1/contests/sb-ended/standings";
+    let (status, json) = send_json(&app, "GET", uri, &outsider, None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+
+    // While it runs, an unregistered student is still turned away.
+    create_contest_at(&app, &teacher, "sb-running", -1, 2, None).await;
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/sb-running/standings",
+        &outsider,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(json["error_code"], "CONTEST_NOT_JOINED");
+}
 #[tokio::test]
 async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
     let state = setup_test_state();
@@ -4040,4 +4928,221 @@ async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(missing, serde_json::json!([]));
+}
+
+/// Next chunk of a live stream (5 seconds at most).
+async fn next_event(body: &mut Body) -> String {
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+        .await
+        .expect("an event arrives")
+        .unwrap()
+        .unwrap();
+    String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+}
+
+fn register_class(state: &AppState, id: i64, code: &str, instructor_id: i64) {
+    state
+        .classes
+        .write()
+        .unwrap()
+        .push(sqljudge_server::models::ClassroomDto {
+            id,
+            code: code.to_string(),
+            name: code.to_string(),
+            semester: "HK1".to_string(),
+            instructor_name: "Teacher".to_string(),
+            student_count: 0,
+            problem_count: 0,
+            assignments: Vec::new(),
+            invite_code: None,
+            is_instructor: false,
+        });
+    state
+        .class_instructors
+        .write()
+        .unwrap()
+        .insert(id, instructor_id);
+}
+
+#[tokio::test]
+async fn editing_a_contest_cannot_attach_it_to_a_class_of_another_teacher() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    register_class(&state, 5101, "OWN-CLASS", 2);
+    register_class(&state, 5102, "OTHER-CLASS", 5);
+    create_contest_at(&app, &teacher, "edit-class", 1, 3, None).await;
+    let uri = "/api/v1/contests/edit-class";
+
+    let attach =
+        |code: &str| serde_json::json!({ "privacy_mode": "classroom", "class_code": code });
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(attach("OTHER-CLASS"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "FORBIDDEN");
+
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(attach("own-class"))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = send_json(&app, "PUT", uri, &admin, Some(attach("OTHER-CLASS"))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+}
+
+#[tokio::test]
+async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
+    std::env::set_var("SQLJUDGE_STANDINGS_POLL_MS", "300");
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(820, "sse_student", UserRole::Member).unwrap();
+    let contest_id = create_contest_at(&app, &teacher, "sse-extend", -1, 2, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/sse-extend/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Frozen for half an hour, and the contest is about to end.
+    let set_end = |hours_from_now_ms: i64| {
+        let mut contests = state.contests.write().unwrap();
+        let c = contests.get_mut("sse-extend").unwrap();
+        c.freeze_time = Some(chrono::Utc::now() - chrono::Duration::minutes(30));
+        c.end_time = chrono::Utc::now() + chrono::Duration::milliseconds(hours_from_now_ms);
+    };
+    set_end(1500);
+    let mut other = standing_row(821, "sse_other", Some(600));
+    for cell in other.problem_breakdown.values_mut() {
+        cell.submitted_after_freeze = Some(true);
+        cell.pre_freeze_score = Some(0);
+    }
+    state
+        .contest_standings
+        .write()
+        .unwrap()
+        .insert("sse-extend".to_string(), vec![other]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/contests/sse-extend/stream")
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    let first = next_event(&mut body).await;
+    assert!(first.contains("\"frozen\""), "frozen at first: {first}");
+
+    // The teacher extends the contest while the board is frozen; the old end time then passes.
+    set_end(3_600_000);
+    tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
+    let _ = state.event_broadcaster.send(SubmissionEvent {
+        submission_id: 1,
+        contest_id: Some(contest_id),
+        verdict: fulgor_core::Verdict::Accepted,
+        current_dataset: 1,
+        total_datasets: 1,
+        score: Some(100),
+        output: None,
+        diff: None,
+        message: None,
+    });
+    // Nothing new is sent: the board is still frozen. (The old code sent the unfrozen board.)
+    let nothing = tokio::time::timeout(std::time::Duration::from_millis(1200), body.frame()).await;
+    assert!(
+        nothing.is_err(),
+        "no update expected after the extension: {nothing:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_scoreboard_unfreezes_by_itself_when_the_contest_ends() {
+    std::env::set_var("SQLJUDGE_STANDINGS_POLL_MS", "300");
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(830, "end_student", UserRole::Member).unwrap();
+    create_contest_at(&app, &teacher, "sse-end", -1, 2, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/sse-end/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let mut contests = state.contests.write().unwrap();
+        let c = contests.get_mut("sse-end").unwrap();
+        c.freeze_time = Some(chrono::Utc::now() - chrono::Duration::minutes(30));
+        c.end_time = chrono::Utc::now() + chrono::Duration::milliseconds(1200);
+    }
+    let mut other = standing_row(831, "end_other", Some(600));
+    for cell in other.problem_breakdown.values_mut() {
+        cell.submitted_after_freeze = Some(true);
+        cell.pre_freeze_score = Some(0);
+    }
+    state
+        .contest_standings
+        .write()
+        .unwrap()
+        .insert("sse-end".to_string(), vec![other]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/contests/sse-end/stream")
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = res.into_body();
+    let first = next_event(&mut body).await;
+    assert!(first.contains("\"frozen\""), "frozen at first: {first}");
+
+    // No submission and no edit: once the contest is over the board opens by itself.
+    let second = next_event(&mut body).await;
+    assert!(second.contains("\"accepted\""), "board is open: {second}");
+}
+
+#[tokio::test]
+async fn scoreboard_stream_does_not_accept_a_token_in_the_url() {
+    let app = setup_test_app();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let slug = "fulgor-national-sql-cup-2026";
+
+    let with_header = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{slug}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(with_header.status(), StatusCode::OK);
+
+    let in_url = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/contests/{slug}/stream?token={admin}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(in_url.status(), StatusCode::UNAUTHORIZED);
 }
