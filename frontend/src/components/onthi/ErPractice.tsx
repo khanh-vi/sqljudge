@@ -20,6 +20,7 @@ import {
   type ErModel,
   type ErRel,
 } from '@/lib/er';
+import { connect, nextId, rename, type ErNameTarget, type ErTarget } from '@/lib/er-edit';
 import { getDataProvider, type ErProblem } from '@/services/data-provider';
 
 const SANDBOX = 'tu-do';
@@ -37,12 +38,6 @@ function readDraft(key: string): ErModel | null {
     return null;
   }
 }
-
-const nextId = (prefix: string, ids: string[]) => {
-  let n = ids.length + 1;
-  while (ids.includes(`${prefix}${n}`)) n++;
-  return `${prefix}${n}`;
-};
 
 type Sel = ErSelection;
 
@@ -71,6 +66,9 @@ export function ErPractice() {
   const [leftTab, setLeftTab] = React.useState<'de' | 'ky-hieu'>('de');
   const [outTab, setOutTab] = React.useState<'kiem-tra' | 'quan-he' | 'van-ban'>('kiem-tra');
   const [grade, setGrade] = React.useState<ErGrade | null>(null);
+  // Yêu cầu bảng vẽ mở ô đặt tên (hình vừa tạo). seq tăng để mở lại cả khi cùng hình.
+  const [editReq, setEditReq] = React.useState<{ target: ErNameTarget; seq: number } | null>(null);
+  const requestEdit = (target: ErNameTarget) => setEditReq((r) => ({ target, seq: (r?.seq ?? 0) + 1 }));
   const [leftW, setLeftW] = useStoredSize('er-rong-trai');
   const [rightW, setRightW] = useStoredSize('er-rong-phai');
 
@@ -149,21 +147,25 @@ export function ErPractice() {
 
   /* ------------------------------ thao tác ------------------------------ */
 
-  const addEntity = () =>
+  /** Thêm thực thể (tại `pos` nếu nhấp đúp nền) rồi mở ô đặt tên ngay trên bảng vẽ. */
+  const addEntity = (pos?: { x: number; y: number }) => {
+    const id = nextId('e', modelRef.current.entities.map((e) => e.id));
     update((m) => {
-      const id = nextId('e', m.entities.map((e) => e.id));
-      const spot = freeSpot(m);
-      setSel({ kind: 'entity', id });
+      const spot = pos ?? freeSpot(m);
       return { ...m, entities: [...m.entities, { id, name: `THUCTHE${m.entities.length + 1}`, attrs: [{ name: 'MA', key: true }], ...spot }] };
     });
+    setSel({ kind: 'entity', id });
+    requestEdit({ kind: 'entity', id });
+  };
 
-  const addRel = () =>
+  /** Nút "Mối kết hợp": nối thực thể đang chọn với một thực thể khác. Kéo nút ⊕ trên bảng vẽ thì chọn được thực thể. */
+  const addRel = () => {
+    const m0 = modelRef.current;
+    if (m0.entities.length === 0) return;
+    const id = nextId('r', m0.rels.map((r) => r.id));
     update((m) => {
-      if (m.entities.length === 0) return m;
-      const first = sel?.kind === 'entity' ? m.entities.find((e) => e.id === sel.id)! : m.entities[0];
+      const first = (sel?.kind === 'entity' && m.entities.find((e) => e.id === sel.id)) || m.entities[0];
       const second = m.entities.find((e) => e.id !== first.id) ?? first;
-      const id = nextId('r', m.rels.map((r) => r.id));
-      setSel({ kind: 'rel', id });
       const rel: ErRel = {
         id,
         name: `MKH${m.rels.length + 1}`,
@@ -177,6 +179,18 @@ export function ErPractice() {
       };
       return { ...m, rels: [...m.rels, rel] };
     });
+    setSel({ kind: 'rel', id });
+    requestEdit({ kind: 'rel', id });
+  };
+
+  const connectNodes = (from: ErTarget, to: ErTarget) => {
+    const res = connect(modelRef.current, from, to);
+    if (!res) return;
+    update(() => res.model);
+    setSel(res.sel);
+    if (res.created) requestEdit(res.created);
+  };
+  const renameNode = (t: ErNameTarget, name: string) => update((m) => rename(m, t, name));
 
   const removeSelected = React.useCallback(() => {
     if (!sel) return;
@@ -293,7 +307,7 @@ export function ErPractice() {
 
       <section className="er-center">
         <div className="er-toolbar">
-          <button type="button" className="btn btn-sm" onClick={addEntity}>
+          <button type="button" className="btn btn-sm" onClick={() => addEntity()}>
             <RectangleHorizontal />
             Thực thể
           </button>
@@ -316,7 +330,7 @@ export function ErPractice() {
           <span
             className="er-help"
             tabIndex={0}
-            title={'Kéo để di chuyển, bấm vào hình để sửa\nDelete: xoá hình đang chọn\nCtrl+Z / Ctrl+Y: hoàn tác / làm lại\nCtrl + lăn chuột: phóng to, thu nhỏ\nNhấp đúp nền: thêm thực thể'}
+            title={'Kéo hình để di chuyển, bấm vào hình để sửa ở khung bên phải\nNhấp đúp vào hình hoặc thuộc tính (hoặc chọn rồi bấm Enter / F2): đổi tên\nKéo nút ⊕ ở cạnh hình sang thực thể khác: nối (thả vào chính nó: đệ quy)\nNhấp đúp nền: thêm thực thể\nDelete: xoá hình đang chọn\nCtrl+Z / Ctrl+Y: hoàn tác / làm lại\nCtrl + lăn chuột: phóng to, thu nhỏ'}
             aria-label="Phím tắt"
           >
             <CircleHelp />
@@ -336,7 +350,19 @@ export function ErPractice() {
             <Trash2 />
           </button>
         </div>
-        <ErCanvas model={model} sel={sel} onSelect={setSel} onMoveStart={beginMove} onMove={move} onMoveEnd={commitMove} onAddEntity={addEntity} />
+        <ErCanvas
+          model={model}
+          sel={sel}
+          onSelect={setSel}
+          onMoveStart={beginMove}
+          onMove={move}
+          onMoveEnd={commitMove}
+          onAddEntity={addEntity}
+          onConnect={connectNodes}
+          onRename={renameNode}
+          editRequest={editReq}
+        />
+        <p className="er-hint small muted">Nhấp đúp vào hình để đổi tên · Kéo nút ⊕ ở cạnh hình sang thực thể khác để nối · Nhấp đúp nền để thêm thực thể</p>
       </section>
 
       <Splitter target="next" size={rightW} onResize={setRightW} min={300} maxRatio={0.45} label="Đổi độ rộng khung kiểm tra" />

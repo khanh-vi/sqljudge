@@ -9,6 +9,7 @@ import {
   type ErEntity,
   type ErModel,
 } from '@/lib/er';
+import { nameOf, type ErNameTarget, type ErTarget } from '@/lib/er-edit';
 
 export type ErSelection = { kind: 'entity' | 'rel'; id: string } | null;
 
@@ -57,6 +58,9 @@ export function ErCanvas({
   onMove,
   onMoveEnd,
   onAddEntity,
+  onConnect,
+  onRename,
+  editRequest = null,
 }: {
   model: ErModel;
   sel?: ErSelection;
@@ -65,10 +69,103 @@ export function ErCanvas({
   onMoveStart?: () => void;
   onMove?: (s: NonNullable<ErSelection>, x: number, y: number) => void;
   onMoveEnd?: () => void;
-  onAddEntity?: () => void;
+  /** Nhấp đúp nền: thêm thực thể tại vị trí đó (toạ độ sơ đồ). */
+  onAddEntity?: (pos?: { x: number; y: number }) => void;
+  /** Kéo nút nối của `from` thả vào `to`. */
+  onConnect?: (from: ErTarget, to: ErTarget) => void;
+  /** Đổi tên ngay trên bảng vẽ (nhấp đúp, hoặc Enter / F2 khi đang chọn). */
+  onRename?: (t: ErNameTarget, name: string) => void;
+  /** Mở ô đặt tên cho một hình từ bên ngoài, ví dụ hình vừa tạo. Đổi `seq` để mở lại. */
+  editRequest?: { target: ErNameTarget; seq: number } | null;
 }) {
   const svgRef = React.useRef<SVGSVGElement>(null);
   const drag = React.useRef<{ s: NonNullable<ErSelection>; dx: number; dy: number; moved: boolean } | null>(null);
+  const canEdit = !readOnly && !!onRename;
+  const canLink = !readOnly && !!onConnect;
+
+  /* --- đổi tên tại chỗ --- */
+  const lastDown = React.useRef<{ key: string; time: number } | null>(null);
+  const [editing, setEditing] = React.useState<{ target: ErNameTarget; value: string } | null>(null);
+  // Ref để Enter / Esc rồi blur (khi ô nhập biến mất) không ghi tên hai lần hay ghi sau khi đã huỷ.
+  const editRef = React.useRef<{ target: ErNameTarget; value: string } | null>(null);
+  const setEdit = (e: { target: ErNameTarget; value: string } | null) => {
+    lastDown.current = null;
+    editRef.current = e;
+    setEditing(e);
+  };
+  const startEdit = React.useCallback(
+    (t: ErNameTarget) => {
+      if (!canEdit) return;
+      const value = nameOf(model, t);
+      if (value === undefined) return;
+      editRef.current = { target: t, value };
+      lastDown.current = null; // lần nhấn sau khi đổi tên không tính là nhấp đúp
+      setEditing(editRef.current);
+    },
+    [canEdit, model],
+  );
+  const commitEdit = () => {
+    const e = editRef.current;
+    if (!e) return;
+    setEdit(null);
+    onRename?.(e.target, e.value);
+  };
+  // Focus sau khi vẽ xong (không dùng autoFocus): ô nhập mở ngay trong lúc nhấn chuột,
+  // focus sớm quá thì trình duyệt có thể chuyển focus đi và ô nhập tự đóng.
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const editKey = editing ? JSON.stringify(editing.target) : '';
+  React.useEffect(() => {
+    if (!editKey) return;
+    const t = window.setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [editKey]);
+  const handledSeq = React.useRef(0);
+  React.useEffect(() => {
+    if (editRequest && editRequest.seq !== handledSeq.current) {
+      handledSeq.current = editRequest.seq;
+      startEdit(editRequest.target);
+    }
+  }, [editRequest, startEdit]);
+  React.useEffect(() => {
+    if (!canEdit || !sel) return;
+    const onKey = (ev: KeyboardEvent) => {
+      const t = ev.target;
+      if (t instanceof HTMLElement && t.closest('input, textarea, select, button')) return;
+      if (ev.key === 'Enter' || ev.key === 'F2') {
+        ev.preventDefault();
+        startEdit(sel);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [canEdit, sel, startEdit]);
+
+  /* --- nhấp đúp: tự nhận từ hai lần nhấn liên tiếp, vì khi kéo đã giữ con trỏ (pointer capture)
+     nên sự kiện dblclick có thể rơi vào nền thay vì vào hình --- */
+  const isDouble = (key: string) => {
+    const now = Date.now();
+    const prev = lastDown.current;
+    lastDown.current = { key, time: now };
+    if (prev && prev.key === key && now - prev.time < 400) {
+      lastDown.current = null;
+      return true;
+    }
+    return false;
+  };
+
+  /* --- kéo nút ⊕ để nối --- */
+  const [link, setLink] = React.useState<{ from: ErTarget; x: number; y: number; to: ErTarget | null } | null>(null);
+  React.useEffect(() => {
+    if (!link) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setLink(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [link]);
 
   const nodes = [...model.entities, ...model.rels];
   const width = Math.max(1000, ...nodes.map((n) => n.x + 260));
@@ -136,8 +233,60 @@ export function ErCanvas({
     }
     onSelect?.(s);
   };
+  const onNodeDown = (ev: React.PointerEvent, s: NonNullable<ErSelection>, x: number, y: number) => {
+    if (readOnly) return;
+    if (canEdit && isDouble(`${s.kind}:${s.id}`)) {
+      ev.stopPropagation();
+      ev.preventDefault(); // không để mousedown kéo focus khỏi ô nhập vừa mở
+      onSelect?.(s);
+      startEdit(s);
+      return;
+    }
+    startDrag(ev, s, x, y);
+  };
+  const onAttrDown = (ev: React.PointerEvent, owner: ErTarget, index: number) => {
+    if (readOnly) return;
+    ev.stopPropagation();
+    onSelect?.(owner);
+    if (isDouble(`attr:${owner.id}:${index}`)) {
+      ev.preventDefault();
+      startEdit({ kind: 'attr', owner: owner.id, index });
+    }
+  };
+  const startLink = (ev: React.PointerEvent, from: ErTarget) => {
+    if (!canLink) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    const p = toSvg(ev);
+    setLink({ from, x: p.x, y: p.y, to: null });
+    onSelect?.(from);
+    try {
+      svgRef.current?.setPointerCapture(ev.pointerId);
+    } catch {
+      /* như khi kéo hình */
+    }
+  };
+  /** Hình nằm dưới điểm p (mối kết hợp vẽ đè lên thực thể nên xét trước). */
+  const hitTest = (p: { x: number; y: number }): ErTarget | null => {
+    for (const r of [...model.rels].reverse()) {
+      const hw = relW(displayName(r.name) || '?') / 2;
+      if (Math.abs(p.x - r.x) / hw + Math.abs(p.y - r.y) / (REL_H / 2) <= 1.05) return { kind: 'rel', id: r.id };
+    }
+    for (const e of [...model.entities].reverse()) {
+      const hw = entW(displayName(e.name) || '?') / 2;
+      if (Math.abs(p.x - e.x) <= hw + 4 && Math.abs(p.y - e.y) <= ENT_H / 2 + 4) return { kind: 'entity', id: e.id };
+    }
+    return null;
+  };
   const onPointerMove = (ev: React.PointerEvent) => {
     if (readOnly) return;
+    if (link) {
+      const p = toSvg(ev);
+      let to = hitTest(p);
+      if (to && to.kind === 'rel' && link.from.kind === 'rel') to = null;
+      setLink({ ...link, x: p.x, y: p.y, to });
+      return;
+    }
     const d = drag.current;
     if (!d) return;
     const p = toSvg(ev);
@@ -146,12 +295,74 @@ export function ErCanvas({
   };
   const onPointerUp = () => {
     if (readOnly) return;
+    if (link) {
+      if (link.to) onConnect?.(link.from, link.to);
+      setLink(null);
+      return;
+    }
+    if (drag.current) onMoveEnd?.();
+    drag.current = null;
+  };
+  const onPointerCancel = () => {
+    setLink(null);
     if (drag.current) onMoveEnd?.();
     drag.current = null;
   };
 
   const entById = new Map(model.entities.map((e) => [e.id, e]));
   const isSel = (kind: 'entity' | 'rel', id: string) => !readOnly && sel?.kind === kind && sel.id === id;
+  const isTarget = (kind: 'entity' | 'rel', id: string) => link?.to?.kind === kind && link.to.id === id;
+  const nodeClass = (kind: 'entity' | 'rel', id: string) =>
+    `er-node er-${kind === 'entity' ? 'entity' : 'rel'}${isSel(kind, id) ? ' selected' : ''}${isTarget(kind, id) ? ' link-target' : ''}`;
+  const linkFrom = link
+    ? link.from.kind === 'entity'
+      ? model.entities.find((e) => e.id === link.from.id)
+      : model.rels.find((r) => r.id === link.from.id)
+    : undefined;
+
+  /** Nút ⊕ ở cạnh phải hình: kéo sang hình khác để nối. */
+  const handle = (s: ErTarget, w: number, h: number) =>
+    canLink && (
+      <g className="er-handle" transform={`translate(${w + 3},${h / 2})`} onPointerDown={(ev) => startLink(ev, s)}>
+        <title>{s.kind === 'entity' ? 'Kéo sang thực thể khác để nối (thả vào chính nó: mối kết hợp đệ quy)' : 'Kéo sang thực thể để thêm nhánh'}</title>
+        <circle r={9} />
+        <path d="M-4 0H4M0 -4V4" />
+      </g>
+    );
+
+  /** Ô nhập tên đặt giữa (cx, cy) trong toạ độ sơ đồ; phóng to thu nhỏ theo viewBox. */
+  const inlineEditor = (cx: number, cy: number, w: number) =>
+    editing && (
+      <foreignObject x={cx - w / 2} y={cy - 15} width={w} height={30} className="er-inline">
+        <input
+          ref={inputRef}
+          className="er-inline-input"
+          value={editing.value}
+          spellCheck={false}
+          aria-label="Đổi tên"
+          onChange={(ev) => setEdit({ ...editing, value: ev.target.value })}
+          onPointerDown={(ev) => ev.stopPropagation()}
+          onKeyDown={(ev) => {
+            ev.stopPropagation();
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              commitEdit();
+            } else if (ev.key === 'Escape') {
+              ev.preventDefault();
+              setEdit(null);
+            }
+          }}
+          onBlur={commitEdit}
+        />
+      </foreignObject>
+    );
+  const editingNode =
+    editing && editing.target.kind !== 'attr'
+      ? editing.target.kind === 'entity'
+        ? model.entities.find((e) => e.id === (editing.target as ErTarget).id)
+        : model.rels.find((r) => r.id === (editing.target as ErTarget).id)
+      : undefined;
+  const editingAttr = editing && editing.target.kind === 'attr' ? editing.target : null;
 
   return (
     <div className="er-canvas-wrap">
@@ -161,13 +372,18 @@ export function ErCanvas({
           width={Math.round(width * zoom)}
           height={Math.round(height * zoom)}
           viewBox={`0 0 ${width} ${height}`}
+          className={`${canEdit ? 'editable' : ''}${link ? ' linking' : ''}`}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerDown={() => {
-            if (!readOnly) onSelect?.(null);
-          }}
-          onDoubleClick={(ev) => {
-            if (!readOnly && ev.target === svgRef.current) onAddEntity?.();
+          onPointerCancel={onPointerCancel}
+          onPointerDown={(ev) => {
+            if (readOnly) return;
+            onSelect?.(null);
+            if (ev.target === svgRef.current && isDouble('nen') && onAddEntity) {
+              ev.preventDefault();
+              const p = toSvg(ev);
+              onAddEntity({ x: Math.max(80, Math.round(p.x)), y: Math.max(40, Math.round(p.y)) });
+            }
           }}
           role="img"
           aria-label="Sơ đồ ER"
@@ -210,7 +426,10 @@ export function ErCanvas({
             return (
               <Attrs
                 key={e.id}
-                owner={e.id}
+                owner={{ kind: 'entity', id: e.id }}
+                onAttrDown={canEdit ? onAttrDown : undefined}
+                editIndex={editingAttr?.owner === e.id ? editingAttr.index : -1}
+                renderEditor={inlineEditor}
                 attrs={e.attrs}
                 cx={e.x}
                 cy={e.y}
@@ -226,8 +445,31 @@ export function ErCanvas({
               .map((x) => entById.get(x.entity))
               .filter((e): e is ErEntity => !!e)
               .map((e) => Math.atan2(e.y - r.y, e.x - r.x));
-            return <Attrs key={r.id} owner={r.id} attrs={r.attrs} cx={r.x} cy={r.y} rx={115} ry={70} avoid={avoid} weak={false} />;
+            return (
+              <Attrs
+                key={r.id}
+                owner={{ kind: 'rel', id: r.id }}
+                onAttrDown={canEdit ? onAttrDown : undefined}
+                editIndex={editingAttr?.owner === r.id ? editingAttr.index : -1}
+                renderEditor={inlineEditor}
+                attrs={r.attrs} cx={r.x} cy={r.y} rx={115}
+                ry={70}
+                avoid={avoid}
+                weak={false}
+              />
+            );
           })}
+
+          {/* đường nối tạm khi đang kéo nút ⊕ */}
+          {link && linkFrom && (
+            <line
+              className="er-link-preview"
+              x1={linkFrom.x}
+              y1={linkFrom.y}
+              x2={link.to ? (link.to.kind === 'entity' ? model.entities : model.rels).find((n) => n.id === link.to!.id)?.x ?? link.x : link.x}
+              y2={link.to ? (link.to.kind === 'entity' ? model.entities : model.rels).find((n) => n.id === link.to!.id)?.y ?? link.y : link.y}
+            />
+          )}
 
           {/* thực thể */}
           {model.entities.map((e) => {
@@ -236,16 +478,17 @@ export function ErCanvas({
             return (
               <g
                 key={e.id}
-                className={`er-node er-entity${isSel('entity', e.id) ? ' selected' : ''}`}
+                className={nodeClass('entity', e.id)}
                 style={readOnly ? { cursor: 'default' } : undefined}
                 transform={`translate(${e.x - w / 2},${e.y - ENT_H / 2})`}
-                onPointerDown={(ev) => startDrag(ev, { kind: 'entity', id: e.id }, e.x, e.y)}
+                onPointerDown={(ev) => onNodeDown(ev, { kind: 'entity', id: e.id }, e.x, e.y)}
               >
                 <rect width={w} height={ENT_H} rx={3} />
                 {e.weak && <rect x={4} y={4} width={w - 8} height={ENT_H - 8} rx={2} />}
                 <text x={w / 2} y={ENT_H / 2} textAnchor="middle" dominantBaseline="central">
                   {name}
                 </text>
+                {handle({ kind: 'entity', id: e.id }, w, ENT_H)}
               </g>
             );
           })}
@@ -259,19 +502,27 @@ export function ErCanvas({
             return (
               <g
                 key={r.id}
-                className={`er-node er-rel${isSel('rel', r.id) ? ' selected' : ''}`}
+                className={nodeClass('rel', r.id)}
                 style={readOnly ? { cursor: 'default' } : undefined}
                 transform={`translate(${r.x - w / 2},${r.y - REL_H / 2})`}
-                onPointerDown={(ev) => startDrag(ev, { kind: 'rel', id: r.id }, r.x, r.y)}
+                onPointerDown={(ev) => onNodeDown(ev, { kind: 'rel', id: r.id }, r.x, r.y)}
               >
                 <polygon points={pts(0)} />
                 {r.identifying && <polygon points={pts(6)} />}
                 <text x={w / 2} y={REL_H / 2} textAnchor="middle" dominantBaseline="central">
                   {name}
                 </text>
+                {handle({ kind: 'rel', id: r.id }, w, REL_H)}
               </g>
             );
           })}
+
+          {editingNode &&
+            inlineEditor(
+              editingNode.x,
+              editingNode.y,
+              Math.max(150, editing!.target.kind === 'entity' ? entW(displayName(editingNode.name)) : relW(displayName(editingNode.name))),
+            )}
         </svg>
       </div>
       <div className="er-zoom" role="group" aria-label="Phóng to, thu nhỏ">
@@ -301,8 +552,11 @@ function Attrs({
   ry,
   avoid,
   weak,
+  onAttrDown,
+  editIndex = -1,
+  renderEditor,
 }: {
-  owner: string;
+  owner: ErTarget;
   attrs: ErAttr[];
   cx: number;
   cy: number;
@@ -310,6 +564,9 @@ function Attrs({
   ry: number;
   avoid: number[];
   weak: boolean;
+  onAttrDown?: (ev: React.PointerEvent, owner: ErTarget, index: number) => void;
+  editIndex?: number;
+  renderEditor?: (cx: number, cy: number, w: number) => React.ReactNode;
 }) {
   const spots = attrSpots(cx, cy, attrs.length, rx, ry, avoid);
   return (
@@ -320,14 +577,15 @@ function Attrs({
         const arx = attrRx(name);
         const tw = name.length * 7.2;
         return (
-          <g key={`${owner}-${i}`} className={`er-attr${a.derived ? ' derived' : ''}`}>
+          <g key={`${owner.id}-${i}`} className={`er-attr${a.derived ? ' derived' : ''}`}>
             <line x1={cx} y1={cy} x2={x} y2={y} />
-            <ellipse cx={x} cy={y} rx={arx} ry={15} />
+            <ellipse className="er-attr-hit" cx={x} cy={y} rx={arx} ry={15} onPointerDown={onAttrDown && ((ev) => onAttrDown(ev, owner, i))} />
             {a.multi && <ellipse cx={x} cy={y} rx={arx - 4} ry={11} />}
             <text x={x} y={y} textAnchor="middle" dominantBaseline="central">
               {name}
             </text>
             {a.key && <line className={`er-key${weak ? ' partial' : ''}`} x1={x - tw / 2} y1={y + 8} x2={x + tw / 2} y2={y + 8} />}
+            {i === editIndex && renderEditor?.(x, y, Math.max(120, arx * 2))}
           </g>
         );
       })}
