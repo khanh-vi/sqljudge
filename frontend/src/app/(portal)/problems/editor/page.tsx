@@ -114,7 +114,8 @@ function ProblemEditorInner() {
   const [verifyResult, setVerifyResult] = React.useState<ProblemVerifyResult | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [togglingVisibility, setTogglingVisibility] = React.useState(false);
-  const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode } | null>(null);
+  // fromVerify marks the verification verdict, so it can be cleared once the draft changes (#72).
+  const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode; fromVerify?: boolean } | null>(null);
   const [showToml, setShowToml] = React.useState(false);
 
   // Environment editor state
@@ -254,6 +255,7 @@ function ProblemEditorInner() {
   // Clear stale verification output whenever grading-relevant fields change (#72).
   React.useEffect(() => {
     setVerifyResult(null);
+    setStatusMsg((prev) => (prev?.fromVerify ? null : prev));
   }, [
     environmentSlug,
     mode,
@@ -344,6 +346,7 @@ function ProblemEditorInner() {
       const res = await provider.verifyProblemDraft(payload);
       setVerifyResult(res);
       setStatusMsg({
+        fromVerify: true,
         ok: res.valid,
         text: res.valid
           ? res.sandbox_executed
@@ -353,6 +356,7 @@ function ProblemEditorInner() {
       });
     } catch (err) {
       setStatusMsg({
+        fromVerify: true,
         ok: false,
         text: err instanceof Error ? err.message : 'Kiểm tra đề thất bại.',
       });
