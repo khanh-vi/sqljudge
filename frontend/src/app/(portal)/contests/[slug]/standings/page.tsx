@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Snowflake, Trophy } from 'lucide-react';
-import type { ContestStanding, ProblemStanding } from '@/types/fulgor';
+import type { Contest, ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { contestFreezeAt, contestStatus, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
@@ -52,17 +52,22 @@ export default function StandingsPage() {
     }
   }, [slug]);
   const [rows, setRows] = React.useState<ContestStanding[] | null>(null);
+  // Bản kỳ thi mới nhất: giờ kết thúc hoặc giờ đóng băng có thể bị giáo viên đổi khi trang đang mở.
+  const [liveContest, setLiveContest] = React.useState<Contest | null>(null);
 
   // Tự cập nhật bảng xếp hạng khi kỳ thi chưa kết thúc.
   React.useEffect(() => {
     if (!data?.contest || data.blocked) return;
     setRows(data.standings);
     if (contestStatus(data.contest, Date.now()) === 'ended') return;
-    return provider.subscribeContestStandings(slug, setRows);
+    return provider.subscribeContestStandings(slug, (next) => {
+      setRows(next);
+      void provider.getContestBySlug(slug).then((c) => { if (c) setLiveContest(c); }).catch(() => {});
+    });
   }, [data, slug, provider]);
 
   if (loading || now === null) return <div className="container wide"><Loading /></div>;
-  const contest = data?.contest;
+  const contest = liveContest ?? data?.contest;
   if (!contest) {
     return (
       <div className="container">
@@ -95,7 +100,7 @@ export default function StandingsPage() {
   const status = contestStatus(contest, now);
   const icpc = contest.rule_type === 'icpc';
   const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
-  const board = rows ?? data.standings;
+  const board = rows ?? (data?.standings ?? []);
   const freezeAt = contestFreezeAt(contest);
   // Nhãn đóng băng hiện ngay từ giờ đóng băng, không chờ có bài nộp bị ẩn.
   const frozen = freezeAt !== null && now >= freezeAt && status !== 'ended';

@@ -4800,6 +4800,16 @@ async fn submissions_filter_by_problem_and_contest_keeps_privacy() {
     assert_eq!(missing, serde_json::json!([]));
 }
 
+/// Next chunk of a live stream (5 seconds at most).
+async fn next_event(body: &mut Body) -> String {
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+        .await
+        .expect("an event arrives")
+        .unwrap()
+        .unwrap();
+    String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+}
+
 fn register_class(state: &AppState, id: i64, code: &str, instructor_id: i64) {
     state
         .classes
@@ -4849,6 +4859,7 @@ async fn editing_a_contest_cannot_attach_it_to_a_class_of_another_teacher() {
 
 #[tokio::test]
 async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
+    std::env::set_var("SQLJUDGE_STANDINGS_POLL_MS", "300");
     let state = setup_test_state();
     let app = create_app(state.clone());
     let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
@@ -4896,14 +4907,6 @@ async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let mut body = res.into_body();
-    async fn next_event(body: &mut Body) -> String {
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
-            .await
-            .expect("an event arrives")
-            .unwrap()
-            .unwrap();
-        String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
-    }
     let first = next_event(&mut body).await;
     assert!(first.contains("\"frozen\""), "frozen at first: {first}");
 
@@ -4921,9 +4924,64 @@ async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
         diff: None,
         message: None,
     });
-    let second = next_event(&mut body).await;
+    // Nothing new is sent: the board is still frozen. (The old code sent the unfrozen board.)
+    let nothing = tokio::time::timeout(std::time::Duration::from_millis(1200), body.frame()).await;
     assert!(
-        second.contains("\"frozen\""),
-        "still frozen after the extension: {second}"
+        nothing.is_err(),
+        "no update expected after the extension: {nothing:?}"
     );
+}
+
+#[tokio::test]
+async fn live_scoreboard_unfreezes_by_itself_when_the_contest_ends() {
+    std::env::set_var("SQLJUDGE_STANDINGS_POLL_MS", "300");
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(830, "end_student", UserRole::Member).unwrap();
+    create_contest_at(&app, &teacher, "sse-end", -1, 2, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/sse-end/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let mut contests = state.contests.write().unwrap();
+        let c = contests.get_mut("sse-end").unwrap();
+        c.freeze_time = Some(chrono::Utc::now() - chrono::Duration::minutes(30));
+        c.end_time = chrono::Utc::now() + chrono::Duration::milliseconds(1200);
+    }
+    let mut other = standing_row(831, "end_other", Some(600));
+    for cell in other.problem_breakdown.values_mut() {
+        cell.submitted_after_freeze = Some(true);
+        cell.pre_freeze_score = Some(0);
+    }
+    state
+        .contest_standings
+        .write()
+        .unwrap()
+        .insert("sse-end".to_string(), vec![other]);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/contests/sse-end/stream")
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = res.into_body();
+    let first = next_event(&mut body).await;
+    assert!(first.contains("\"frozen\""), "frozen at first: {first}");
+
+    // No submission and no edit: once the contest is over the board opens by itself.
+    let second = next_event(&mut body).await;
+    assert!(second.contains("\"accepted\""), "board is open: {second}");
 }

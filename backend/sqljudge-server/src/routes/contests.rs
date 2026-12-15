@@ -69,6 +69,17 @@ fn contest_privacy_mode(c: &ContestRecord) -> &'static str {
 /// Least time between two refreshes of a live scoreboard.
 const STANDINGS_REFRESH_GAP: Duration = Duration::from_secs(2);
 
+/// How often a live scoreboard re-checks the contest when no submission arrives.
+/// `SQLJUDGE_STANDINGS_POLL_MS` overrides it (used by the tests).
+fn standings_poll_interval() -> Duration {
+    let ms = std::env::var("SQLJUDGE_STANDINGS_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(15_000);
+    Duration::from_millis(ms)
+}
+
 /// Column limits of `contests.title` (VARCHAR(255)) and `contest_problems.display_label` (VARCHAR(10)).
 const MAX_CONTEST_TITLE_CHARS: usize = 255;
 const MAX_PROBLEM_LABEL_CHARS: usize = 10;
@@ -1076,45 +1087,60 @@ pub async fn stream_contest_standings(
         .unwrap_or_default();
 
     let mut rx = state.event_broadcaster.subscribe();
-    let contest_clone = contest.clone();
+    let contest_id = contest.id;
     let auth_user_clone = auth_user.clone();
     let state_clone = state.clone();
+    let fallback_contest = contest.clone();
 
     let stream = async_stream::stream! {
-        let initial_json = serde_json::to_string(&initial_standings).unwrap_or_default();
-        yield Ok(Event::default().data(initial_json));
+        let mut last_json = serde_json::to_string(&initial_standings).unwrap_or_default();
+        yield Ok(Event::default().data(last_json.clone()));
 
+        // Besides finished submissions, re-check on a timer: the contest itself can change
+        // (extended, freeze moved) or reach its end without any new submission.
+        let mut poll = tokio::time::interval(standings_poll_interval());
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        poll.tick().await; // the first tick fires at once
         // At most one refresh every STANDINGS_REFRESH_GAP: a burst of results is merged into one.
         let mut last_refresh: Option<tokio::time::Instant> = None;
         loop {
-            let relevant = match rx.recv().await {
-                // When a submission finishes evaluation, the standings of its contest change.
-                Ok(event) => event.verdict.is_final() && event.contest_id == Some(contest_clone.id),
-                // Missed some events: refresh to be safe.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            };
-            if !relevant {
-                continue;
-            }
-            if let Some(last) = last_refresh {
-                let elapsed = last.elapsed();
-                if elapsed < STANDINGS_REFRESH_GAP {
-                    tokio::time::sleep(STANDINGS_REFRESH_GAP - elapsed).await;
+            tokio::select! {
+                received = rx.recv() => {
+                    let relevant = match received {
+                        // When a submission finishes evaluation, the standings of its contest change.
+                        Ok(event) => event.verdict.is_final() && event.contest_id == Some(contest_id),
+                        // Missed some events: refresh to be safe.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    if !relevant {
+                        continue;
+                    }
+                    if let Some(last) = last_refresh {
+                        let elapsed = last.elapsed();
+                        if elapsed < STANDINGS_REFRESH_GAP {
+                            tokio::time::sleep(STANDINGS_REFRESH_GAP - elapsed).await;
+                        }
+                    }
+                    // Everything that arrived meanwhile is covered by the refresh below.
+                    while rx.try_recv().is_ok() {}
                 }
+                _ = poll.tick() => {}
             }
-            // Everything that arrived meanwhile is covered by the refresh below.
-            while rx.try_recv().is_ok() {}
+            last_refresh = Some(tokio::time::Instant::now());
             // Reload the contest every time: its times may have been edited (e.g. a longer freeze).
-            let current = match load_contest_by_id(&state_clone, contest_clone.id).await {
+            let current = match load_contest_by_id(&state_clone, contest_id).await {
                 Ok(Some(c)) => c,
-                _ => contest_clone.clone(),
+                _ => fallback_contest.clone(),
             };
             if let Ok(updated) = compute_standings_for_viewer(&state_clone, &current, &auth_user_clone).await {
                 let json = serde_json::to_string(&updated).unwrap_or_default();
-                yield Ok(Event::default().data(json));
+                // Nothing changed (the usual outcome of a timer tick): stay quiet.
+                if json != last_json {
+                    last_json = json.clone();
+                    yield Ok(Event::default().data(json));
+                }
             }
-            last_refresh = Some(tokio::time::Instant::now());
         }
     };
 
