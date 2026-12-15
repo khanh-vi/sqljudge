@@ -292,8 +292,13 @@ def ensure_class(
     else:
         print(f"  Lớp {CLASS_CODE} đã có.")
 
+    # Sinh viên vào lớp bằng mã mời, không phải mã lớp. Chỉ giáo viên phụ trách và admin đọc được mã.
+    status, cls = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}", admin_token)
+    invite_code = cls.get("invite_code") if status == 200 and isinstance(cls, dict) else None
+    if not invite_code:
+        die(f"Không lấy được mã mời của lớp {CLASS_CODE} (HTTP {status}).")
     for username, token in tokens.items():
-        status, data = api.call_retry("POST", "/api/v1/classes/join", token, {"code": CLASS_CODE})
+        status, data = api.call_retry("POST", "/api/v1/classes/join", token, {"code": invite_code})
         if status not in (200, 201):
             die(f"{username} không vào được lớp {CLASS_CODE} (HTTP {status}): {data}")
 

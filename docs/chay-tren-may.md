@@ -97,7 +97,7 @@ Script tạo:
 
 - 6 sinh viên `sv_demo_01` … `sv_demo_06`, mật khẩu `SinhVienDemo@2026` (đổi bằng `--student-password`);
 - kỳ thi ICPC `it004-thuc-hanh-demo` gồm 5 đề QLBH/QLGV, mỗi sinh viên nộp vài bài đúng và sai lấy từ `solution.sql` và `wrong/` của đề, nên bảng xếp hạng tính từ bài nộp thật;
-- lớp `IT004.DEMO` gồm 6 sinh viên trên, giảng viên `instructor_khanhvi`. Server chưa có API tạo lớp nên bước này ghi thẳng vào Postgres qua `docker compose exec postgres psql`.
+- lớp `IT004.DEMO` gồm 6 sinh viên trên, giảng viên `instructor_khanhvi`. Script tạo lớp qua API rồi cho sinh viên vào bằng mã mời của lớp.
 
 Chạy lại không tạo trùng. Mất khoảng 2 phút vì mỗi bài nộp được chấm trên SQL Server thật.
 
