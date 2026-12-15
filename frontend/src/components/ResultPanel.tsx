@@ -12,6 +12,8 @@ export type ResultState =
   | { kind: 'running'; mode: 'run' | 'submit'; current?: number; total?: number }
   | { kind: 'error'; message: string; loginHref?: string }
   | { kind: 'run'; diff: ResultSetDiff }
+  /** Kỳ thi ẩn kết quả: bài đã nộp, chưa biết đúng hay sai. */
+  | { kind: 'submitted'; submissionId: number }
   | {
       kind: 'submit';
       submissionId: number;
@@ -168,6 +170,34 @@ export function ResultPanel({ state }: { state: ResultState }) {
           </Link>
         )}
       </div>
+    );
+  }
+  if (state.kind === 'submitted') {
+    return (
+      <div className="verdict-banner v-PD" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '.6rem' }}>
+        <span className="title">Đã nộp bài</span>
+        <span className="facts">
+          <span>Kỳ thi này không hiện kết quả chấm cho đến khi kết thúc. Chỉ tính lần nộp cuối cùng của mỗi bài.</span>
+        </span>
+        <Link href={`/submissions/${state.submissionId}`}>Chi tiết →</Link>
+      </div>
+    );
+  }
+  if (state.kind === 'run' && state.diff.result_hidden) {
+    const d = state.diff;
+    return (
+      <>
+        <div className="verdict-banner v-PD">
+          <span className="title">Đã chạy xong</span>
+          <span className="facts">
+            <span>{d.actual.total_rows} dòng</span>
+            <span className="muted">Chạy thử · kỳ thi này không cho biết kết quả đúng hay sai</span>
+          </span>
+        </div>
+        <div className="test-detail">
+          <DataTable columns={d.actual.columns} rows={d.actual.rows} total={d.actual.total_rows} caption="Kết quả của bạn" />
+        </div>
+      </>
     );
   }
   if (state.kind === 'run') {

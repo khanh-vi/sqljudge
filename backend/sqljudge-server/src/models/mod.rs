@@ -64,6 +64,10 @@ pub struct ContestRecord {
     /// When false, the "similar submissions" report is switched off for this contest.
     #[serde(default = "crate::models::default_true")]
     pub enable_plagiarism_detection: bool,
+    /// When true, students do not see verdicts, scores or the scoreboard until the contest ends,
+    /// and only their last submission per problem counts (#105).
+    #[serde(default)]
+    pub hide_verdict: bool,
 }
 
 /// Participant registration gate record.

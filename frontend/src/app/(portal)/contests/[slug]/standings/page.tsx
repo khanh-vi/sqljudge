@@ -98,6 +98,23 @@ export default function StandingsPage() {
   }
 
   const status = contestStatus(contest, now);
+  // Kỳ thi ẩn kết quả: bảng xếp hạng chỉ mở sau khi kết thúc (giáo viên tạo kỳ thi và admin vẫn xem được).
+  if (contest.hide_verdict && status !== 'ended' && !contest.can_manage) {
+    return (
+      <div className="container">
+        <nav className="breadcrumb">
+          <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
+          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
+        </nav>
+        <div className="card">
+          <Empty icon={<Trophy />} title="Bảng xếp hạng được ẩn đến khi kỳ thi kết thúc">
+            <p className="muted">Kỳ thi này không hiện kết quả chấm cho đến khi hết giờ. Bài nộp của bạn vẫn được chấm và lưu bình thường.</p>
+            <Link href={`/contests/${contest.slug}`}>Về trang kỳ thi →</Link>
+          </Empty>
+        </div>
+      </div>
+    );
+  }
   const icpc = contest.rule_type === 'icpc';
   const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
   const board = rows ?? (data?.standings ?? []);

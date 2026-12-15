@@ -251,7 +251,7 @@ export function ProfileView({ username }: { username: string }) {
                   <tr key={s.id}>
                     <td><Link className="mono" href={`/submissions/${s.id}`}>#{s.id}</Link></td>
                     <td className="title-cell"><Link href={`/submissions/${s.id}`}>{s.problem_title}</Link></td>
-                    <td><Verdict value={s.verdict} /></td>
+                    <td><Verdict value={s.verdict} hidden={s.result_hidden} /></td>
                     <td className="hide-sm muted nowrap">{formatShort(s.created_at)}</td>
                   </tr>
                 ))}

@@ -46,6 +46,9 @@ pub struct SubmissionEvent {
     pub output: Option<VerificationOutput>,
     pub diff: Option<ResultSetDiff>,
     pub message: Option<String>,
+    /// The contest hides verdicts until it ends: this event only says "submitted" (#105).
+    #[serde(default)]
+    pub result_hidden: bool,
 }
 
 /// Job descriptor queued to judge workers.
@@ -485,6 +488,7 @@ impl AppState {
             start_time: contest.start_time,
             freeze_time: contest.freeze_time,
             penalty_minutes: contest.penalty_minutes,
+            last_submission_only: contest.hide_verdict,
         };
         let breakdown = crate::scoring::build_breakdown(&scoring_contest, &problems, &subs);
         let (total_score, total_penalty_sec) =
@@ -1018,6 +1022,7 @@ impl AppState {
                     created_by: 2,
                     created_at: now - chrono::Duration::days(1),
                     enable_plagiarism_detection: true,
+                    hide_verdict: false,
                 },
             );
         }

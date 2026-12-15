@@ -23,6 +23,8 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const CONTEST_PLAGIARISM_FLAG_SQL: &str =
     include_str!("../../../migrations/0011_contest_plagiarism_flag.sql");
+const CONTEST_HIDE_VERDICT_SQL: &str =
+    include_str!("../../../migrations/0012_contest_hide_verdict.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 const DATASET_FK_SQL: &str =
@@ -317,6 +319,7 @@ fn row_to_contest(row: &Row) -> ContestRecord {
         created_by: row.get::<_, Option<i64>>(14).unwrap_or(1),
         created_at: row.get(15),
         enable_plagiarism_detection: row.get(16),
+        hide_verdict: row.get(17),
     }
 }
 
@@ -461,6 +464,10 @@ impl Database {
             .batch_execute(CONTEST_PLAGIARISM_FLAG_SQL)
             .await
             .map_err(|e| format!("Failed to apply contest plagiarism flag migration: {e}"))?;
+        client
+            .batch_execute(CONTEST_HIDE_VERDICT_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply contest hide_verdict migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -2925,7 +2932,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests
                  ORDER BY start_time DESC",
                 &[],
@@ -2943,7 +2951,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests WHERE slug = $1",
                 &[&slug],
             )
@@ -2960,7 +2969,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests WHERE id = $1",
                 &[&id],
             )
@@ -2987,6 +2997,7 @@ impl Database {
         created_by: i64,
         class_id: Option<i64>,
         enable_plagiarism_detection: bool,
+        hide_verdict: bool,
         problems_with_labels: &[(i64, String, i32)],
     ) -> Result<i64, String> {
         let mut client = self.client().await?;
@@ -3010,11 +3021,11 @@ impl Database {
                     slug, title, description_md, rule_type, allowed_dialects,
                     start_time, end_time, freeze_time, penalty_minutes,
                     access_password_hash, is_published, created_by, class_id,
-                    enable_plagiarism_detection
+                    enable_plagiarism_detection, hide_verdict
                  ) VALUES (
                     $1, $2, $3, $4::text::scoring_rule,
                     COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
-                    $6, $7, $8, $9, $10, $11, $12, $13, $14
+                    $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                  ) RETURNING id",
                 &[
                     &slug,
@@ -3031,6 +3042,7 @@ impl Database {
                     &created_by,
                     &class_id,
                     &enable_plagiarism_detection,
+                    &hide_verdict,
                 ],
             )
             .await
@@ -3089,7 +3101,8 @@ impl Database {
                 title = $2, description_md = $3, rule_type = $4::text::scoring_rule,
                 allowed_dialects = COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
                 start_time = $6, end_time = $7, freeze_time = $8, penalty_minutes = $9,
-                access_password_hash = $10, class_id = $11, enable_plagiarism_detection = $12
+                access_password_hash = $10, class_id = $11, enable_plagiarism_detection = $12,
+                hide_verdict = $13
              WHERE id = $1",
             &[
                 &contest.id,
@@ -3104,6 +3117,7 @@ impl Database {
                 &contest.access_password_hash,
                 &contest.class_id,
                 &contest.enable_plagiarism_detection,
+                &contest.hide_verdict,
             ],
         )
         .await
@@ -3324,7 +3338,7 @@ impl Database {
 
         let Some(meta) = tx
             .query_opt(
-                "SELECT rule_type::text, start_time, freeze_time, penalty_minutes
+                "SELECT rule_type::text, start_time, freeze_time, penalty_minutes, hide_verdict
                  FROM contests WHERE id = $1",
                 &[&contest_id],
             )
@@ -3340,6 +3354,7 @@ impl Database {
             start_time: meta.get(1),
             freeze_time: meta.get(2),
             penalty_minutes: meta.get(3),
+            last_submission_only: meta.get(4),
         };
 
         let problems: HashMap<i64, crate::scoring::ScoringProblem> = tx

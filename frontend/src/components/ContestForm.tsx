@@ -40,6 +40,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const [classCode, setClassCode] = React.useState('');
   const [dialects, setDialects] = React.useState<SqlDialect[]>(['mssql']);
   const [plagiarism, setPlagiarism] = React.useState(true);
+  const [hideVerdict, setHideVerdict] = React.useState(false);
   const [clarifications, setClarifications] = React.useState(true);
   const [picked, setPicked] = React.useState<Picked>({});
   const [errors, setErrors] = React.useState<string[]>([]);
@@ -82,6 +83,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
     if (cls) setClassCode(cls.code);
     setDialects(existing.allowed_dialects);
     setPlagiarism(existing.enable_plagiarism_detection ?? true);
+    setHideVerdict(existing.hide_verdict ?? false);
     setPicked(Object.fromEntries(existing.problems.map((p) => [p.problem_id, { label: p.display_label, points: p.points }])));
     setPrefilled(true);
   }, [existing, prefilled, classesLoading, classrooms]);
@@ -198,6 +200,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
             problem_customizations: picked,
             privacy_mode: privacy,
             class_code: privacy === 'classroom' ? classCode : undefined,
+            hide_verdict: hideVerdict,
           };
       setSaving(true);
       try {
@@ -227,6 +230,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
       access_password: privacy === 'password' ? password : undefined,
       class_code: privacy === 'classroom' ? classCode : undefined,
       enable_plagiarism_detection: plagiarism,
+      hide_verdict: hideVerdict,
       enable_clarifications: clarifications,
       problem_customizations: picked,
     };
@@ -382,7 +386,13 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
           <div className="checks">
             <label><input type="checkbox" checked={plagiarism} onChange={(e) => setPlagiarism(e.target.checked)} />Phát hiện bài làm giống nhau</label>
             <label><input type="checkbox" checked={clarifications} onChange={(e) => setClarifications(e.target.checked)} />Cho phép hỏi đáp trong giờ thi</label>
+            <label><input type="checkbox" disabled={lockCore} checked={hideVerdict} onChange={(e) => setHideVerdict(e.target.checked)} />Ẩn kết quả chấm đến khi kỳ thi kết thúc</label>
           </div>
+          {hideVerdict && (
+            <p className="muted small" style={{ margin: '.25rem 0 0' }}>
+              Sinh viên chỉ thấy "đã nộp", không thấy đúng hay sai, và không xem được bảng xếp hạng cho đến khi hết giờ. Chạy thử không hiện đúng/sai. Chỉ tính lần nộp cuối cùng của mỗi bài. Không đổi được sau khi kỳ thi bắt đầu.
+            </p>
+          )}
         </div></div>
 
         <div className="form-actions">

@@ -251,7 +251,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     if (!code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\r\n]*/g, '').trim()) { setResult({ kind: 'error', message: 'Bạn chưa viết câu SQL nào.' }); return; }
     setResult({ kind: 'running', mode: 'run' });
     try {
-      const diff = await provider.runQuery(problem.slug, dialect, code);
+      const diff = await provider.runQuery(problem.slug, dialect, code, contest && !contestEnded ? contest.id : undefined);
       setResult({ kind: 'run', diff });
     } catch (e) {
       const isAuthErr = e instanceof ApiHttpError && e.status === 401;
@@ -278,6 +278,14 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
       const { submissionId } = await provider.submitQuery(problem.id, dialect, code, contestEnded ? undefined : contest?.id);
       unsubscribeRef.current?.();
       unsubscribeRef.current = provider.subscribeSubmissionProgress(submissionId, (ev) => {
+        if (ev.result_hidden) {
+          // Kỳ thi ẩn kết quả: chỉ báo đã nộp, không có đúng/sai.
+          setResult({ kind: 'submitted', submissionId });
+          setSubsReloadKey((k) => k + 1);
+          unsubscribeRef.current?.();
+          unsubscribeRef.current = null;
+          return;
+        }
         if (ev.verdict === 'Judging' || ev.verdict === 'Pending') {
           setResult({ kind: 'running', mode: 'submit', current: ev.current_dataset, total: ev.total_datasets });
           return;
@@ -484,8 +492,8 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
                 </p>
               ) : (
                 mySubmissions.map((s) => {
-                  const vCode = VERDICT_CODE[s.verdict] ?? 'RE';
-                  const vLabel = VERDICT_LABEL[s.verdict] ?? s.verdict;
+                  const vCode = s.result_hidden ? 'PD' : (VERDICT_CODE[s.verdict] ?? 'RE');
+                  const vLabel = s.result_hidden ? 'Đã nộp' : (VERDICT_LABEL[s.verdict] ?? s.verdict);
                   const isOpen = selectedSubId === s.id;
                   return (
                     <div
@@ -516,11 +524,13 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
                         }}
                       >
                         <span style={{ display: 'flex', alignItems: 'center', gap: '.45rem', flexWrap: 'wrap' }}>
-                          <span className={`verdict v-${vCode}`}>{vCode}</span>
+                          <span className={`verdict v-${vCode}`}>{s.result_hidden ? '—' : vCode}</span>
                           <strong style={{ fontSize: '.9rem' }}>{vLabel}</strong>
-                          <span className="muted small">
-                            {s.score} điểm · {s.passed_test_count}/{s.total_test_count} test
-                          </span>
+                          {!s.result_hidden && (
+                            <span className="muted small">
+                              {s.score} điểm · {s.passed_test_count}/{s.total_test_count} test
+                            </span>
+                          )}
                         </span>
                         <span className="muted small nowrap">
                           {DIALECT_LABEL[s.dialect] ?? s.dialect} · {formatDateTime(s.created_at)}
@@ -591,6 +601,11 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           </div>
           {contest && contestState === 'running' && (
             <div className="deadline-bar"><Clock /> Còn lại <strong><Countdown target={contest.end_time} /></strong></div>
+          )}
+          {contest && contest.hide_verdict && contestState === 'running' && !contest.can_manage && (
+            <div className="deadline-bar" title="Kết quả chấm sẽ hiện khi kỳ thi kết thúc">
+              Kỳ thi này không hiện kết quả chấm cho đến khi kết thúc · chỉ tính lần nộp cuối cùng
+            </div>
           )}
           {contest && contestState === 'ended' && (
             <div className="deadline-bar">Kỳ thi đã kết thúc · không tính điểm</div>

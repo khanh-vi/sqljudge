@@ -265,6 +265,7 @@ async fn run_worker_loop(
         let total_datasets = datasets.len();
         let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
+            result_hidden: false,
             contest_id: job.contest_id,
             verdict: Verdict::Judging,
             current_dataset: 0,
@@ -288,6 +289,7 @@ async fn run_worker_loop(
             let current_num = idx + 1;
             let _ = state.event_broadcaster.send(SubmissionEvent {
                 submission_id: job.id,
+                result_hidden: false,
                 contest_id: job.contest_id,
                 verdict: Verdict::Judging,
                 current_dataset: current_num,
@@ -339,6 +341,7 @@ async fn run_worker_loop(
                             let position = snap.waiting.saturating_add(1);
                             let _ = state.event_broadcaster.send(SubmissionEvent {
                                 submission_id: job.id,
+                                result_hidden: false,
                                 contest_id: job.contest_id,
                                 verdict: Verdict::Pending,
                                 current_dataset: current_num,
@@ -551,6 +554,7 @@ async fn run_worker_loop(
 
         let _ = state.event_broadcaster.send(SubmissionEvent {
             submission_id: job.id,
+            result_hidden: false,
             contest_id: job.contest_id,
             verdict: final_verdict,
             current_dataset: passed_count,

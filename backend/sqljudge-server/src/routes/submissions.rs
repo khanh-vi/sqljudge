@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::errors::source_too_large_error;
 use crate::models::{ContestRecord, SubmissionRecord};
-use crate::routes::contests::{is_contest_organizer, load_contest_by_id};
+use crate::routes::contests::{is_contest_organizer, load_contest_by_id, verdicts_hidden_from};
 use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::{AppState, SubmissionJob};
 
@@ -55,6 +55,41 @@ pub struct ListSubmissionsQuery {
 }
 
 pub const MAX_SOURCE_CODE_BYTES: usize = 65_536;
+
+/// A submission as sent to a viewer. `result_hidden` is true when its contest hides verdicts
+/// until it ends: then only "submitted" and the time are real, the result fields are blanked (#105).
+#[derive(Debug, Serialize)]
+pub struct SubmissionView {
+    #[serde(flatten)]
+    pub submission: SubmissionRecord,
+    pub result_hidden: bool,
+}
+
+/// Blanks everything that tells the author whether the answer was right.
+fn conceal_result(rec: &mut SubmissionRecord) {
+    rec.verdict = Verdict::Pending;
+    rec.score = 0;
+    rec.passed_test_count = 0;
+    rec.execution_time_ms = None;
+    rec.error_message = None;
+    rec.diff_payload = None;
+}
+
+/// The "submitted, result hidden" form of a grading event (#105).
+fn concealed_event(event: &crate::state::SubmissionEvent) -> crate::state::SubmissionEvent {
+    crate::state::SubmissionEvent {
+        submission_id: event.submission_id,
+        contest_id: event.contest_id,
+        verdict: Verdict::Pending,
+        current_dataset: 0,
+        total_datasets: 0,
+        score: None,
+        output: None,
+        diff: None,
+        message: None,
+        result_hidden: true,
+    }
+}
 
 fn redact_submission_for_viewer(
     mut rec: SubmissionRecord,
@@ -111,6 +146,31 @@ async fn is_hidden_contest_submission(
         }
         None => false,
     }
+}
+
+/// True when the contest of `rec` hides its verdict from `viewer` right now (#105). A lookup that
+/// fails hides the result rather than leaking it.
+async fn verdict_hidden_for_viewer(
+    state: &AppState,
+    rec: &SubmissionRecord,
+    viewer: Option<&AuthUser>,
+    cache: &mut ContestCache,
+) -> bool {
+    let Some(contest_id) = rec.contest_id else {
+        return false;
+    };
+    if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(contest_id) {
+        match load_contest_by_id(state, contest_id).await {
+            Ok(found) => {
+                slot.insert(found);
+            }
+            Err(_) => return true,
+        }
+    }
+    cache
+        .get(&contest_id)
+        .and_then(Option::as_ref)
+        .is_some_and(|contest| verdicts_hidden_from(contest, viewer, Utc::now()))
 }
 
 /// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.
@@ -516,6 +576,20 @@ pub async fn stream_submission_verdicts(
         ));
     }
 
+    // Does this contest hide verdicts from the viewer? Decided per event: the contest may end
+    // while the stream is open, after which the real result is sent.
+    let stream_contest = match sub.contest_id {
+        Some(contest_id) => Some(load_contest_by_id(&state, contest_id).await),
+        None => None,
+    };
+    let viewer_clone = auth_user.clone();
+    let result_hidden_now = move || match &stream_contest {
+        None => false,
+        Some(Ok(Some(contest))) => verdicts_hidden_from(contest, Some(&viewer_clone), Utc::now()),
+        Some(Ok(None)) => false,
+        Some(Err(_)) => true,
+    };
+
     let initial_event = if sub.verdict.is_final() {
         Some(crate::state::SubmissionEvent {
             submission_id: id,
@@ -527,6 +601,7 @@ pub async fn stream_submission_verdicts(
             output: None,
             diff: sub.diff_payload,
             message: sub.error_message,
+            result_hidden: false,
         })
     } else {
         None
@@ -534,6 +609,7 @@ pub async fn stream_submission_verdicts(
 
     let stream = async_stream::stream! {
         if let Some(event) = initial_event {
+            let event = if result_hidden_now() { concealed_event(&event) } else { event };
             let json = serde_json::to_string(&event).unwrap_or_default();
             yield Ok(Event::default().data(json));
             return;
@@ -541,6 +617,15 @@ pub async fn stream_submission_verdicts(
 
         while let Ok(event) = rx.recv().await {
             if event.submission_id == id {
+                if result_hidden_now() {
+                    // Progress and the verdict are secret: say only "submitted" once it is judged.
+                    if event.verdict.is_final() {
+                        let json = serde_json::to_string(&concealed_event(&event)).unwrap_or_default();
+                        yield Ok(Event::default().data(json));
+                        break;
+                    }
+                    continue;
+                }
                 let json = serde_json::to_string(&event).unwrap_or_default();
                 yield Ok(Event::default().data(json));
 
@@ -559,7 +644,7 @@ pub async fn list_submissions(
     State(state): State<AppState>,
     OptionalAuthUser(viewer): OptionalAuthUser,
     Query(query): Query<ListSubmissionsQuery>,
-) -> Result<Json<Vec<SubmissionRecord>>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<Vec<SubmissionView>>, (StatusCode, Json<serde_json::Value>)> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let only_user = if query.mine.unwrap_or(false) {
         match viewer.as_ref() {
@@ -662,12 +747,21 @@ pub async fn list_submissions(
     };
 
     let mut contests = ContestCache::new();
-    let mut redacted: Vec<SubmissionRecord> = Vec::with_capacity(list.len());
+    let mut redacted: Vec<SubmissionView> = Vec::with_capacity(list.len());
     for rec in list {
         if is_hidden_contest_submission(&state, &rec, viewer.as_ref(), &mut contests).await {
             continue;
         }
-        redacted.push(redact_submission_for_viewer(rec, viewer.as_ref()));
+        let result_hidden =
+            verdict_hidden_for_viewer(&state, &rec, viewer.as_ref(), &mut contests).await;
+        let mut submission = redact_submission_for_viewer(rec, viewer.as_ref());
+        if result_hidden {
+            conceal_result(&mut submission);
+        }
+        redacted.push(SubmissionView {
+            submission,
+            result_hidden,
+        });
     }
 
     Ok(Json(redacted))
@@ -678,7 +772,7 @@ pub async fn get_submission_by_id(
     State(state): State<AppState>,
     OptionalAuthUser(viewer): OptionalAuthUser,
     Path(id): Path<i64>,
-) -> Result<Json<SubmissionRecord>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<SubmissionView>, (StatusCode, Json<serde_json::Value>)> {
     let rec = if let Some(ref db) = state.db {
         db.get_submission_by_id(id).await.map_err(|e| {
             (
@@ -713,5 +807,14 @@ pub async fn get_submission_by_id(
         ));
     }
 
-    Ok(Json(redact_submission_for_viewer(sub, viewer.as_ref())))
+    let result_hidden =
+        verdict_hidden_for_viewer(&state, &sub, viewer.as_ref(), &mut contests).await;
+    let mut submission = redact_submission_for_viewer(sub, viewer.as_ref());
+    if result_hidden {
+        conceal_result(&mut submission);
+    }
+    Ok(Json(SubmissionView {
+        submission,
+        result_hidden,
+    }))
 }

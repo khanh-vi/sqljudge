@@ -71,7 +71,16 @@ export function DifficultyBadge({ value }: { value: ProblemDifficulty }) {
   return <span className={`badge badge-${value}`}>{DIFFICULTY_LABEL[value]}</span>;
 }
 
-export function Verdict({ value, withLabel = false }: { value: SubmissionVerdict; withLabel?: boolean }) {
+export function Verdict({ value, withLabel = false, hidden = false }: { value: SubmissionVerdict; withLabel?: boolean; hidden?: boolean }) {
+  // Kỳ thi ẩn kết quả đến khi kết thúc: chỉ biết bài đã được nộp.
+  if (hidden) {
+    return (
+      <>
+        <span className="verdict v-PD" title="Kết quả được ẩn đến khi kỳ thi kết thúc">—</span>
+        {withLabel && <span className="muted small hide-sm"> Đã nộp</span>}
+      </>
+    );
+  }
   const code = VERDICT_CODE[value];
   return (
     <>
