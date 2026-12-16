@@ -468,6 +468,10 @@ impl AppState {
         };
         let subs: Vec<crate::scoring::ScoredSubmission> = {
             let all = read_lock(&self.submissions);
+            let base_points: HashMap<i64, i64> = read_lock(&self.problems)
+                .values()
+                .map(|p| (p.id, i64::from(p.total_points)))
+                .collect();
             all.iter()
                 .filter(|s| s.contest_id == Some(contest_id) && s.user_id == user_id)
                 .map(|s| crate::scoring::ScoredSubmission {
@@ -476,6 +480,8 @@ impl AppState {
                     verdict: s.verdict,
                     passed_test_count: i64::try_from(s.passed_test_count).unwrap_or(0),
                     total_test_count: i64::try_from(s.total_test_count).unwrap_or(0),
+                    score: i64::from(s.score),
+                    max_score: base_points.get(&s.problem_id).copied().unwrap_or(0),
                     submitted_at: s.created_at,
                 })
                 .collect()

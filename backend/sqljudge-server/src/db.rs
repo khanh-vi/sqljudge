@@ -3363,10 +3363,11 @@ impl Database {
 
         let submissions: Vec<crate::scoring::ScoredSubmission> = tx
             .query(
-                "SELECT id, problem_id, verdict::text, passed_test_count, total_test_count, created_at
-                 FROM submissions
-                 WHERE contest_id = $1 AND user_id = $2
-                 ORDER BY created_at ASC, id ASC",
+                "SELECT s.id, s.problem_id, s.verdict::text, s.passed_test_count, s.total_test_count, s.created_at,
+                        s.score, COALESCE((SELECT p.total_points FROM problems p WHERE p.id = s.problem_id), 0)
+                 FROM submissions s
+                 WHERE s.contest_id = $1 AND s.user_id = $2
+                 ORDER BY s.created_at ASC, s.id ASC",
                 &[&contest_id, &user_id],
             )
             .await
@@ -3380,6 +3381,8 @@ impl Database {
                     verdict: parse_verdict(&verdict),
                     passed_test_count: i64::from(r.get::<_, i32>(3)),
                     total_test_count: i64::from(r.get::<_, i32>(4)),
+                    score: i64::from(r.get::<_, i32>(6)),
+                    max_score: i64::from(r.get::<_, i32>(7)),
                     submitted_at: r.get(5),
                 }
             })
