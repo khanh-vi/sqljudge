@@ -129,8 +129,8 @@ The guides are in Vietnamese unless noted.
 | Member | Area |
 | --- | --- |
 | [@khanh-vi](https://github.com/khanh-vi) | Team lead, interface, theory practice, similarity report |
-| [@BaryuH](https://github.com/BaryuH) | Judge engine, SQL Server sandbox |
-| [@TimoTino](https://github.com/TimoTino) | Contests, data persistence, deployment |
+| [@BaryuH](https://github.com/BaryuH) | Judge engine, SQL Server sandbox, deployment |
+| [@TimoTino](https://github.com/TimoTino) | Contests, data persistence |
 | [@Thinhhuynh1](https://github.com/Thinhhuynh1) | Classrooms, problem editor |
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
