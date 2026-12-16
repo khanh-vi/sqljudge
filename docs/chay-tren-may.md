@@ -118,7 +118,7 @@ Chạy lại không tạo trùng. Mất khoảng 2 phút vì mỗi bài nộp đ
 | `server` | Server Rust build từ `deploy/Dockerfile.server`. Cùng code chấm như bản Azure, chỉ khác chuỗi kết nối. |
 | `frontend` | Next.js build từ `frontend/Dockerfile`. |
 
-Mọi cổng chỉ mở trên `127.0.0.1`, máy khác trong mạng không truy cập được. File này chỉ dùng cho máy cá nhân; bản trên mạng (Render, Vercel, Azure SQL) cấu hình riêng, xem [README](../README.md#4-internal-azure-sql-judging-trial).
+Mọi cổng chỉ mở trên `127.0.0.1`, máy khác trong mạng không truy cập được. File này chỉ dùng cho máy cá nhân; bản trên mạng (Render, Vercel, Azure SQL) cấu hình riêng, xem [trien-khai.md](trien-khai.md).
 
 ## 8. Gặp lỗi
 
