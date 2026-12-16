@@ -277,7 +277,7 @@ pub async fn submit_solution(
                         StatusCode::FORBIDDEN,
                         Json(serde_json::json!({
                             "error_code": "CONTEST_NOT_JOINED",
-                            "message": "You must join this contest before submitting solutions.",
+                            "message": "Bạn cần đăng ký kỳ thi này trước khi nộp bài.",
                             "contest_slug": contest.slug
                         })),
                     ));
@@ -289,7 +289,7 @@ pub async fn submit_solution(
                         StatusCode::FORBIDDEN,
                         Json(serde_json::json!({
                             "error_code": "CONTEST_NOT_STARTED",
-                            "message": "Contest has not started yet.",
+                            "message": "Kỳ thi chưa bắt đầu.",
                             "contest_slug": contest.slug
                         })),
                     ));
@@ -301,7 +301,7 @@ pub async fn submit_solution(
                         StatusCode::FORBIDDEN,
                         Json(serde_json::json!({
                             "error_code": "CONTEST_ENDED",
-                            "message": "Contest has already ended. Contest submissions are closed.",
+                            "message": "Kỳ thi đã kết thúc, không nhận bài nộp trong kỳ thi nữa.",
                             "contest_slug": contest.slug
                         })),
                     ));

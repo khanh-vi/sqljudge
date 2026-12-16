@@ -55,6 +55,10 @@ pub struct ScoredSubmission {
     pub verdict: Verdict,
     pub passed_test_count: i64,
     pub total_test_count: i64,
+    /// Points the judge awarded: the sum of `weight_score` of the passed tests.
+    pub score: i64,
+    /// Points the problem is worth on its own (its `total_points`), the scale of `score`.
+    pub max_score: i64,
     pub submitted_at: DateTime<Utc>,
 }
 
@@ -85,11 +89,11 @@ pub fn ioi_submission_score(sub: &ScoredSubmission, points: i32) -> i32 {
     if sub.verdict == Verdict::Accepted {
         return points;
     }
-    if sub.total_test_count <= 0 || sub.passed_test_count <= 0 {
+    if sub.max_score <= 0 || sub.score <= 0 {
         return 0;
     }
-    let passed = sub.passed_test_count.min(sub.total_test_count);
-    let score = i64::from(points) * passed / sub.total_test_count;
+    let earned = sub.score.min(sub.max_score);
+    let score = i64::from(points) * earned / sub.max_score;
     i32::try_from(score).unwrap_or(points)
 }
 
@@ -323,6 +327,8 @@ mod tests {
             verdict,
             passed_test_count: passed,
             total_test_count: total,
+            score: passed,
+            max_score: total,
             submitted_at: t0() + Duration::minutes(minute),
         }
     }
@@ -442,12 +448,23 @@ mod tests {
     }
 
     #[test]
+    fn ioi_partial_score_follows_test_weights_not_test_count() {
+        let c = contest(ScoringRule::Ioi, None);
+        // 1 of 3 tests passed, but that test is worth 70 of the problem's 100 points.
+        let mut s = sub(1, 2, Verdict::WrongAnswer, 5);
+        s.score = 70;
+        s.max_score = 100;
+        let b = build_breakdown(&c, &problems(), &[s]);
+        assert_eq!(b["B"].score, 140); // 70% of the 200 points the contest gives problem B
+    }
+
+    #[test]
     fn ioi_partial_score_keeps_best() {
         let c = contest(ScoringRule::Ioi, None);
         let mut s1 = sub(1, 2, Verdict::WrongAnswer, 5);
-        s1.passed_test_count = 2; // 2/3 of 200
+        s1.score = 2; // 2/3 of 200
         let mut s2 = sub(2, 2, Verdict::WrongAnswer, 6);
-        s2.passed_test_count = 1; // worse, ignored
+        s2.score = 1; // worse, ignored
         let b = build_breakdown(&c, &problems(), &[s1, s2]);
         assert_eq!(b["B"].score, 133);
         assert_eq!(b["B"].status, "rejected");
@@ -469,7 +486,7 @@ mod tests {
     fn freeze_hides_new_results_but_keeps_earlier_points() {
         let c = contest(ScoringRule::Ioi, Some(60));
         let mut early = sub(1, 2, Verdict::WrongAnswer, 30);
-        early.passed_test_count = 1; // 66 of 200 before the freeze
+        early.score = 1; // 66 of 200 before the freeze
         let late = sub(2, 2, Verdict::Accepted, 70);
         let solved_early = sub(3, 1, Verdict::Accepted, 10);
         let b = build_breakdown(&c, &problems(), &[early, late, solved_early]);

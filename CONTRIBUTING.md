@@ -1,89 +1,110 @@
-# CONTRIBUTING
+# Hướng dẫn đóng góp
 
-Đọc [KE_HOACH.md](KE_HOACH.md) để biết ai phụ trách phần nào và các mốc thời gian. Không chắc một thay đổi có thuộc phần của mình không thì hỏi KVi trước khi làm.
+*This guide is in Vietnamese, the team's working language. Issues and pull requests in English are welcome.*
 
-## Cài project lần đầu
+Báo lỗi hoặc đề xuất tính năng ở [Issues](https://github.com/khanh-vi/sqljudge/issues). Thành viên nhóm xem phân công ở [KE_HOACH.md](KE_HOACH.md). Với thay đổi lớn, hãy mở issue trao đổi trước khi viết code.
 
-Cần Python 3.13 (giống CI) và Git. Chạy trên máy không cần Redis, PostgreSQL hay Docker.
+## Cài đặt
+
+Cách nhanh nhất là dùng Docker, không cần cài Rust, Node hay SQL Server:
 
 ```bash
 git clone https://github.com/khanh-vi/sqljudge.git
 cd sqljudge
-python -m venv .venv
-.venv\Scripts\activate            # Windows  (Linux/macOS: source .venv/bin/activate)
-pip install -r requirements.txt
-python manage.py migrate
-python manage.py seed_problems    # nạp đề mẫu
-python manage.py createsuperuser  # tài khoản admin
-python manage.py runserver
+cp deploy/.env.example deploy/.env    # rồi đổi hết mật khẩu
+docker compose -f deploy/docker-compose.yml up --build
 ```
 
-Mở http://localhost:8000. Để thử giao diện giáo viên, vào `/admin` và thêm tài khoản vào nhóm **Giáo viên**.
+Hướng dẫn chi tiết và cách xử lý lỗi: [docs/chay-tren-may.md](docs/chay-tren-may.md).
 
-`db.sqlite3` không nằm trong Git, nên dữ liệu trên máy mỗi người là riêng.
+Để sửa code và chạy kiểm tra trên máy, cài thêm:
 
-## Làm một việc mới
+| Phần | Cần có |
+| --- | --- |
+| Server và bộ chấm | Rust bản stable, target `wasm32-unknown-unknown` |
+| Giao diện | Node.js 20 trở lên |
+| Script và ngân hàng đề | Python 3.13 (giống CI) |
 
-1. Lấy `main` mới nhất rồi tạo branch. Mỗi việc một branch, đặt tên `<mảng>/<việc>`:
+Chỉ sửa giao diện thì không cần server: chạy `npm ci` rồi `npm run dev` trong `frontend/`, trang web dùng dữ liệu mẫu.
+
+## Quy trình
+
+Nhánh `main` được bảo vệ: không push thẳng được, mọi thay đổi phải qua pull request và CI phải xanh.
+
+1. Tạo nhánh từ `main` mới nhất, đặt tên `<mảng>/<việc>`:
 
    ```bash
    git switch main
    git pull
-   git switch -c judge/cache-loi-giai
+   git switch -c contests/sua-bang-xep-hang
    ```
 
-2. Viết code và test. Tính năng mới phải có test trong `tests.py` của app đó.
-3. Chạy các lệnh giống CI trước khi push:
+2. Viết code và test. Sửa lỗi thì thêm test tái hiện lỗi đó nếu được.
+3. Chạy các [lệnh kiểm tra](#kiểm-tra-trước-khi-push) của phần mình sửa.
+4. Push nhánh và mở pull request vào `main`. Việc lớn thì mở PR nháp sớm để mọi người theo dõi.
+5. Sửa theo góp ý. Khi CI xanh, PR có thể được merge.
 
-   ```bash
-   python manage.py check
-   python manage.py makemigrations --check --dry-run
-   python manage.py test
-   ```
+Người ngoài nhóm thì fork repo, rồi mở PR từ bản fork.
 
-4. Commit, push branch và mở PR vào `main`. Việc lớn thì mở PR draft sớm để cả nhóm thấy tiến độ.
-5. Sửa theo góp ý review. PR cần CI xanh và được KVi duyệt thì mới merge.
+## Kiểm tra trước khi push
 
-Không push thẳng lên `main`.
+**Server và bộ chấm** (chạy ở thư mục gốc):
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+cargo test --workspace --all-targets
+cargo check -p fulgor-wasm --target wasm32-unknown-unknown
+```
+
+**Giao diện** (chạy trong `frontend/`):
+
+```bash
+npm run typecheck
+npm test
+npm run build
+```
+
+CI chưa chạy `npm test`, nên nhớ tự chạy trên máy.
+
+**Ngân hàng đề** (cần SQL Server trong Docker đang chạy):
+
+```bash
+python scripts/check_problem_bank.py
+```
+
+CI cũng kiểm tra bản Django cũ trong `legacy/django/`. Bản này chỉ giữ để tham khảo, không thêm tính năng mới vào đó.
 
 ## Commit
 
-Viết message bằng tiếng Anh, ngắn gọn, bắt đầu bằng động từ. Mỗi commit một thay đổi rõ ràng.
+Viết bằng tiếng Anh, ngắn gọn, có tiền tố cho biết loại thay đổi. Mỗi commit một thay đổi rõ ràng.
 
 ```text
-Add submission rate limit
-Fix late penalty in score table
+feat: add late submission penalty
+fix: keep the standings order on ties
+docs: explain the problem format
 ```
+
+Các tiền tố thường dùng: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
 
 ## Pull request
 
-- Mỗi PR một tính năng hoặc một lỗi, càng nhỏ càng dễ review.
-- Mô tả đã làm gì và cách kiểm tra. Có sửa giao diện thì kèm ảnh chụp.
-- Giao diện kiểm tra ở cả chế độ sáng và tối.
-- Không commit `.env`, `db.sqlite3` hay mật khẩu thật.
+- Mỗi PR một tính năng hoặc một lỗi. PR càng nhỏ càng dễ xem.
+- Ghi rõ đã đổi gì, vì sao và cách kiểm tra. Gắn issue liên quan bằng `Closes #123`.
+- Có sửa giao diện thì kèm ảnh chụp, và thử ở cả nền sáng lẫn nền tối.
 
-## Migration
+## Thay đổi database
 
-Sửa model thì tạo migration sau khi đã lấy `main` mới nhất, để không bị hai migration cùng số:
+- Thêm file mới vào `migrations/` với số thứ tự tiếp theo, rồi đăng ký trong [db.rs](backend/sqljudge-server/src/db.rs).
+- Không sửa migration đã có trên `main`, vì các database đang chạy đã áp dụng nó.
+- Nếu `main` có thêm migration trong lúc PR đang mở, merge `main` vào nhánh của mình rồi đổi số cho khỏi trùng.
 
-```bash
-git switch main
-git pull
-git switch <branch-của-bạn>
-git merge main
-python manage.py makemigrations
-```
+## Thêm đề
 
-Nếu `main` có migration mới trong lúc PR đang mở, merge `main` vào branch rồi tạo lại migration của mình.
+Đề nằm trong `problem-bank/`, theo [định dạng đề](docs/dinh-dang-de.md). Mỗi đề cần lời giải mẫu chạy đúng trên mọi bộ dữ liệu và ít nhất một bài sai mẫu bị bắt.
 
-## File dùng chung
+## Bảo mật
 
-- `config/settings.py`: gửi phần sửa cho KVi duyệt.
-- `static/css/style.css`: thêm style của tính năng vào một khối riêng có chú thích tên tính năng. Phần màu, font, bố cục chung do KVi giữ.
-- `templates/base.html`: chỉ sửa khi cần cho cả trang web.
-- `Dockerfile`, `docker-compose.yml`: nhờ C sửa.
-- `judge/` không được import Django, để chạy được test của judge core mà không cần cài gì.
-
-## Viết đề mới
-
-Xem mục "Viết đề tốt" trong [README.md](README.md). Đề mới phải có test ẩn bẫy được lỗi hay gặp, và lời giải mẫu phải chạy đúng trên mọi test.
+- Không commit file `.env`, mật khẩu, token hay chuỗi kết nối. Repo này công khai.
+- Lỡ push một bí mật thì đổi nó ngay và báo nhóm. Xóa khỏi code là chưa đủ, vì nó vẫn còn trong lịch sử Git.
+- Thêm biến môi trường mới thì cập nhật [deploy/.env.example](deploy/.env.example) với giá trị mẫu.

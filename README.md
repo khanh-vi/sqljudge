@@ -1,179 +1,136 @@
-# SQL Judge
+<h1 align="center">SQL Judge</h1>
 
-![CI](https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml/badge.svg)
-![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)
-![Rust 1.75+](https://img.shields.io/badge/rust-1.75%2B-orange.svg)
+<p align="center">
+  An online judge for database courses: students write T-SQL, and it is graded on a real SQL Server.
+</p>
 
-**SQL Judge** is an open-source, high-concurrency online SQL examination, classroom assignment, and competitive programming platform.
+<p align="center">
+  <a href="https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/khanh-vi/sqljudge/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/backend-Rust%20%2B%20Axum-b7410e">
+  <img alt="Next.js" src="https://img.shields.io/badge/frontend-Next.js%2015-black">
+  <img alt="SQL Server" src="https://img.shields.io/badge/judging-SQL%20Server-a4262c">
+</p>
 
-Its core grading engine and compiler is **Fulgor (輝煌)** — an ultra-high-throughput, sub-millisecond SQL compiler and judging core featuring native, bare-metal execution on **Microsoft SQL Server (T-SQL)**, **PostgreSQL (PL/pgSQL)**, **MySQL**, and in-process **SQLite**, built 100% in pure asynchronous Rust with zero-allocation result streaming.
+<p align="center">
+  <a href="https://sqljudge-98ne.vercel.app"><b>Live demo</b></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#documentation">Documentation</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
----
+![Solving a T-SQL problem, with the database schema next to the editor](docs/images/workspace.png)
 
-## 1. Monorepo Directory Architecture
+SQL Judge was built for an introductory database course taught with SQL Server. Students practise in the browser with the same T-SQL they use in class, and instructors get classrooms, contests and a problem editor on top of the same grader. The interface is in Vietnamese.
 
-The repository is organized into clean, production-standard tiers:
+## Features
 
-```text
-sqljudge/
-├── compiler/                    # FULGOR COMPILER & JUDGE CORE
-│   ├── fulgor-core/             # Domain primitives, Dialects, Verdicts, Canonicalization
-│   ├── fulgor-ast/              # AST parsing, T-SQL pre-lexer, Semantic firewall, Table rewriter
-│   ├── fulgor-wasm/             # WebAssembly compiler target for in-browser client checking
-│   └── fulgor-judge/            # Multi-dialect execution engine & Two-Tier SIMD xxHash3 comparator
-├── backend/                     # PRODUCTION BACKEND & WEB API
-│   ├── fulgor-server/           # Axum HTTP/3 REST API, MPMC Flume queue, SSE broadcaster
-│   └── tests/                   # End-to-end integration tests for server endpoints
-├── frontend/                    # WEB CLIENT APPLICATION
-│   ├── package.json             # Next.js 15 + React 19 + TypeScript + Monaco Editor + WASM
-│   └── README.md                # Web client architecture & Monaco worker integration guide
-├── migrations/                  # DATABASE SCHEMA & MIGRATIONS
-│   └── fulgor_genesis.sql       # PostgreSQL 16 Genesis Schema
-├── deploy/                      # DEPLOYMENT & SANDBOX HARDENING
-│   ├── docker-compose.yml       # Local stack: UI, API, SQL Server, Postgres
-│   └── init-mssql.sql           # MSSQL attack-surface reduction script
-└── legacy/                      # ARCHIVED PROTOTYPE (V1)
-    └── django/                  # Historical Python/Django prototype preserved for reference
+**Practice**
+- 35 T-SQL problems on two course databases, sales (QLBH) and academic management (QLGV).
+- Each submission is checked against public and hidden datasets. Expected results come from running the reference solution, so there are no hand-written answer files.
+- Relational algebra, functional dependency and ER diagram exercises. Relational algebra is translated to T-SQL, and ER diagrams are converted to a relational schema.
+
+**Contests**
+- ICPC and IOI scoring, with live standings and scoreboard freeze.
+- A similarity report that ranks suspicious pairs of submissions, shows the evidence behind each score and leaves the decision to the instructor.
+
+**Classrooms**
+- Classes joined by invite code, assignments with deadlines and late submissions, and a gradebook with CSV export.
+- A problem editor that runs the reference solution before a problem is saved.
+
+## Screenshots
+
+| Contest standings | Similarity report |
+| --- | --- |
+| ![Contest standings with ICPC scoring](docs/images/standings.png) | ![Evidence for two similar submissions](docs/images/plagiarism.png) |
+
+![Drawing an ER diagram and reading the resulting relational schema](docs/images/er-diagram.png)
+
+<sub>The standings, similarity report and ER screenshots use sample data.</sub>
+
+## How it works
+
+```mermaid
+flowchart LR
+    Browser["Next.js web app"] -->|REST| API["Axum API"]
+    API -->|live results| Browser
+    API <--> DB[("PostgreSQL<br/>accounts, problems, submissions")]
+    API --> Queue["Judge workers"]
+    Queue --> Sandbox[("SQL Server sandbox")]
 ```
 
-## 2. Compiler Benchmark Results: 1,000,000 Rows Evaluation
+1. The API parses the submitted SQL and rejects statements that are not allowed before anything runs.
+2. A judge worker creates a separate schema for the submission in the sandbox database and loads the problem's data.
+3. The query runs there with a time limit, under a login that has only the permissions it needs.
+4. The result is compared with the reference solution on every dataset, and the verdict is pushed to the browser.
 
-We conducted an exhaustive performance benchmark evaluating **1,000,000 rows** across 5 optimization tiers:
+| Part | Technology |
+| --- | --- |
+| Web app | Next.js 15, React 19, TypeScript, Monaco Editor |
+| API and judge | Rust, Axum, Tokio |
+| Application data | PostgreSQL 16 |
+| T-SQL judging | SQL Server 2022 in Docker, Azure SQL in production |
 
-```text
-================================================================================
-   FULGOR GRANDMASTER BENCHMARK (DATASET: 1,000,000 ROWS)
-================================================================================
+## Quick start
 
-[1] Running Approach A: Legacy Object Allocation (Heap Maps & Strings)...
-    -> Time taken: 526.28ms (High GC / Allocation Pressure)
-
-[2] Running Approach B: Fulgor Standard (Streaming RowHasher + Quicksort)...
-    -> Time taken: 45.55ms (Zero GC, Hardware Accelerated)
-
-[3] Running Approach C: Fulgor Ultra (One-shot SIMD + Linear Radix Sort)...
-    -> Time taken: 30.12ms (O(N) Radix Sorting)
-
-[4] Running Approach D: Fulgor Grandmaster (Ultimate Algorithm)...
-    -> Time taken: 18.53ms (Ultimate Algorithm, Zero Sort, O(1) RAM)
-
-[5] Running Approach E: Fulgor Grandmaster Parallel (Multi-Core Rayon)...
-    -> Time taken: 997.80µs (Sub-Millisecond Parallel Evaluation)
-
---------------------------------------------------------------------------------
-   BENCHMARK SUMMARY FOR 1,000,000 ROWS
---------------------------------------------------------------------------------
-   [A] Legacy Heap Allocation   : 526.28ms
-   [B] Fulgor Standard (SIMD)   : 45.55ms (11.55x faster than A)
-   [C] Fulgor Ultra (Radix)     : 30.12ms (17.47x faster than A)
-   [D] Fulgor Grandmaster (Single)   : 18.53ms (28.41x vs Legacy, O(1) RAM)
-   [E] Fulgor Grandmaster (Multi-Core): 997.80µs (527.44x vs Legacy, Extreme Parallel)
-================================================================================
-```
-
----
-
-## 3. Quickstart &amp; Verification Pipeline
-
-### Run everything locally with Docker
+You need [Docker](https://www.docker.com/products/docker-desktop/) with at least 4 GB of memory.
 
 ```bash
-cp deploy/.env.example deploy/.env   # then change every password
+git clone https://github.com/khanh-vi/sqljudge.git
+cd sqljudge
+cp deploy/.env.example deploy/.env    # then change every password in it
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-This starts the web UI (<http://localhost:3000>), the API (<http://localhost:8080>), SQL Server 2022 for T-SQL judging, and Postgres. Full guide (Vietnamese): [docs/chay-tren-may.md](docs/chay-tren-may.md).
+The first build downloads SQL Server and compiles the backend, so it takes a while. Then open <http://localhost:3000> and sign in as `admin` with the `INITIAL_ADMIN_PASSWORD` you set.
 
-### Run Full QA/QC Verification Suite
+To add sample students, a contest and a class, run this in another terminal (Python 3.10 or later):
 
 ```bash
-# 1. Check code formatting
-cargo fmt --all -- --check
-
-# 2. Strict static analysis (deny all warnings & unwrap in production code)
-cargo clippy --workspace --all-targets -- -D warnings
-
-# 3. Execute all 40 unit and integration tests across 15 suites
-cargo test --workspace
-
-# 4. Verify WebAssembly compilation target
-cargo check -p fulgor-wasm --target wasm32-unknown-unknown
-
-# 5. Run the 1,000,000 rows A/B performance benchmark
-cargo test -p fulgor-judge --bench diff_bench --release -- --nocapture
+python scripts/seed_demo.py
 ```
 
-### Start the Fulgor API Server
+To work on the interface only, run it with built-in sample data and no backend:
 
-```powershell
-$env:JWT_SECRET = "<random-secret-at-least-32-bytes>"
-$env:INITIAL_ADMIN_PASSWORD = "<unique-password-at-least-16-bytes>"
-cargo run -p sqljudge-server
-# API listening on http://0.0.0.0:8080
+```bash
+cd frontend
+npm ci
+npm run dev
 ```
 
-## 4. Internal Azure SQL Judging Trial
-
-The internal trial keeps services separate: Vercel hosts the UI, Render runs the API and a single in-process judge worker, Azure SQL executes T-SQL against a dedicated empty sandbox database, and Neon is not part of the execution path. Do not use an application or production database.
-
-### Configure Azure and Render
-
-1. Create a dedicated database such as `SQL-JUDGE-SANDBOX` on the Azure SQL server. Use synthetic test data only.
-2. Create a dedicated SQL database principal for the sandbox. Grant only the database permissions needed to create the per-submission schema and its fixture tables. Do not put a server administrator credential in Render.
-3. Add the Render service's outbound IP ranges to the Azure SQL server firewall.
-4. In Render, set `JWT_SECRET` to a randomly generated value of at least 32 bytes and `INITIAL_ADMIN_PASSWORD` to a unique password of at least 16 bytes. The initial administrator username is `admin`; demo accounts do not use a fixed production password.
-5. Set `MSSQL_CONNECTION_STRING` as a secret environment variable. Keep `MSSQL_JUDGE_ENABLED=false` until the deployment starts with the new auth secrets and the Azure connectivity check succeeds.
-6. Run one Render instance. The server automatically limits judge workers to one while `MSSQL_JUDGE_ENABLED=true`.
-
-`INITIAL_ADMIN_PASSWORD` is for the SQL Judge `admin` account. The Azure SQL user and password are separate and belong only in `MSSQL_CONNECTION_STRING`.
-
-Example connection string format (enter the real password only in Render):
+## Project structure
 
 ```text
-server=tcp:<server>.database.windows.net,1433;database=SQL-JUDGE-SANDBOX;user id=<sandbox-login>;password=<secret>;encrypt=true;trust server certificate=false;
+backend/sqljudge-server/   REST API, authentication, judge workers
+crates/fulgor-core/        Shared types, verdicts, value normalisation
+crates/fulgor-ast/         SQL parsing, statement firewall, similarity analysis
+crates/fulgor-judge/       Database sandboxes and result comparison
+compiler/fulgor-wasm/      WebAssembly build of the SQL checker
+frontend/                  Next.js web app
+problem-bank/              Problems, datasets and ER exercises
+migrations/                PostgreSQL schema
+deploy/                    Docker Compose and database setup
+scripts/                   Demo data, problem checks, load and contest tests
+legacy/django/             The first version of the project, kept for reference
 ```
 
-### Verify the internal route
+## Documentation
 
-Get an admin JWT by logging in with the configured initial admin password:
+The guides are in Vietnamese unless noted.
 
-```powershell
-$login = Invoke-RestMethod -Method Post `
-  -Uri "https://sqljudge.onrender.com/api/v1/auth/login" `
-  -ContentType "application/json" `
-  -Body (@{ username = "admin"; password = "<INITIAL_ADMIN_PASSWORD>" } | ConvertTo-Json)
+- [Run locally](docs/chay-tren-may.md): setup, sample data and troubleshooting
+- [Deploy](docs/trien-khai.md): Vercel, Render, Neon and Azure SQL
+- [Write a problem](docs/dinh-dang-de.md): problem format and checks
+- [Theory practice](docs/on-thi.md): relational algebra, functional dependencies and ER diagrams
+- [Contest tests](docs/kiem-thu-ky-thi.md) and [persistence tests](docs/kiem-thu-luu-du-lieu.md)
+- [Result comparison benchmark](docs/benchmark.md) (English)
 
-if ($login.user.role -ne "admin") { throw "This account is not an admin." }
-$token = $login.token
-```
+## Team
 
-Keep `$token` private. Check Azure connectivity:
+| Member | Area |
+| --- | --- |
+| [@khanh-vi](https://github.com/khanh-vi) | Team lead, interface, theory practice, similarity report |
+| [@BaryuH](https://github.com/BaryuH) | Judge engine, SQL Server sandbox, deployment |
+| [@TimoTino](https://github.com/TimoTino) | Contests, data persistence |
+| [@Thinhhuynh1](https://github.com/Thinhhuynh1) | Classrooms, problem editor |
 
-```powershell
-Invoke-RestMethod -Method Post `
-  -Uri "https://sqljudge.onrender.com/api/v1/admin/sandboxes" `
-  -Headers @{ Authorization = "Bearer $token" }
-```
-
-The connectivity check uses `SELECT 1`; it does not prove query grading. Then try a real T-SQL query:
-
-```powershell
-$body = @{ dialect = "mssql"; source_code = "SELECT id, name, Department FROM Employees WHERE Department = N'Engineering';" } | ConvertTo-Json -Compress
-Invoke-RestMethod -Method Post `
-  -Uri "https://sqljudge.onrender.com/api/v1/admin/sandboxes/engineering-staff-roster/run" `
-  -Headers @{ Authorization = "Bearer $token" } `
-  -ContentType "application/json" `
-  -Body $body
-```
-
-The sample query should return `Accepted`. The public `/api/v1/problems/:slug/run` route rejects MSSQL, and formal T-SQL submissions require an admin token while the feature flag is enabled. A timeout drops the dedicated TDS connection; this Tiberius version does not expose a public TDS Attention API.
-
-Only one Azure SQL execution is allowed per Render process. Admin dry-run requests receive `429 MSSQL_SANDBOX_BUSY` while the worker or another dry-run holds the slot. Keep the Render service at one instance during this internal trial.
-
-An opt-in Azure integration smoke test is available with `MSSQL_TEST_CONNECTION_STRING`:
-
-```bash
-cargo test -p fulgor-judge --test mssql_azure -- --ignored
-```
-
-Do not enable public T-SQL submissions until timeout-session termination and sandbox isolation have been verified against Azure SQL.
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).

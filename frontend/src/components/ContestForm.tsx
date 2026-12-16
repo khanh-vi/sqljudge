@@ -57,7 +57,6 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const [dialects, setDialects] = React.useState<SqlDialect[]>(['mssql']);
   const [plagiarism, setPlagiarism] = React.useState(true);
   const [hideVerdict, setHideVerdict] = React.useState(false);
-  const [clarifications, setClarifications] = React.useState(true);
   const [picked, setPicked] = React.useState<Picked>({});
   // `errors`: lỗi chung (từ server). Lỗi nhập liệu hiện ngay dưới từng ô, xem validate().
   const [errors, setErrors] = React.useState<string[]>([]);
@@ -279,7 +278,6 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
       class_code: privacy === 'classroom' ? classCode : undefined,
       enable_plagiarism_detection: plagiarism,
       hide_verdict: hideVerdict,
-      enable_clarifications: clarifications,
       problem_customizations: picked,
     };
     setSaving(true);
@@ -440,7 +438,6 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
           </div>
           <div className="checks">
             <label><input type="checkbox" checked={plagiarism} onChange={(e) => setPlagiarism(e.target.checked)} />Phát hiện bài làm giống nhau</label>
-            <label><input type="checkbox" checked={clarifications} onChange={(e) => setClarifications(e.target.checked)} />Cho phép hỏi đáp trong giờ thi</label>
             <label><input type="checkbox" disabled={lockCore} checked={hideVerdict} onChange={(e) => setHideVerdict(e.target.checked)} />Ẩn kết quả chấm đến khi kỳ thi kết thúc</label>
           </div>
           {hideVerdict && (
