@@ -105,6 +105,8 @@ pub struct AppState {
     pub class_instructors: Arc<RwLock<HashMap<i64, i64>>>,
     pub class_invite_codes: Arc<RwLock<HashMap<i64, String>>>,
     pub submissions: Arc<RwLock<Vec<SubmissionRecord>>>,
+    /// Graded submissions not yet in the public counters (in-memory mode).
+    pub deferred_counters: Arc<RwLock<HashSet<i64>>>,
 }
 
 impl AppState {
@@ -157,6 +159,7 @@ impl AppState {
             class_instructors: Arc::new(RwLock::new(HashMap::new())),
             class_invite_codes: Arc::new(RwLock::new(HashMap::new())),
             submissions: Arc::new(RwLock::new(Vec::new())),
+            deferred_counters: Arc::new(RwLock::new(HashSet::new())),
         };
 
         if state.db.is_none() {
@@ -333,12 +336,16 @@ impl AppState {
         if let Some(ref db) = self.db {
             return db.user_problem_status(user_id).await;
         }
+        // A submission to a running hidden-result contest counts as tried, never as solved.
+        let hidden = self.hidden_contest_ids_in_memory();
         let mut map: HashMap<i64, bool> = HashMap::new();
         for s in read_lock(&self.submissions)
             .iter()
             .filter(|s| s.user_id == user_id)
         {
-            *map.entry(s.problem_id).or_insert(false) |= s.verdict == Verdict::Accepted;
+            let concealed = s.contest_id.is_some_and(|id| hidden.contains(&id));
+            *map.entry(s.problem_id).or_insert(false) |=
+                s.verdict == Verdict::Accepted && !concealed;
         }
         Ok(map)
     }

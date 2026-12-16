@@ -428,6 +428,27 @@ pub async fn submit_solution(
         ));
     }
 
+    let locked = state
+        .locked_for_exam(&auth_user, problem_record.id, payload.contest_id)
+        .await
+        .map_err(|e| {
+            state.rate_limiter.release_judging(auth_user.id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+            )
+        })?;
+    if locked {
+        state.rate_limiter.release_judging(auth_user.id);
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error_code": "PROBLEM_LOCKED_FOR_EXAM",
+                "message": "Đề này đang nằm trong một kỳ thi đang diễn ra. Nếu bạn dự thi, hãy làm trong trang kỳ thi; luyện tập mở lại khi kỳ thi kết thúc."
+            })),
+        ));
+    }
+
     if let Err(rejection) =
         crate::routes::problems::ensure_dialect_available(&state, &problem_record, dialect).await
     {

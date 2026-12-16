@@ -10,7 +10,7 @@ use fulgor_ast::verify_and_rewrite;
 use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, UserRole, Verdict, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -124,6 +124,7 @@ pub struct ProblemDetailDto {
     pub mode: ProblemMode,
     pub statement_md: String,
     pub hint_md: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub editorial_md: Option<String>,
     pub strict_order: bool,
     pub case_sensitive_cols: bool,
@@ -190,6 +191,16 @@ impl ProblemDetailDto {
         self
     }
 
+    /// During a hidden-result contest the problem carries neither the solved mark nor the
+    /// editorial: the fields are absent, whether the viewer's answer was right or not.
+    fn conceal_for_exam(mut self, hidden: &HashSet<i64>) -> Self {
+        if hidden.contains(&self.id) {
+            self.is_solved = None;
+            self.editorial_md = None;
+        }
+        self
+    }
+
     fn redact_editorial_for(mut self, viewer: Option<&AuthUser>) -> Self {
         let can_view_editorial = self.is_solved == Some(true)
             || viewer.is_some_and(|u| matches!(u.role, UserRole::Admin | UserRole::Subadmin));
@@ -197,6 +208,17 @@ impl ProblemDetailDto {
             self.editorial_md = None;
         }
         self
+    }
+}
+
+/// Problems to conceal from this viewer, see [`AppState::hidden_problem_ids`].
+async fn viewer_hidden_problems(
+    state: &AppState,
+    viewer: Option<&AuthUser>,
+) -> Result<HashSet<i64>, (StatusCode, Json<serde_json::Value>)> {
+    match viewer {
+        Some(user) => state.hidden_problem_ids(user).await.map_err(database_error),
+        None => Ok(HashSet::new()),
     }
 }
 
@@ -278,6 +300,7 @@ pub async fn list_problems(
     let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
     let env_names = state.environment_names().await.map_err(database_error)?;
+    let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
     let list: Vec<ProblemDetailDto> = records
         .iter()
         .map(|p| {
@@ -288,6 +311,7 @@ pub async fn list_problems(
                 .with_environment_name(&env_names)
                 .with_viewer_status(status.as_ref())
                 .redact_editorial_for(viewer.as_ref())
+                .conceal_for_exam(&hidden)
         })
         .collect();
     Ok(Json(list))
@@ -340,10 +364,12 @@ pub async fn get_problem(
     let is_bank =
         bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
+    let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
     Ok(Json(
         ProblemDetailDto::new(&problem, supported, is_bank)
             .with_viewer_status(status.as_ref())
-            .redact_editorial_for(viewer.as_ref()),
+            .redact_editorial_for(viewer.as_ref())
+            .conceal_for_exam(&hidden),
     ))
 }
 
@@ -532,6 +558,24 @@ pub async fn run_query(
             serde_json::json!({
                 "error_code": "PROBLEM_NOT_FOUND",
                 "message": format!("Problem '{slug}' not found.")
+            }),
+        ));
+    }
+    let locked = state
+        .locked_for_exam(&auth_user, problem_record.id, payload.contest_id)
+        .await
+        .map_err(|e| {
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e }),
+            )
+        })?;
+    if locked {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error_code": "PROBLEM_LOCKED_FOR_EXAM",
+                "message": "Đề này đang nằm trong một kỳ thi đang diễn ra. Nếu bạn dự thi, hãy làm trong trang kỳ thi; luyện tập mở lại khi kỳ thi kết thúc."
             }),
         ));
     }
