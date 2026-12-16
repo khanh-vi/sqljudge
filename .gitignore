@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.bak
 db.sqlite3
 staticfiles/
 .claude/
