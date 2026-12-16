@@ -51,10 +51,6 @@ pub struct ContestListDto {
     /// Class whose students may join (classroom contests only).
     pub class_id: Option<i64>,
     pub enable_plagiarism_detection: bool,
-    /// Verdicts, scores and the scoreboard stay hidden from students until the contest ends.
-    pub hide_verdict: bool,
-    /// True when the viewer is the creator or an admin: they may edit or delete it.
-    pub can_manage: bool,
     pub problems: Vec<ContestProblemDto>,
 }
 
@@ -67,24 +63,6 @@ fn contest_privacy_mode(c: &ContestRecord) -> &'static str {
         "public"
     }
 }
-
-/// Least time between two refreshes of a live scoreboard.
-const STANDINGS_REFRESH_GAP: Duration = Duration::from_secs(2);
-
-/// How often a live scoreboard re-checks the contest when no submission arrives.
-/// `SQLJUDGE_STANDINGS_POLL_MS` overrides it (used by the tests).
-fn standings_poll_interval() -> Duration {
-    let ms = std::env::var("SQLJUDGE_STANDINGS_POLL_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(15_000);
-    Duration::from_millis(ms)
-}
-
-/// Column limits of `contests.title` (VARCHAR(255)) and `contest_problems.display_label` (VARCHAR(10)).
-const MAX_CONTEST_TITLE_CHARS: usize = 255;
-const MAX_PROBLEM_LABEL_CHARS: usize = 10;
 
 fn contest_error(
     status: StatusCode,
@@ -241,12 +219,6 @@ pub async fn list_contests(
             }
             None => false,
         };
-        let can_manage = user_opt
-            .as_ref()
-            .is_some_and(|u| is_contest_organizer(&c, u));
-        if !c.is_published && !can_manage {
-            continue; // hidden (deleted) contests are only listed for their organizer
-        }
         let problems = if viewer_sees_contest_problems(&c, user_opt.as_ref(), is_joined, now) {
             load_contest_problem_dtos(&state, c.id).await
         } else {
@@ -270,8 +242,6 @@ pub async fn list_contests(
             requires_password: c.access_password_hash.is_some(),
             class_id: c.class_id,
             enable_plagiarism_detection: c.enable_plagiarism_detection,
-            hide_verdict: c.hide_verdict,
-            can_manage,
             problems,
         });
     }
@@ -340,17 +310,6 @@ pub async fn get_contest(
         None => false,
     };
 
-    let can_manage = user_opt
-        .as_ref()
-        .is_some_and(|u| is_contest_organizer(&contest, u));
-    if !contest.is_published && !can_manage {
-        return Err(contest_error(
-            StatusCode::NOT_FOUND,
-            "CONTEST_NOT_FOUND",
-            &format!("Contest '{slug}' not found."),
-        ));
-    }
-
     let problems = if viewer_sees_contest_problems(&contest, user_opt.as_ref(), is_joined, now) {
         load_contest_problem_dtos(&state, contest.id).await
     } else {
@@ -375,8 +334,6 @@ pub async fn get_contest(
         requires_password: contest.access_password_hash.is_some(),
         class_id: contest.class_id,
         enable_plagiarism_detection: contest.enable_plagiarism_detection,
-        hide_verdict: contest.hide_verdict,
-        can_manage,
         problems,
     }))
 }
@@ -405,11 +362,8 @@ pub struct CreateContestRequest {
     #[serde(default)]
     pub class_code: Option<String>,
     /// Whether the teacher can open the similar-submissions report (default on).
-    #[serde(default = "crate::models::default_true")]
+    #[serde(default = "default_true")]
     pub enable_plagiarism_detection: bool,
-    /// Hide verdicts, scores and the scoreboard from students until the contest ends (#105).
-    #[serde(default)]
-    pub hide_verdict: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -419,94 +373,6 @@ pub struct CreateContestResponse {
     pub slug: String,
 }
 
-type ApiError = (StatusCode, Json<serde_json::Value>);
-
-/// Checks a contest's problem list and gives every problem its label and points.
-async fn build_problem_labels(
-    state: &AppState,
-    problem_ids: &[i64],
-    customizations: Option<&HashMap<i64, ProblemCustomizationInput>>,
-) -> Result<Vec<(i64, String, i32)>, ApiError> {
-    if problem_ids.is_empty() {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "NO_PROBLEMS",
-            "A contest needs at least one problem.",
-        ));
-    }
-    let mut seen_ids = std::collections::HashSet::new();
-    if !problem_ids.iter().all(|id| seen_ids.insert(*id)) {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "DUPLICATE_PROBLEM",
-            "Each problem can appear only once in a contest.",
-        ));
-    }
-    for pid in problem_ids {
-        match state.load_problem_by_id(*pid).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(contest_error(
-                    StatusCode::BAD_REQUEST,
-                    "UNKNOWN_PROBLEM",
-                    &format!("Problem {pid} does not exist."),
-                ));
-            }
-            Err(e) => {
-                return Err(contest_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e,
-                ));
-            }
-        }
-    }
-    if let Some(custom) = customizations {
-        if custom.values().any(|c| c.points <= 0) {
-            return Err(contest_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_POINTS",
-                "Problem points must be greater than 0.",
-            ));
-        }
-    }
-
-    let mut problems_with_labels = Vec::with_capacity(problem_ids.len());
-    for (idx, pid) in problem_ids.iter().enumerate() {
-        let cust = customizations.and_then(|m| m.get(pid));
-        let label = cust
-            .map(|c| c.label.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                let code = (b'A' + u8::try_from(idx % 26).unwrap_or(0)) as char;
-                code.to_string()
-            });
-        let pts = cust.map(|c| c.points).unwrap_or(100);
-        problems_with_labels.push((*pid, label, pts));
-    }
-    if problems_with_labels
-        .iter()
-        .any(|(_, label, _)| label.trim().chars().count() > MAX_PROBLEM_LABEL_CHARS)
-    {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_LABEL",
-            "Problem labels must be at most 10 characters.",
-        ));
-    }
-    let mut seen_labels = std::collections::HashSet::new();
-    if !problems_with_labels
-        .iter()
-        .all(|(_, label, _)| seen_labels.insert(label.trim().to_string()))
-    {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "DUPLICATE_LABEL",
-            "Problem labels must be unique.",
-        ));
-    }
-    Ok(problems_with_labels)
-}
 /// POST /api/v1/contests — create a new contest (Subadmin or Admin only).
 pub async fn create_contest(
     State(state): State<AppState>,
@@ -542,13 +408,6 @@ pub async fn create_contest(
                 "error_code": "INVALID_CONTEST_WINDOW",
                 "message": "end_time must be after start_time."
             })),
-        ));
-    }
-    if end_time <= Utc::now() {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "CONTEST_ALREADY_ENDED",
-            "end_time is already in the past.",
         ));
     }
 
@@ -601,19 +460,49 @@ pub async fn create_contest(
             "title must not be empty.",
         ));
     }
-    if payload.title.trim().chars().count() > MAX_CONTEST_TITLE_CHARS {
+    if payload.problem_ids.is_empty() {
         return Err(contest_error(
             StatusCode::BAD_REQUEST,
-            "INVALID_TITLE",
-            "title must be at most 255 characters.",
+            "NO_PROBLEMS",
+            "A contest needs at least one problem.",
         ));
     }
-    let problems_with_labels = build_problem_labels(
-        &state,
-        &payload.problem_ids,
-        payload.problem_customizations.as_ref(),
-    )
-    .await?;
+    let mut seen_ids = std::collections::HashSet::new();
+    if !payload.problem_ids.iter().all(|id| seen_ids.insert(*id)) {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "DUPLICATE_PROBLEM",
+            "Each problem can appear only once in a contest.",
+        ));
+    }
+    for pid in &payload.problem_ids {
+        match state.load_problem_by_id(*pid).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(contest_error(
+                    StatusCode::BAD_REQUEST,
+                    "UNKNOWN_PROBLEM",
+                    &format!("Problem {pid} does not exist."),
+                ));
+            }
+            Err(e) => {
+                return Err(contest_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DATABASE_ERROR",
+                    &e,
+                ));
+            }
+        }
+    }
+    if let Some(custom) = payload.problem_customizations.as_ref() {
+        if custom.values().any(|c| c.points <= 0) {
+            return Err(contest_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_POINTS",
+                "Problem points must be greater than 0.",
+            ));
+        }
+    }
 
     let has_password = payload
         .access_password
@@ -633,7 +522,23 @@ pub async fn create_contest(
     }
     let class_id = match class_code {
         None => None,
-        Some(code) => Some(class_id_for_organizer(&state, code, &subadmin.0).await?),
+        Some(code) => {
+            let found = if let Some(ref db) = state.db {
+                db.get_class_id_by_code(code).await.map_err(|e| {
+                    contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
+                })?
+            } else {
+                let classes = crate::state::read_lock(&state.classes);
+                classes.iter().find(|c| c.code == code).map(|c| c.id)
+            };
+            Some(found.ok_or_else(|| {
+                contest_error(
+                    StatusCode::BAD_REQUEST,
+                    "CLASS_NOT_FOUND",
+                    &format!("Class '{code}' does not exist."),
+                )
+            })?)
+        }
     };
 
     let access_password_hash = match payload
@@ -650,6 +555,34 @@ pub async fn create_contest(
         })?),
         None => None,
     };
+
+    let mut problems_with_labels = Vec::with_capacity(payload.problem_ids.len());
+    for (idx, pid) in payload.problem_ids.iter().enumerate() {
+        let cust = payload
+            .problem_customizations
+            .as_ref()
+            .and_then(|m| m.get(pid));
+        let label = cust
+            .map(|c| c.label.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                let code = (b'A' + u8::try_from(idx % 26).unwrap_or(0)) as char;
+                code.to_string()
+            });
+        let pts = cust.map(|c| c.points).unwrap_or(100);
+        problems_with_labels.push((*pid, label, pts));
+    }
+    let mut seen_labels = std::collections::HashSet::new();
+    if !problems_with_labels
+        .iter()
+        .all(|(_, label, _)| seen_labels.insert(label.trim().to_string()))
+    {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "DUPLICATE_LABEL",
+            "Problem labels must be unique.",
+        ));
+    }
 
     let penalty_minutes = payload.penalty_minutes.unwrap_or(20).max(0);
     let dialects = if payload.allowed_dialects.is_empty() {
@@ -675,7 +608,6 @@ pub async fn create_contest(
             subadmin.0.id,
             class_id,
             payload.enable_plagiarism_detection,
-            payload.hide_verdict,
             &problems_with_labels,
         )
         .await
@@ -725,8 +657,6 @@ pub async fn create_contest(
                 is_published: true,
                 created_by: subadmin.0.id,
                 created_at: Utc::now(),
-                enable_plagiarism_detection: payload.enable_plagiarism_detection,
-                hide_verdict: payload.hide_verdict,
             },
         );
         let probs_map = crate::state::read_lock(&state.problems);
@@ -771,30 +701,20 @@ pub async fn join_contest(
 ) -> Result<Json<JoinContestResponse>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
 
-    if !can_view_contest(&contest, Some(&auth_user)) {
-        return Err(contest_error(
-            StatusCode::NOT_FOUND,
-            "CONTEST_NOT_FOUND",
-            &format!("Contest '{slug}' not found."),
-        ));
-    }
-
     let bypass_pw = auth_user.role.is_admin()
         || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
     if !bypass_pw {
         if let Some(ref hash) = contest.access_password_hash {
-            // The password is trimmed when the contest is created, so trim it here too.
             let provided = payload
                 .as_ref()
                 .and_then(|p| p.0.access_password.as_deref())
-                .unwrap_or("")
-                .trim();
+                .unwrap_or("");
             if provided.is_empty() || !verify_password(provided, hash) {
                 return Err((
                     StatusCode::FORBIDDEN,
                     Json(serde_json::json!({
                         "error_code": "INVALID_CONTEST_PASSWORD",
-                        "message": "Mật khẩu kỳ thi không đúng hoặc còn trống."
+                        "message": "Invalid or missing contest access password."
                     })),
                 ));
             }
@@ -860,30 +780,6 @@ async fn verify_contest_access(
         return Ok(());
     }
 
-    // A hidden (deleted) contest only exists for its organizer.
-    if !contest.is_published {
-        return Err(AuthError {
-            status: StatusCode::NOT_FOUND,
-            code: "CONTEST_NOT_FOUND",
-            message: "Contest not found.".to_string(),
-        });
-    }
-
-    // Once the contest is over its scoreboard is open to every signed-in user, like its
-    // problems. A contest of a class stays with the class.
-    if now >= contest.end_time {
-        let open = match (contest.class_id, state.db.as_ref()) {
-            (None, _) | (Some(_), None) => true,
-            (Some(class_id), Some(db)) => db
-                .is_class_member_or_instructor(class_id, user.id)
-                .await
-                .unwrap_or(false),
-        };
-        if open {
-            return Ok(());
-        }
-    }
-
     let is_joined = if let Some(ref db) = state.db {
         db.is_contest_participant(contest.id, user.id)
             .await
@@ -940,65 +836,8 @@ pub async fn get_contest_problems(
 pub struct StandingsResponse {
     pub contest_slug: String,
     pub is_frozen: bool,
-    /// The contest hides results until it ends and the viewer is not an organizer (#105).
-    pub is_hidden: bool,
     pub is_god_view: bool,
     pub standings: Vec<ContestStandingRecord>,
-}
-
-/// Sets `is_first_to_solve` on the quickest accepted cell of each problem. Rows that solved it
-/// at the same second all count as the fastest.
-fn mark_fastest_solves(rule: ScoringRule, rows: &mut [ContestStandingRecord]) {
-    if rule != ScoringRule::Icpc {
-        return;
-    }
-    let mut fastest: HashMap<String, i64> = HashMap::new();
-    for row in rows.iter() {
-        for (label, cell) in &row.problem_breakdown {
-            if cell.status == "accepted" {
-                if let Some(sec) = cell.solved_time_sec {
-                    fastest
-                        .entry(label.clone())
-                        .and_modify(|best| *best = (*best).min(sec))
-                        .or_insert(sec);
-                }
-            }
-        }
-    }
-    for row in rows.iter_mut() {
-        for (label, cell) in &mut row.problem_breakdown {
-            cell.is_first_to_solve = if cell.status == "accepted"
-                && cell.solved_time_sec.is_some()
-                && cell.solved_time_sec == fastest.get(label).copied()
-            {
-                Some(true)
-            } else {
-                None
-            };
-        }
-    }
-}
-
-/// True when `viewer` must not see the scoreboard yet: the contest hides verdicts, it has not
-/// ended and the viewer is neither its teacher nor an admin (#105).
-pub(crate) fn standings_hidden_from(
-    contest: &ContestRecord,
-    viewer: &AuthUser,
-    now: DateTime<Utc>,
-) -> bool {
-    contest.hide_verdict && now < contest.end_time && !is_contest_organizer(contest, viewer)
-}
-
-/// True when verdicts of `contest` are hidden from `viewer` right now (#105). The same rule
-/// as the scoreboard: nobody but the teacher and admins sees results before the end.
-pub(crate) fn verdicts_hidden_from(
-    contest: &ContestRecord,
-    viewer: Option<&AuthUser>,
-    now: DateTime<Utc>,
-) -> bool {
-    contest.hide_verdict
-        && now < contest.end_time
-        && !viewer.is_some_and(|u| is_contest_organizer(contest, u))
 }
 
 async fn compute_standings_for_viewer(
@@ -1014,11 +853,6 @@ async fn compute_standings_for_viewer(
     let is_god_view = auth_user.role.is_admin()
         || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
 
-    // A contest that hides verdicts also hides the scoreboard from students until it ends (#105).
-    if standings_hidden_from(contest, auth_user, now) {
-        return Ok(Vec::new());
-    }
-
     let raw_standings = if let Some(ref db) = state.db {
         db.get_contest_standings(contest.id).await?
     } else {
@@ -1033,17 +867,10 @@ async fn compute_standings_for_viewer(
     let mut raw_standings = raw_standings;
     raw_standings.retain(|row| row.user_id != contest.created_by);
 
-    // Mark the fastest correct answer of every problem (ICPC). Done on the full rows, so a
-    // result hidden by the freeze is never marked for a student who cannot see it.
-    mark_fastest_solves(contest.rule_type, &mut raw_standings);
-
     let final_standings = if is_in_freeze && !is_god_view {
         let mut masked = raw_standings;
         for row in &mut masked {
-            // During the freeze a student still sees their own results; only the others are hidden.
-            if row.user_id != auth_user.id {
-                crate::scoring::mask_frozen_row(contest.rule_type, row);
-            }
+            crate::scoring::mask_frozen_row(contest.rule_type, row);
         }
         crate::scoring::sort_and_rank(&mut masked);
         masked
@@ -1095,7 +922,6 @@ pub async fn get_contest_standings(
     Ok(Json(StandingsResponse {
         contest_slug: slug,
         is_frozen: is_in_freeze,
-        is_hidden: standings_hidden_from(&contest, &auth_user, now),
         is_god_view,
         standings: final_standings,
     }))
@@ -1126,57 +952,19 @@ pub async fn stream_contest_standings(
         .unwrap_or_default();
 
     let mut rx = state.event_broadcaster.subscribe();
-    let contest_id = contest.id;
+    let contest_clone = contest.clone();
     let auth_user_clone = auth_user.clone();
     let state_clone = state.clone();
-    let fallback_contest = contest.clone();
 
     let stream = async_stream::stream! {
-        let mut last_json = serde_json::to_string(&initial_standings).unwrap_or_default();
-        yield Ok(Event::default().data(last_json.clone()));
+        let initial_json = serde_json::to_string(&initial_standings).unwrap_or_default();
+        yield Ok(Event::default().data(initial_json));
 
-        // Besides finished submissions, re-check on a timer: the contest itself can change
-        // (extended, freeze moved) or reach its end without any new submission.
-        let mut poll = tokio::time::interval(standings_poll_interval());
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        poll.tick().await; // the first tick fires at once
-        // At most one refresh every STANDINGS_REFRESH_GAP: a burst of results is merged into one.
-        let mut last_refresh: Option<tokio::time::Instant> = None;
-        loop {
-            tokio::select! {
-                received = rx.recv() => {
-                    let relevant = match received {
-                        // When a submission finishes evaluation, the standings of its contest change.
-                        Ok(event) => event.verdict.is_final() && event.contest_id == Some(contest_id),
-                        // Missed some events: refresh to be safe.
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    };
-                    if !relevant {
-                        continue;
-                    }
-                    if let Some(last) = last_refresh {
-                        let elapsed = last.elapsed();
-                        if elapsed < STANDINGS_REFRESH_GAP {
-                            tokio::time::sleep(STANDINGS_REFRESH_GAP - elapsed).await;
-                        }
-                    }
-                    // Everything that arrived meanwhile is covered by the refresh below.
-                    while rx.try_recv().is_ok() {}
-                }
-                _ = poll.tick() => {}
-            }
-            last_refresh = Some(tokio::time::Instant::now());
-            // Reload the contest every time: its times may have been edited (e.g. a longer freeze).
-            let current = match load_contest_by_id(&state_clone, contest_id).await {
-                Ok(Some(c)) => c,
-                _ => fallback_contest.clone(),
-            };
-            if let Ok(updated) = compute_standings_for_viewer(&state_clone, &current, &auth_user_clone).await {
-                let json = serde_json::to_string(&updated).unwrap_or_default();
-                // Nothing changed (the usual outcome of a timer tick): stay quiet.
-                if json != last_json {
-                    last_json = json.clone();
+        while let Ok(event) = rx.recv().await {
+            // When a submission finishes evaluation, broadcast updated standings
+            if event.verdict.is_final() && event.contest_id == Some(contest_clone.id) {
+                if let Ok(updated) = compute_standings_for_viewer(&state_clone, &contest_clone, &auth_user_clone).await {
+                    let json = serde_json::to_string(&updated).unwrap_or_default();
                     yield Ok(Event::default().data(json));
                 }
             }
@@ -1186,23 +974,13 @@ pub async fn stream_contest_standings(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
-/// GET /api/v1/subadmin/contests/:slug/plagiarism — groups of near-identical submissions.
+/// GET /api/v1/subadmin/contests/:slug/plagiarism — groups of near-identical su    bmissions.
 pub async fn get_plagiarism_report(
     State(state): State<AppState>,
-    subadmin: SubadminUser,
+    _subadmin: SubadminUser,
     Path(slug): Path<String>,
 ) -> Result<Json<PlagiarismReportDto>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
-    // Only the teacher who made the contest (or an admin) reads the report: it shows students' code.
-    require_contest_organizer(&contest, &subadmin.0)?;
-
-    if !contest.enable_plagiarism_detection {
-        return Err(contest_error(
-            StatusCode::FORBIDDEN,
-            "PLAGIARISM_DISABLED",
-            "Similar-submissions detection is turned off for this contest.",
-        ));
-    }
 
     let (submissions, student_codes): (Vec<SubmissionRecord>, HashMap<i64, Option<String>>) =
         if let Some(ref db) = state.db {
@@ -1250,386 +1028,4 @@ pub async fn get_plagiarism_report(
         &student_codes,
         &references,
     )))
-}
-
-// ---------------------------------------------------------------------------
-// Editing and deleting contests (#73)
-// ---------------------------------------------------------------------------
-
-/// Whether a contest may be seen by `viewer`. Hidden contests (deleted after
-/// they already had submissions) are only visible to their organizer.
-pub(crate) fn can_view_contest(contest: &ContestRecord, viewer: Option<&AuthUser>) -> bool {
-    contest.is_published || viewer.is_some_and(|u| is_contest_organizer(contest, u))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateContestRequest {
-    pub title: Option<String>,
-    pub description_md: Option<String>,
-    pub rule_type: Option<ScoringRule>,
-    pub allowed_dialects: Option<Vec<Dialect>>,
-    pub start_time: Option<String>,
-    pub end_time: Option<String>,
-    /// An empty string removes the freeze.
-    pub freeze_time: Option<String>,
-    pub penalty_minutes: Option<i32>,
-    pub problem_ids: Option<Vec<i64>>,
-    pub problem_customizations: Option<HashMap<i64, ProblemCustomizationInput>>,
-    /// "public" | "password" | "classroom". Only before the contest starts.
-    pub privacy_mode: Option<String>,
-    pub access_password: Option<String>,
-    pub class_code: Option<String>,
-    pub enable_plagiarism_detection: Option<bool>,
-    /// Only before the contest starts (switching it mid-contest would leak or hide results).
-    pub hide_verdict: Option<bool>,
-}
-
-fn parse_time(raw: &str, code: &str, field: &str) -> Result<DateTime<Utc>, ApiError> {
-    DateTime::parse_from_rfc3339(raw.trim())
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|_| {
-            contest_error(
-                StatusCode::BAD_REQUEST,
-                code,
-                &format!("{field} must be a valid RFC3339 timestamp."),
-            )
-        })
-}
-
-fn require_contest_organizer(contest: &ContestRecord, user: &AuthUser) -> Result<(), ApiError> {
-    if is_contest_organizer(contest, user) {
-        Ok(())
-    } else {
-        Err(contest_error(
-            StatusCode::FORBIDDEN,
-            "NOT_CONTEST_OWNER",
-            "Only the contest creator or an admin can change this contest.",
-        ))
-    }
-}
-
-/// Finds the class `code` and checks that `user` may attach contests to it: the class's instructor or an admin.
-async fn class_id_for_organizer(
-    state: &AppState,
-    code: &str,
-    user: &AuthUser,
-) -> Result<i64, ApiError> {
-    let found = if let Some(ref db) = state.db {
-        db.get_class_id_and_instructor_by_code(code)
-            .await
-            .map_err(|e| contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e))?
-    } else {
-        let classes = crate::state::read_lock(&state.classes);
-        let instructors = crate::state::read_lock(&state.class_instructors);
-        classes
-            .iter()
-            .find(|c| c.code.eq_ignore_ascii_case(code))
-            .and_then(|c| instructors.get(&c.id).map(|inst_id| (c.id, *inst_id)))
-    };
-    let (class_id, instructor_id) = found.ok_or_else(|| {
-        contest_error(
-            StatusCode::BAD_REQUEST,
-            "CLASS_NOT_FOUND",
-            &format!("Không tìm thấy lớp '{code}'."),
-        )
-    })?;
-    if !user.role.is_admin() && instructor_id != user.id {
-        return Err(contest_error(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "Chỉ giảng viên phụ trách lớp này hoặc quản trị viên mới được gắn kỳ thi cho lớp.",
-        ));
-    }
-    Ok(class_id)
-}
-
-fn hash_contest_password(password: &str) -> Result<String, ApiError> {
-    hash_password(password.trim())
-        .map_err(|e| contest_error(StatusCode::INTERNAL_SERVER_ERROR, "HASHING_ERROR", &e))
-}
-
-/// PUT /api/v1/contests/:slug — change a contest (its creator or an admin).
-///
-/// Before the start everything but the slug can change. Once the contest has
-/// started only the safe parts can (title, rules text, end time, freeze,
-/// password, plagiarism report): the problem list, scoring rule and start time
-/// would make the scoreboard wrong. An ended contest is read-only.
-#[allow(clippy::too_many_lines)]
-pub async fn update_contest(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    Path(slug): Path<String>,
-    Json(payload): Json<UpdateContestRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut contest = find_contest_by_slug(&state, &slug).await?;
-    require_contest_organizer(&contest, &auth_user)?;
-
-    let now = Utc::now();
-    if now >= contest.end_time {
-        return Err(contest_error(
-            StatusCode::CONFLICT,
-            "CONTEST_ENDED_LOCKED",
-            "An ended contest can no longer be changed.",
-        ));
-    }
-    let started = now >= contest.start_time;
-    if started
-        && (payload.rule_type.is_some()
-            || payload.allowed_dialects.is_some()
-            || payload.start_time.is_some()
-            || payload.penalty_minutes.is_some()
-            || payload.problem_ids.is_some()
-            || payload.problem_customizations.is_some()
-            || payload.privacy_mode.is_some()
-            || payload.hide_verdict.is_some()
-            || payload.class_code.is_some())
-    {
-        return Err(contest_error(
-            StatusCode::CONFLICT,
-            "CONTEST_STARTED_LOCKED",
-            "Once a contest has started only its title, rules text, end time, freeze, password and plagiarism report can change.",
-        ));
-    }
-
-    if let Some(title) = payload.title.as_deref() {
-        let title = title.trim();
-        if title.is_empty() {
-            return Err(contest_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_TITLE",
-                "title must not be empty.",
-            ));
-        }
-        if title.chars().count() > MAX_CONTEST_TITLE_CHARS {
-            return Err(contest_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_TITLE",
-                "title must be at most 255 characters.",
-            ));
-        }
-        contest.title = title.to_string();
-    }
-    if let Some(description) = payload.description_md.as_deref() {
-        let description = description.trim();
-        contest.description_md = (!description.is_empty()).then(|| description.to_string());
-    }
-
-    if let Some(raw) = payload.start_time.as_deref() {
-        contest.start_time = parse_time(raw, "INVALID_START_TIME", "start_time")?;
-    }
-    if let Some(raw) = payload.end_time.as_deref() {
-        contest.end_time = parse_time(raw, "INVALID_END_TIME", "end_time")?;
-    }
-    if contest.end_time <= contest.start_time {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_CONTEST_WINDOW",
-            "end_time must be after start_time.",
-        ));
-    }
-    if contest.end_time <= now {
-        return Err(contest_error(
-            StatusCode::BAD_REQUEST,
-            "CONTEST_ALREADY_ENDED",
-            "end_time is already in the past.",
-        ));
-    }
-    if let Some(raw) = payload.freeze_time.as_deref() {
-        contest.freeze_time = if raw.trim().is_empty() {
-            None
-        } else {
-            Some(parse_time(raw, "INVALID_FREEZE_TIME", "freeze_time")?)
-        };
-    }
-    if let Some(freeze) = contest.freeze_time {
-        if freeze <= contest.start_time || freeze >= contest.end_time {
-            return Err(contest_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_FREEZE_TIME",
-                "freeze_time must be after start_time and before end_time.",
-            ));
-        }
-    }
-
-    if let Some(rule) = payload.rule_type {
-        contest.rule_type = rule;
-    }
-    if let Some(dialects) = payload.allowed_dialects.clone() {
-        contest.allowed_dialects = if dialects.is_empty() {
-            vec![Dialect::Mssql]
-        } else {
-            dialects
-        };
-    }
-    if let Some(penalty) = payload.penalty_minutes {
-        contest.penalty_minutes = penalty.max(0);
-    }
-    if let Some(flag) = payload.enable_plagiarism_detection {
-        contest.enable_plagiarism_detection = flag;
-    }
-    if let Some(flag) = payload.hide_verdict {
-        contest.hide_verdict = flag;
-    }
-
-    let new_password = payload
-        .access_password
-        .as_deref()
-        .map(str::trim)
-        .filter(|p| !p.is_empty());
-    match payload.privacy_mode.as_deref() {
-        None => {
-            if let Some(pw) = new_password {
-                if contest.access_password_hash.is_none() {
-                    return Err(contest_error(
-                        StatusCode::BAD_REQUEST,
-                        "INVALID_PRIVACY",
-                        "This contest has no password; choose the password option first.",
-                    ));
-                }
-                contest.access_password_hash = Some(hash_contest_password(pw)?);
-            }
-        }
-        Some("public") => {
-            contest.access_password_hash = None;
-            contest.class_id = None;
-        }
-        Some("password") => {
-            match new_password {
-                Some(pw) => contest.access_password_hash = Some(hash_contest_password(pw)?),
-                None if contest.access_password_hash.is_some() => {}
-                None => {
-                    return Err(contest_error(
-                        StatusCode::BAD_REQUEST,
-                        "INVALID_PRIVACY",
-                        "Enter a password for the contest.",
-                    ));
-                }
-            }
-            contest.class_id = None;
-        }
-        Some("classroom") => {
-            let code = payload
-                .class_code
-                .as_deref()
-                .map(str::trim)
-                .filter(|c| !c.is_empty())
-                .ok_or_else(|| {
-                    contest_error(
-                        StatusCode::BAD_REQUEST,
-                        "INVALID_PRIVACY",
-                        "Choose the class that may join.",
-                    )
-                })?;
-            contest.class_id = Some(class_id_for_organizer(&state, code, &auth_user).await?);
-            contest.access_password_hash = None;
-        }
-        Some(_) => {
-            return Err(contest_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_PRIVACY",
-                "privacy_mode must be public, password or classroom.",
-            ));
-        }
-    }
-
-    let problems = match payload.problem_ids.as_deref() {
-        Some(ids) => {
-            Some(build_problem_labels(&state, ids, payload.problem_customizations.as_ref()).await?)
-        }
-        None => None,
-    };
-
-    if let Some(ref db) = state.db {
-        db.update_contest(&contest, problems.as_deref())
-            .await
-            .map_err(|e| {
-                contest_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "CONTEST_UPDATE_FAILED",
-                    &e,
-                )
-            })?;
-    } else {
-        let contest_id = contest.id;
-        crate::state::write_lock(&state.contests).insert(contest.slug.clone(), contest);
-        if let Some(list) = problems {
-            let tuples = {
-                let probs_map = crate::state::read_lock(&state.problems);
-                list.into_iter()
-                    .filter_map(|(pid, label, pts)| {
-                        probs_map
-                            .values()
-                            .find(|p| p.id == pid)
-                            .map(|p| (pid, label, p.title.clone(), p.slug.clone(), pts))
-                    })
-                    .collect()
-            };
-            crate::state::write_lock(&state.contest_problems).insert(contest_id, tuples);
-        }
-    }
-
-    Ok(Json(serde_json::json!({ "slug": slug })))
-}
-
-/// DELETE /api/v1/contests/:slug — remove a contest (its creator or an admin).
-///
-/// A contest nobody has submitted to is deleted. One that already has
-/// submissions is only hidden, so students keep their history.
-pub async fn delete_contest(
-    State(state): State<AppState>,
-    auth_user: AuthUser,
-    Path(slug): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let contest = find_contest_by_slug(&state, &slug).await?;
-    require_contest_organizer(&contest, &auth_user)?;
-
-    let submission_count = if let Some(ref db) = state.db {
-        db.contest_submission_count(contest.id)
-            .await
-            .map_err(|e| contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e))?
-    } else {
-        let subs = crate::state::read_lock(&state.submissions);
-        i64::try_from(
-            subs.iter()
-                .filter(|s| s.contest_id == Some(contest.id))
-                .count(),
-        )
-        .unwrap_or(i64::MAX)
-    };
-
-    let action = if submission_count == 0 {
-        if let Some(ref db) = state.db {
-            db.delete_contest(contest.id).await.map_err(|e| {
-                contest_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "CONTEST_DELETE_FAILED",
-                    &e,
-                )
-            })?;
-        } else {
-            crate::state::write_lock(&state.contests).remove(&contest.slug);
-            crate::state::write_lock(&state.contest_problems).remove(&contest.id);
-            crate::state::write_lock(&state.contest_standings).remove(&contest.slug);
-            crate::state::write_lock(&state.contest_participants)
-                .retain(|(cid, _)| *cid != contest.id);
-        }
-        "deleted"
-    } else {
-        if let Some(ref db) = state.db {
-            db.set_contest_published(contest.id, false)
-                .await
-                .map_err(|e| {
-                    contest_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "CONTEST_DELETE_FAILED",
-                        &e,
-                    )
-                })?;
-        } else if let Some(c) = crate::state::write_lock(&state.contests).get_mut(&contest.slug) {
-            c.is_published = false;
-        }
-        "hidden"
-    };
-
-    Ok(Json(serde_json::json!({ "action": action })))
 }

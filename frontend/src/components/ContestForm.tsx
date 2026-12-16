@@ -445,7 +445,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
           </div>
           {hideVerdict && (
             <p className="muted small" style={{ margin: '.25rem 0 0' }}>
-              Sinh viên chỉ thấy "đã nộp", không thấy đúng hay sai, và không xem được bảng xếp hạng cho đến khi hết giờ. Chạy thử không hiện đúng/sai. Chỉ tính lần nộp cuối cùng của mỗi bài. Không đổi được sau khi kỳ thi bắt đầu.
+              Sinh viên chỉ thấy đã nộp, không thấy đúng hay sai, và không xem được bảng xếp hạng cho đến khi hết giờ. Chạy thử không hiện đúng/sai. Chỉ tính lần nộp cuối cùng của mỗi bài. Không đổi được sau khi kỳ thi bắt đầu.
             </p>
           )}
         </div></div>
