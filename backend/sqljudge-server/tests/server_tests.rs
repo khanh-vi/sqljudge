@@ -5045,6 +5045,7 @@ async fn live_scoreboard_stays_frozen_when_the_contest_is_extended() {
     tokio::time::sleep(std::time::Duration::from_millis(1700)).await;
     let _ = state.event_broadcaster.send(SubmissionEvent {
         submission_id: 1,
+        result_hidden: false,
         contest_id: Some(contest_id),
         verdict: fulgor_core::Verdict::Accepted,
         current_dataset: 1,
@@ -5145,4 +5146,378 @@ async fn scoreboard_stream_does_not_accept_a_token_in_the_url() {
         .await
         .unwrap();
     assert_eq!(in_url.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// #105: a contest that hides verdicts shows its students only "submitted" and no scoreboard
+/// until it ends; the teacher and admins still see everything.
+#[tokio::test]
+async fn contest_that_hides_verdicts_shows_students_only_submitted_until_it_ends() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let student = create_jwt(880, "blind_student", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("blind-contest");
+    payload["hide_verdict"] = serde_json::json!(true);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    let contest_id = json["contestId"].as_i64().unwrap();
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/blind-contest/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    state
+        .submissions
+        .write()
+        .unwrap()
+        .push(contest_submission_record(
+            8801,
+            880,
+            "blind_student",
+            contest_id,
+        ));
+
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/blind-contest",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(json["hide_verdict"], true);
+    let pending = serde_json::to_value(fulgor_core::Verdict::Pending).unwrap();
+    let accepted = serde_json::to_value(fulgor_core::Verdict::Accepted).unwrap();
+
+    // The author sees that it was submitted, but not whether it was right.
+    let (status, json) = send_json(&app, "GET", "/api/v1/submissions/8801", &student, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["result_hidden"], true);
+    assert_eq!(json["verdict"], pending);
+    assert_eq!(json["score"], 0);
+    assert_eq!(json["passed_test_count"], 0);
+    let (_, list) = send_json(
+        &app,
+        "GET",
+        "/api/v1/submissions?mine=true&limit=50",
+        &student,
+        None,
+    )
+    .await;
+    let mine = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == 8801)
+        .unwrap();
+    assert_eq!(mine["result_hidden"], true);
+    assert_eq!(mine["verdict"], pending);
+
+    // The grading stream says only "submitted", never the verdict.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/submissions/8801/stream")
+                .header(header::AUTHORIZATION, format!("Bearer {student}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    let event = next_event(&mut body).await;
+    assert!(event.contains("\"result_hidden\":true"), "{event}");
+    assert!(!event.contains(&accepted.to_string()), "{event}");
+
+    // The teacher and admins see the real result.
+    for token in [&teacher, &admin] {
+        let (_, json) = send_json(&app, "GET", "/api/v1/submissions/8801", token, None).await;
+        assert_eq!(json["result_hidden"], false);
+        assert_eq!(json["verdict"], accepted);
+        assert_eq!(json["score"], 100);
+    }
+
+    // The scoreboard is hidden from the student, not from the teacher.
+    let (status, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/blind-contest/standings",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["is_hidden"], true);
+    assert!(json["standings"].as_array().unwrap().is_empty());
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/blind-contest/standings",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(json["is_hidden"], false);
+
+    // The setting cannot be switched once the contest has started.
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        "/api/v1/contests/blind-contest",
+        &teacher,
+        Some(serde_json::json!({ "hide_verdict": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert_eq!(json["error_code"], "CONTEST_STARTED_LOCKED");
+
+    // Once the contest ends, everything becomes visible.
+    state
+        .contests
+        .write()
+        .unwrap()
+        .get_mut("blind-contest")
+        .unwrap()
+        .end_time = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let (_, json) = send_json(&app, "GET", "/api/v1/submissions/8801", &student, None).await;
+    assert_eq!(json["result_hidden"], false);
+    assert_eq!(json["verdict"], accepted);
+    assert_eq!(json["score"], 100);
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/blind-contest/standings",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(json["is_hidden"], false);
+}
+
+/// #105: a normal contest and the practice page behave exactly as before.
+#[tokio::test]
+async fn contest_without_hidden_verdicts_keeps_showing_results() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(881, "open_student", UserRole::Member).unwrap();
+    let contest_id = create_contest_at(&app, &teacher, "open-contest", -1, 2, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/open-contest/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    state
+        .submissions
+        .write()
+        .unwrap()
+        .push(contest_submission_record(
+            8811,
+            881,
+            "open_student",
+            contest_id,
+        ));
+    let (_, json) = send_json(&app, "GET", "/api/v1/submissions/8811", &student, None).await;
+    assert_eq!(json["result_hidden"], false);
+    assert_eq!(
+        json["verdict"],
+        serde_json::to_value(fulgor_core::Verdict::Accepted).unwrap()
+    );
+    let (_, json) = send_json(
+        &app,
+        "GET",
+        "/api/v1/contests/open-contest/standings",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(json["is_hidden"], false);
+}
+
+/// #105: while results are hidden, the problem API answers a right and a wrong submission the
+/// same way, and the public counters move only once the contest is over.
+#[tokio::test]
+async fn hidden_contest_problem_gives_nothing_away_until_it_ends() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let right = create_jwt(881, "right_student", UserRole::Member).unwrap();
+    let wrong = create_jwt(882, "wrong_student", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("quiet-contest");
+    payload["hide_verdict"] = serde_json::json!(true);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    let contest_id = json["contestId"].as_i64().unwrap();
+    for token in [&right, &wrong] {
+        let (status, _) = send_json(
+            &app,
+            "POST",
+            "/api/v1/contests/quiet-contest/join",
+            token,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let slug = {
+        let mut problems = state.problems.write().unwrap();
+        let problem = problems.values_mut().find(|p| p.id == 1).unwrap();
+        problem.editorial_md = Some("the answer".to_string());
+        problem.slug.clone()
+    };
+    let url = format!("/api/v1/problems/{slug}");
+    let (_, before) = send_json(&app, "GET", &url, &teacher, None).await;
+    let accepted_before = before["accepted_count"].as_i64().unwrap();
+
+    let good = contest_submission_record(8811, 881, "right_student", contest_id);
+    let mut bad = contest_submission_record(8821, 882, "wrong_student", contest_id);
+    bad.verdict = fulgor_core::Verdict::WrongAnswer;
+    bad.score = 0;
+    bad.passed_test_count = 0;
+    state.submissions.write().unwrap().extend([good, bad]);
+    state.count_graded_in_memory(8811);
+    state.count_graded_in_memory(8821);
+    state.release_deferred_counters().await.unwrap();
+
+    let (_, seen_right) = send_json(&app, "GET", &url, &right, None).await;
+    let (_, seen_wrong) = send_json(&app, "GET", &url, &wrong, None).await;
+    assert_eq!(seen_right, seen_wrong);
+    assert!(seen_right.get("is_solved").is_none(), "{seen_right}");
+    assert!(seen_right.get("editorial_md").is_none(), "{seen_right}");
+    assert_eq!(seen_right["is_attempted"], true);
+    assert_eq!(seen_right["accepted_count"], accepted_before);
+    let (_, list) = send_json(&app, "GET", "/api/v1/problems", &right, None).await;
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == 1)
+        .unwrap();
+    assert!(row.get("is_solved").is_none(), "{row}");
+
+    // The teacher still gets the editorial.
+    let (_, json) = send_json(&app, "GET", &url, &teacher, None).await;
+    assert_eq!(json["editorial_md"], "the answer");
+
+    state
+        .contests
+        .write()
+        .unwrap()
+        .get_mut("quiet-contest")
+        .unwrap()
+        .end_time = chrono::Utc::now() - chrono::Duration::minutes(1);
+    state.release_deferred_counters().await.unwrap();
+    state.release_deferred_counters().await.unwrap();
+    let (_, seen_right) = send_json(&app, "GET", &url, &right, None).await;
+    let (_, seen_wrong) = send_json(&app, "GET", &url, &wrong, None).await;
+    assert_eq!(seen_right["is_solved"], true);
+    assert_eq!(seen_right["editorial_md"], "the answer");
+    assert_eq!(seen_wrong["is_solved"], false);
+    assert_eq!(seen_right["accepted_count"], accepted_before + 1);
+}
+
+/// #105: while a hidden-result exam runs, its problems cannot be run or submitted outside it by
+/// anyone but the organizer, registered or not, or the practice page would give the answer away.
+#[tokio::test]
+async fn exam_problems_are_locked_for_practice_until_the_exam_ends() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let sitting = create_jwt(883, "sitting_student", UserRole::Member).unwrap();
+    let outsider = create_jwt(884, "outside_student", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("locked-contest");
+    payload["hide_verdict"] = serde_json::json!(true);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    let contest_id = json["contestId"].as_i64().unwrap();
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/locked-contest/join",
+        &sitting,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let slug = state
+        .problems
+        .read()
+        .unwrap()
+        .values()
+        .find(|p| p.id == 1)
+        .unwrap()
+        .slug
+        .clone();
+    let run_url = format!("/api/v1/problems/{slug}/run");
+    let body = |contest: Option<i64>| {
+        serde_json::json!({
+            "problem_id": 1,
+            "contest_id": contest,
+            "dialect": "sqlite",
+            "source_code": "SELECT 1"
+        })
+    };
+
+    // Practice, and naming a contest the exam is not, are both refused.
+    for contest in [None, Some(contest_id + 1000)] {
+        let (status, json) = send_json(&app, "POST", &run_url, &sitting, Some(body(contest))).await;
+        assert_eq!(
+            json["error_code"], "PROBLEM_LOCKED_FOR_EXAM",
+            "{status} {json}"
+        );
+    }
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/submissions",
+        &sitting,
+        Some(body(None)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM");
+
+    // Not registering is no way around it.
+    let (_, json) = send_json(&app, "POST", &run_url, &outsider, Some(body(None))).await;
+    assert_eq!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM", "{json}");
+    let (_, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/submissions",
+        &outsider,
+        Some(body(None)),
+    )
+    .await;
+    assert_eq!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM", "{json}");
+
+    // Inside the exam, and for the organizer, nothing is locked.
+    for (token, contest) in [(&sitting, Some(contest_id)), (&teacher, None)] {
+        let (_, json) = send_json(&app, "POST", &run_url, token, Some(body(contest))).await;
+        assert_ne!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM", "{json}");
+    }
+
+    state
+        .contests
+        .write()
+        .unwrap()
+        .get_mut("locked-contest")
+        .unwrap()
+        .end_time = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let (_, json) = send_json(&app, "POST", &run_url, &sitting, Some(body(None))).await;
+    assert_ne!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM", "{json}");
 }

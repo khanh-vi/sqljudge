@@ -92,7 +92,8 @@ export interface DataProvider {
 
   getSchemaMetadata(environmentSlug: string): Promise<SchemaMetadata | null>;
 
-  runQuery(slug: string, dialect: SqlDialect, sql: string): Promise<ResultSetDiff>;
+  /** `contestId`: chạy thử từ trong kỳ thi; kỳ thi ẩn kết quả thì server không trả đúng/sai. */
+  runQuery(slug: string, dialect: SqlDialect, sql: string, contestId?: number): Promise<ResultSetDiff>;
 
   submitQuery(
     problemId: number,
@@ -338,7 +339,7 @@ export class MockDataProvider implements DataProvider {
     return environmentsMap[environmentSlug] ?? quanLyGiaoVuSchema;
   }
 
-  async runQuery(_slug: string, _dialect: SqlDialect, sql: string): Promise<ResultSetDiff> {
+  async runQuery(_slug: string, _dialect: SqlDialect, sql: string, _contestId?: number): Promise<ResultSetDiff> {
     await sleep(350);
     return this.diffFor(sql);
   }
@@ -1338,6 +1339,7 @@ export class AxumApiDataProvider implements DataProvider {
       privacy_mode: raw.privacy_mode,
       is_joined: raw.is_joined,
       enable_plagiarism_detection: raw.enable_plagiarism_detection ?? true,
+      hide_verdict: raw.hide_verdict ?? false,
       can_manage: raw.can_manage,
       class_id: raw.class_id,
       requires_password: raw.requires_password,
@@ -1396,11 +1398,11 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
-  async runQuery(slug: string, dialect: SqlDialect, sql: string): Promise<ResultSetDiff> {
+  async runQuery(slug: string, dialect: SqlDialect, sql: string, contestId?: number): Promise<ResultSetDiff> {
     const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}/run`, {
       method: 'POST',
       headers: this.authHeaders(true),
-      body: JSON.stringify({ dialect, source_code: sql }),
+      body: JSON.stringify({ dialect, source_code: sql, contest_id: contestId }),
     });
     if (!res.ok) throw await this.extractError(res, 'Dry run failed');
     const data = (await res.json()) as {
@@ -1410,8 +1412,9 @@ export class AxumApiDataProvider implements DataProvider {
       actual_preview?: string[][];
       message?: string;
       diff?: ResultSetDiff;
+      result_hidden?: boolean;
     };
-    if (data.diff) return data.diff;
+    if (data.diff && !data.result_hidden) return data.diff;
 
     const previewRows = (data.actual_preview ?? []).map((row) =>
       row.map((cell) => (cell === 'NULL' ? null : cell))
@@ -1438,6 +1441,7 @@ export class AxumApiDataProvider implements DataProvider {
         extra_row_count: 0,
         hint_message: data.message,
       },
+      result_hidden: data.result_hidden || undefined,
     };
   }
 
@@ -1480,6 +1484,12 @@ export class AxumApiDataProvider implements DataProvider {
     };
     const deliver = (event: SubmissionProgressEvent) => {
       if (stopped) return;
+      // Kỳ thi ẩn kết quả: server chỉ báo "đã nộp", không có verdict để chờ.
+      if (event.result_hidden) {
+        onProgress(event);
+        stop();
+        return;
+      }
       if (event.verdict !== 'Pending' && event.verdict !== 'Judging' && event.score == null) {
         startPolling();
         return;
@@ -1504,6 +1514,7 @@ export class AxumApiDataProvider implements DataProvider {
             score: sub.score,
             diff: sub.diff_payload,
             message: sub.error_message,
+            result_hidden: sub.result_hidden,
           });
         }
       } catch {

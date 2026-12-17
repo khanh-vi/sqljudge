@@ -65,10 +65,10 @@ export default function SubmissionDetailPage() {
         <div>
           <h1>{sub.problem_title}</h1>
           <div className="meta" style={{ margin: 0 }}>
-            <Verdict value={sub.verdict} />
-            <span className="badge">{VERDICT_LABEL[sub.verdict]}</span>
+            <Verdict value={sub.verdict} hidden={sub.result_hidden} />
+            <span className="badge">{sub.result_hidden ? 'Đã nộp · kết quả được ẩn đến khi kỳ thi kết thúc' : VERDICT_LABEL[sub.verdict]}</span>
             <DialectBadge dialect={sub.dialect} />
-            <span className="badge badge-accent">{sub.score} điểm</span>
+            {!sub.result_hidden && <span className="badge badge-accent">{sub.score} điểm</span>}
             {sub.execution_time_ms != null && <span className="badge">{sub.execution_time_ms} ms</span>}
           </div>
         </div>

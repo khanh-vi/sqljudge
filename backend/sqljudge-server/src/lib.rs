@@ -8,6 +8,7 @@ pub mod diff_builder;
 pub mod er_grader;
 pub mod er_problems;
 pub mod errors;
+pub mod exam_visibility;
 pub mod fixtures;
 pub mod models;
 pub mod plagiarism;

@@ -34,6 +34,7 @@ import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
 import { ErProblemEditor } from '@/components/ErProblemEditor';
+import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
 function buildProblemToml(d: ProblemDraftInput): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -116,6 +117,7 @@ function ProblemEditorInner() {
   const [togglingVisibility, setTogglingVisibility] = React.useState(false);
   // fromVerify marks the verification verdict, so it can be cleared once the draft changes (#72).
   const [statusMsg, setStatusMsg] = React.useState<{ ok: boolean; text: React.ReactNode; fromVerify?: boolean } | null>(null);
+  const statusRef = useScrollIntoView<HTMLDivElement>(statusMsg);
   const [showToml, setShowToml] = React.useState(false);
 
   // Environment editor state
@@ -636,7 +638,7 @@ function ProblemEditorInner() {
           )}
 
           {statusMsg && (
-            <div className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
+            <div ref={statusRef} role="alert" className={`msg ${statusMsg.ok ? 'msg-success' : 'msg-error'}`}>
               {statusMsg.text}
             </div>
           )}

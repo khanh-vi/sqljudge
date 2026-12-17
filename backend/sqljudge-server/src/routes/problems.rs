@@ -7,10 +7,10 @@ use axum::{
     Json,
 };
 use fulgor_ast::verify_and_rewrite;
-use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, UserRole, VerificationOutput};
+use fulgor_core::{Dialect, ProblemMode, ResultSetDiff, UserRole, Verdict, VerificationOutput};
 use fulgor_judge::execute_sandbox;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::time::Instant;
 
@@ -81,6 +81,10 @@ fn gate_rejection_response(rej: GateRejection) -> Response {
 pub struct RunQueryRequest {
     pub dialect: String,
     pub source_code: String,
+    /// Set when the query is run from inside a contest: if that contest hides verdicts, the
+    /// answer carries the query's own result only, no verdict or diff (#105).
+    #[serde(default)]
+    pub contest_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +92,21 @@ pub struct DryRunResponse {
     #[serde(flatten)]
     pub output: VerificationOutput,
     pub diff: Option<ResultSetDiff>,
+    /// True when the contest hides verdicts: `verdict`, `matched` and `diff` say nothing (#105).
+    pub result_hidden: bool,
+}
+
+/// Removes everything from a dry run that tells whether the answer is right. Errors of running
+/// the query itself (syntax, runtime, limits) stay: they are not about correctness.
+fn conceal_dry_run(output: &mut VerificationOutput) {
+    output.matched = false;
+    if matches!(
+        output.verdict,
+        Verdict::Accepted | Verdict::WrongAnswer | Verdict::PartialAccepted
+    ) {
+        output.verdict = Verdict::Pending;
+        output.message = None;
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +124,7 @@ pub struct ProblemDetailDto {
     pub mode: ProblemMode,
     pub statement_md: String,
     pub hint_md: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub editorial_md: Option<String>,
     pub strict_order: bool,
     pub case_sensitive_cols: bool,
@@ -171,6 +191,16 @@ impl ProblemDetailDto {
         self
     }
 
+    /// During a hidden-result contest the problem carries neither the solved mark nor the
+    /// editorial: the fields are absent, whether the viewer's answer was right or not.
+    fn conceal_for_exam(mut self, hidden: &HashSet<i64>) -> Self {
+        if hidden.contains(&self.id) {
+            self.is_solved = None;
+            self.editorial_md = None;
+        }
+        self
+    }
+
     fn redact_editorial_for(mut self, viewer: Option<&AuthUser>) -> Self {
         let can_view_editorial = self.is_solved == Some(true)
             || viewer.is_some_and(|u| matches!(u.role, UserRole::Admin | UserRole::Subadmin));
@@ -178,6 +208,17 @@ impl ProblemDetailDto {
             self.editorial_md = None;
         }
         self
+    }
+}
+
+/// Problems to conceal from this viewer, see [`AppState::hidden_problem_ids`].
+async fn viewer_hidden_problems(
+    state: &AppState,
+    viewer: Option<&AuthUser>,
+) -> Result<HashSet<i64>, (StatusCode, Json<serde_json::Value>)> {
+    match viewer {
+        Some(user) => state.hidden_problem_ids(user).await.map_err(database_error),
+        None => Ok(HashSet::new()),
     }
 }
 
@@ -259,6 +300,7 @@ pub async fn list_problems(
     let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
     let env_names = state.environment_names().await.map_err(database_error)?;
+    let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
     let list: Vec<ProblemDetailDto> = records
         .iter()
         .map(|p| {
@@ -269,6 +311,7 @@ pub async fn list_problems(
                 .with_environment_name(&env_names)
                 .with_viewer_status(status.as_ref())
                 .redact_editorial_for(viewer.as_ref())
+                .conceal_for_exam(&hidden)
         })
         .collect();
     Ok(Json(list))
@@ -321,10 +364,12 @@ pub async fn get_problem(
     let is_bank =
         bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
+    let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
     Ok(Json(
         ProblemDetailDto::new(&problem, supported, is_bank)
             .with_viewer_status(status.as_ref())
-            .redact_editorial_for(viewer.as_ref()),
+            .redact_editorial_for(viewer.as_ref())
+            .conceal_for_exam(&hidden),
     ))
 }
 
@@ -516,6 +561,24 @@ pub async fn run_query(
             }),
         ));
     }
+    let locked = state
+        .locked_for_exam(&auth_user, problem_record.id, payload.contest_id)
+        .await
+        .map_err(|e| {
+            json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e }),
+            )
+        })?;
+    if locked {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error_code": "PROBLEM_LOCKED_FOR_EXAM",
+                "message": "Đề này đang nằm trong một kỳ thi đang diễn ra. Nếu bạn dự thi, hãy làm trong trang kỳ thi; luyện tập mở lại khi kỳ thi kết thúc."
+            }),
+        ));
+    }
     ensure_dialect_available(&state, &problem_record, dialect)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -645,20 +708,46 @@ pub async fn run_query(
         })?
     };
 
-    let diff = Some(build_result_set_diff(
-        &ds_name,
-        true,
-        &problem_spec,
-        &expected_cols,
-        &expected_preview,
-        expected_total_rows,
-        &output.actual_columns,
-        output.actual_preview.as_deref().unwrap_or(&[]),
-        output.actual_row_count,
-        output.verdict,
-    ));
+    // A contest that hides verdicts must not let a dry run reveal them (#105). A lookup that
+    // fails hides the result rather than leaking it.
+    let result_hidden = match payload.contest_id {
+        Some(contest_id) => {
+            match crate::routes::contests::load_contest_by_id(&state, contest_id).await {
+                Ok(Some(contest)) => crate::routes::contests::verdicts_hidden_from(
+                    &contest,
+                    Some(&auth_user),
+                    chrono::Utc::now(),
+                ),
+                Ok(None) => false,
+                Err(_) => true,
+            }
+        }
+        None => false,
+    };
+    let mut output = output;
+    let diff = if result_hidden {
+        conceal_dry_run(&mut output);
+        None
+    } else {
+        Some(build_result_set_diff(
+            &ds_name,
+            true,
+            &problem_spec,
+            &expected_cols,
+            &expected_preview,
+            expected_total_rows,
+            &output.actual_columns,
+            output.actual_preview.as_deref().unwrap_or(&[]),
+            output.actual_row_count,
+            output.verdict,
+        ))
+    };
 
-    Ok(Json(DryRunResponse { output, diff }))
+    Ok(Json(DryRunResponse {
+        output,
+        diff,
+        result_hidden,
+    }))
 }
 
 /// POST /api/v1/admin/sandboxes/:slug/run — internal Azure SQL dry run.
@@ -814,7 +903,11 @@ pub async fn run_mssql_query(
         output.verdict,
     ));
 
-    Ok(Json(DryRunResponse { output, diff }))
+    Ok(Json(DryRunResponse {
+        output,
+        diff,
+        result_hidden: false,
+    }))
 }
 
 #[cfg(test)]
@@ -861,5 +954,27 @@ mod tests {
         assert_eq!(json["error_code"], "SANDBOX_WAIT_TIMEOUT");
         assert_eq!(json["waited_ms"], 30_000);
         assert_eq!(json["retry_after_secs"], 6);
+    }
+}
+
+#[cfg(test)]
+mod conceal_tests {
+    use super::conceal_dry_run;
+    use fulgor_core::{Verdict, VerificationOutput};
+
+    #[test]
+    fn dry_run_in_a_hidden_verdict_contest_does_not_say_right_or_wrong() {
+        for mut output in [
+            VerificationOutput::accepted(2, vec!["a".into()], None, 3),
+            VerificationOutput::wrong_answer(2, vec!["a".into()], None, 3, Some("Sai cột".into())),
+        ] {
+            conceal_dry_run(&mut output);
+            assert_eq!(output.verdict, Verdict::Pending);
+            assert!(!output.matched);
+            assert!(output.message.is_none());
+            // The student's own result rows stay.
+            assert_eq!(output.actual_row_count, 2);
+            assert_eq!(output.actual_columns, vec!["a".to_string()]);
+        }
     }
 }

@@ -51,6 +51,8 @@ pub struct ContestListDto {
     /// Class whose students may join (classroom contests only).
     pub class_id: Option<i64>,
     pub enable_plagiarism_detection: bool,
+    /// Verdicts, scores and the scoreboard stay hidden from students until the contest ends.
+    pub hide_verdict: bool,
     /// True when the viewer is the creator or an admin: they may edit or delete it.
     pub can_manage: bool,
     pub problems: Vec<ContestProblemDto>,
@@ -268,6 +270,7 @@ pub async fn list_contests(
             requires_password: c.access_password_hash.is_some(),
             class_id: c.class_id,
             enable_plagiarism_detection: c.enable_plagiarism_detection,
+            hide_verdict: c.hide_verdict,
             can_manage,
             problems,
         });
@@ -372,6 +375,7 @@ pub async fn get_contest(
         requires_password: contest.access_password_hash.is_some(),
         class_id: contest.class_id,
         enable_plagiarism_detection: contest.enable_plagiarism_detection,
+        hide_verdict: contest.hide_verdict,
         can_manage,
         problems,
     }))
@@ -403,6 +407,9 @@ pub struct CreateContestRequest {
     /// Whether the teacher can open the similar-submissions report (default on).
     #[serde(default = "crate::models::default_true")]
     pub enable_plagiarism_detection: bool,
+    /// Hide verdicts, scores and the scoreboard from students until the contest ends (#105).
+    #[serde(default)]
+    pub hide_verdict: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -668,6 +675,7 @@ pub async fn create_contest(
             subadmin.0.id,
             class_id,
             payload.enable_plagiarism_detection,
+            payload.hide_verdict,
             &problems_with_labels,
         )
         .await
@@ -718,6 +726,7 @@ pub async fn create_contest(
                 created_by: subadmin.0.id,
                 created_at: Utc::now(),
                 enable_plagiarism_detection: payload.enable_plagiarism_detection,
+                hide_verdict: payload.hide_verdict,
             },
         );
         let probs_map = crate::state::read_lock(&state.problems);
@@ -929,6 +938,8 @@ pub async fn get_contest_problems(
 pub struct StandingsResponse {
     pub contest_slug: String,
     pub is_frozen: bool,
+    /// The contest hides results until it ends and the viewer is not an organizer (#105).
+    pub is_hidden: bool,
     pub is_god_view: bool,
     pub standings: Vec<ContestStandingRecord>,
 }
@@ -966,6 +977,28 @@ fn mark_fastest_solves(rule: ScoringRule, rows: &mut [ContestStandingRecord]) {
     }
 }
 
+/// True when `viewer` must not see the scoreboard yet: the contest hides verdicts, it has not
+/// ended and the viewer is neither its teacher nor an admin (#105).
+pub(crate) fn standings_hidden_from(
+    contest: &ContestRecord,
+    viewer: &AuthUser,
+    now: DateTime<Utc>,
+) -> bool {
+    contest.hide_verdict && now < contest.end_time && !is_contest_organizer(contest, viewer)
+}
+
+/// True when verdicts of `contest` are hidden from `viewer` right now (#105). The same rule
+/// as the scoreboard: nobody but the teacher and admins sees results before the end.
+pub(crate) fn verdicts_hidden_from(
+    contest: &ContestRecord,
+    viewer: Option<&AuthUser>,
+    now: DateTime<Utc>,
+) -> bool {
+    contest.hide_verdict
+        && now < contest.end_time
+        && !viewer.is_some_and(|u| is_contest_organizer(contest, u))
+}
+
 async fn compute_standings_for_viewer(
     state: &AppState,
     contest: &ContestRecord,
@@ -978,6 +1011,11 @@ async fn compute_standings_for_viewer(
 
     let is_god_view = auth_user.role.is_admin()
         || (auth_user.role.is_subadmin_or_higher() && contest.created_by == auth_user.id);
+
+    // A contest that hides verdicts also hides the scoreboard from students until it ends (#105).
+    if standings_hidden_from(contest, auth_user, now) {
+        return Ok(Vec::new());
+    }
 
     let raw_standings = if let Some(ref db) = state.db {
         db.get_contest_standings(contest.id).await?
@@ -1055,6 +1093,7 @@ pub async fn get_contest_standings(
     Ok(Json(StandingsResponse {
         contest_slug: slug,
         is_frozen: is_in_freeze,
+        is_hidden: standings_hidden_from(&contest, &auth_user, now),
         is_god_view,
         standings: final_standings,
     }))
@@ -1239,6 +1278,8 @@ pub struct UpdateContestRequest {
     pub access_password: Option<String>,
     pub class_code: Option<String>,
     pub enable_plagiarism_detection: Option<bool>,
+    /// Only before the contest starts (switching it mid-contest would leak or hide results).
+    pub hide_verdict: Option<bool>,
 }
 
 fn parse_time(raw: &str, code: &str, field: &str) -> Result<DateTime<Utc>, ApiError> {
@@ -1338,6 +1379,7 @@ pub async fn update_contest(
             || payload.problem_ids.is_some()
             || payload.problem_customizations.is_some()
             || payload.privacy_mode.is_some()
+            || payload.hide_verdict.is_some()
             || payload.class_code.is_some())
     {
         return Err(contest_error(
@@ -1422,6 +1464,9 @@ pub async fn update_contest(
     }
     if let Some(flag) = payload.enable_plagiarism_detection {
         contest.enable_plagiarism_detection = flag;
+    }
+    if let Some(flag) = payload.hide_verdict {
+        contest.hide_verdict = flag;
     }
 
     let new_password = payload

@@ -36,6 +36,8 @@ pub struct ScoringContest {
     pub start_time: DateTime<Utc>,
     pub freeze_time: Option<DateTime<Utc>>,
     pub penalty_minutes: i32,
+    /// Only the last submission of each problem counts (contests that hide verdicts, #105).
+    pub last_submission_only: bool,
 }
 
 /// A problem in the contest: its display label and its points (IOI).
@@ -108,6 +110,14 @@ pub fn build_breakdown(
         .filter(|s| counts_as_attempt(s.verdict) && problems.contains_key(&s.problem_id))
         .collect();
     ordered.sort_by(|a, b| a.submitted_at.cmp(&b.submitted_at).then(a.id.cmp(&b.id)));
+    if contest.last_submission_only {
+        // Like a paper exam: only the final answer to each problem is marked (#105).
+        let mut last: HashMap<i64, &ScoredSubmission> = HashMap::new();
+        for sub in &ordered {
+            last.insert(sub.problem_id, sub);
+        }
+        ordered.retain(|sub| last.get(&sub.problem_id).is_some_and(|l| l.id == sub.id));
+    }
 
     let mut breakdown: HashMap<String, ProblemScoreboardCell> = HashMap::new();
     for sub in ordered {
@@ -275,6 +285,7 @@ mod tests {
             start_time: t0(),
             freeze_time: freeze_min.map(|m| t0() + Duration::minutes(m)),
             penalty_minutes: 20,
+            last_submission_only: false,
         }
     }
 
@@ -320,6 +331,55 @@ mod tests {
             max_score: total,
             submitted_at: t0() + Duration::minutes(minute),
         }
+    }
+
+    #[test]
+    fn hidden_verdict_contest_counts_only_the_last_submission() {
+        let c = ScoringContest {
+            last_submission_only: true,
+            ..contest(ScoringRule::Icpc, None)
+        };
+        // Right, then wrong: the final answer is wrong, so the problem is not solved (#105).
+        let subs = vec![
+            sub(1, 1, Verdict::Accepted, 10),
+            sub(2, 1, Verdict::WrongAnswer, 20),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(b["A"].status, "rejected");
+        assert_eq!(b["A"].attempts, 1);
+        assert_eq!(totals(ScoringRule::Icpc, &b, false).0, 0);
+
+        // Wrong, then right: solved, with no penalty for the earlier try.
+        let subs = vec![
+            sub(1, 1, Verdict::WrongAnswer, 10),
+            sub(2, 1, Verdict::Accepted, 20),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(b["A"].status, "accepted");
+        assert_eq!(b["A"].attempts, 1);
+        assert_eq!(b["A"].penalty_minutes, 20);
+
+        // Each problem keeps its own last submission, whatever order they arrive in.
+        let subs = vec![
+            sub(4, 2, Verdict::Accepted, 30),
+            sub(1, 1, Verdict::Accepted, 10),
+            sub(3, 2, Verdict::WrongAnswer, 15),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(b["A"].status, "accepted");
+        assert_eq!(b["B"].status, "accepted");
+        assert_eq!(b["B"].attempts, 1);
+    }
+
+    #[test]
+    fn normal_contest_still_counts_the_best_submission() {
+        let c = contest(ScoringRule::Icpc, None);
+        let subs = vec![
+            sub(1, 1, Verdict::Accepted, 10),
+            sub(2, 1, Verdict::WrongAnswer, 20),
+        ];
+        let b = build_breakdown(&c, &problems(), &subs);
+        assert_eq!(b["A"].status, "accepted");
     }
 
     #[test]

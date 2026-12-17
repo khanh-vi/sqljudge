@@ -7,5 +7,6 @@ services:
   server:
     environment:
       MSSQL_CONNECTION_STRING: ${AZURE_MSSQL_CONNECTION_STRING:?Đặt AZURE_MSSQL_CONNECTION_STRING trong deploy/.env}
-      # Không giữ kết nối rảnh để database miễn phí được tự tạm dừng.
+
+      # Không giữ kết nối rảnh để database miễn phí được tự tạm dừng -> tiết kiệm chi phí.
       MSSQL_POOL_MIN_IDLE: "0"

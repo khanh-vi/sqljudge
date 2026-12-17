@@ -53,7 +53,7 @@ export default function SubmissionsPage() {
                       <div className="muted small" style={{ display: 'flex', gap: '.4rem', alignItems: 'center', marginTop: '.15rem' }}><span className="mono">{s.problem_code}</span><DialectBadge dialect={s.dialect} /></div>
                     </td>
                     {scope === 'all' && <td><Link href={`/users/${s.username}`}>{s.username}</Link></td>}
-                    <td><Verdict value={s.verdict} withLabel /></td>
+                    <td><Verdict value={s.verdict} withLabel hidden={s.result_hidden} /></td>
                     <td className="num">{s.score}</td>
                     <td className="num hide-sm">{s.execution_time_ms != null ? `${s.execution_time_ms} ms` : ''}</td>
                     <td className="hide-sm muted nowrap">{formatDateTimeSec(s.created_at)}</td>

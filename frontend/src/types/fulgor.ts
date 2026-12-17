@@ -93,6 +93,8 @@ export interface ResultSetDiff {
     extra_row_count: number;
     hint_message?: string;
   };
+  /** Chạy thử trong kỳ thi ẩn kết quả: chỉ có bảng kết quả của bạn, không có đúng/sai. */
+  result_hidden?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +207,8 @@ export interface Contest {
   auto_unfreeze?: boolean;
   privacy_mode?: 'public' | 'password' | 'classroom';
   enable_plagiarism_detection?: boolean;
+  /** Ẩn kết quả chấm và bảng xếp hạng với sinh viên đến khi kỳ thi kết thúc; chỉ tính lần nộp cuối. */
+  hide_verdict?: boolean;
   enable_clarifications?: boolean;
   created_by_user_id?: number;
   /** Người xem là người tạo kỳ thi hoặc admin: được sửa và xoá. */
@@ -413,6 +417,8 @@ export interface Submission {
   created_at: string;
   diff_payload?: ResultSetDiff;
   error_message?: string;
+  /** Kỳ thi đang ẩn kết quả: chỉ biết "đã nộp", verdict và điểm là giá trị trống. */
+  result_hidden?: boolean;
 }
 
 export interface SubmissionProgressEvent {
@@ -423,6 +429,8 @@ export interface SubmissionProgressEvent {
   score?: number | null;
   message?: string;
   diff?: ResultSetDiff;
+  /** Kỳ thi đang ẩn kết quả: sự kiện này chỉ báo "đã nộp". */
+  result_hidden?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -662,6 +670,7 @@ export interface CreateContestInput {
   access_password?: string;
   class_code?: string;
   enable_plagiarism_detection?: boolean;
+  hide_verdict?: boolean;
   enable_clarifications?: boolean;
   problem_customizations?: Record<number, { label: string; points: number }>;
 }
@@ -683,4 +692,6 @@ export interface UpdateContestInput {
   access_password?: string;
   class_code?: string;
   enable_plagiarism_detection?: boolean;
+  /** Chỉ đổi được trước giờ bắt đầu. */
+  hide_verdict?: boolean;
 }

@@ -112,6 +112,7 @@ export default function ContestDetailPage() {
               <ContestStatusBadge status={status} />
               <span className={`badge rule-${contest.rule_type}`}>{contest.rule_type.toUpperCase()}</span>
               {contest.privacy_mode === 'classroom' && <span className="badge badge-info">Lớp học</span>}
+              {contest.hide_verdict && <span className="badge badge-info" title="Sinh viên chỉ thấy kết quả chấm và bảng xếp hạng sau khi kỳ thi kết thúc">Ẩn kết quả đến khi kết thúc</span>}
             </div>
             <h1 style={{ margin: 0 }}>{contest.title}</h1>
           </div>

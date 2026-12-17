@@ -23,6 +23,10 @@ const GENESIS_SQL: &str = include_str!("../../../migrations/0001_sqljudge_genesi
 const CLASS_ASSIGNMENTS_SQL: &str = include_str!("../../../migrations/0002_class_assignments.sql");
 const CONTEST_PLAGIARISM_FLAG_SQL: &str =
     include_str!("../../../migrations/0011_contest_plagiarism_flag.sql");
+const CONTEST_HIDE_VERDICT_SQL: &str =
+    include_str!("../../../migrations/0012_contest_hide_verdict.sql");
+const DEFERRED_COUNTERS_SQL: &str =
+    include_str!("../../../migrations/0013_submission_deferred_counters.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 const DATASET_FK_SQL: &str =
@@ -317,6 +321,7 @@ fn row_to_contest(row: &Row) -> ContestRecord {
         created_by: row.get::<_, Option<i64>>(14).unwrap_or(1),
         created_at: row.get(15),
         enable_plagiarism_detection: row.get(16),
+        hide_verdict: row.get(17),
     }
 }
 
@@ -461,6 +466,14 @@ impl Database {
             .batch_execute(CONTEST_PLAGIARISM_FLAG_SQL)
             .await
             .map_err(|e| format!("Failed to apply contest plagiarism flag migration: {e}"))?;
+        client
+            .batch_execute(CONTEST_HIDE_VERDICT_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply contest hide_verdict migration: {e}"))?;
+        client
+            .batch_execute(DEFERRED_COUNTERS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply deferred counters migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -2391,14 +2404,90 @@ impl Database {
 
     /// Problems the user has submitted to, with whether any submission was Accepted
     /// (practice and contest submissions both count).
+    /// `(contest_id, problem_id)` of the running hidden-result contests that concern this user:
+    /// all of them, except a class's contest for people outside that class, and leaving out the
+    /// contests they organize.
+    pub async fn exam_problems(
+        &self,
+        user_id: i64,
+        is_organizer_role: bool,
+    ) -> Result<Vec<(i64, i64)>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT c.id, cp.problem_id
+                 FROM contests c
+                 JOIN contest_problems cp ON cp.contest_id = c.id
+                 WHERE c.is_published AND c.hide_verdict
+                   AND c.start_time <= NOW() AND NOW() < c.end_time
+                   AND NOT ($2 AND COALESCE(c.created_by = $1, FALSE))
+                   AND (c.class_id IS NULL
+                        OR EXISTS(SELECT 1 FROM class_members m
+                                  WHERE m.class_id = c.class_id AND m.user_id = $1)
+                        OR EXISTS(SELECT 1 FROM contest_participants p
+                                  WHERE p.contest_id = c.id AND p.user_id = $1))",
+                &[&user_id, &is_organizer_role],
+            )
+            .await
+            .map_err(|e| format!("Query exam_problems failed: {e}"))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Adds the held-back submissions of ended contests to the counters, in one statement so a
+    /// restart can never count them twice.
+    pub async fn release_deferred_counters(&self) -> Result<(), String> {
+        let client = self.client().await?;
+        client
+            .execute(
+                "WITH released AS (
+                     UPDATE submissions s SET counters_deferred = FALSE
+                     FROM contests c
+                     WHERE s.contest_id = c.id AND s.counters_deferred AND NOW() >= c.end_time
+                     RETURNING s.id, s.user_id, s.problem_id, s.verdict
+                 ),
+                 judged AS (
+                     SELECT r.user_id, r.problem_id, r.verdict = 'Accepted' AS accepted,
+                            EXISTS(SELECT 1 FROM submissions o
+                                   WHERE o.user_id = r.user_id AND o.problem_id = r.problem_id
+                                     AND o.verdict = 'Accepted' AND NOT o.counters_deferred
+                                     AND o.id NOT IN (SELECT id FROM released)) AS counted
+                     FROM released r
+                 ),
+                 problem_totals AS (
+                     UPDATE problems p
+                     SET submission_count = p.submission_count + x.total,
+                         accepted_count = p.accepted_count + x.accepted
+                     FROM (SELECT problem_id, COUNT(*)::int AS total,
+                                  (COUNT(*) FILTER (WHERE accepted))::int AS accepted
+                           FROM judged GROUP BY problem_id) x
+                     WHERE p.id = x.problem_id
+                 )
+                 UPDATE users u
+                 SET submission_count = u.submission_count + x.total,
+                     solved_count = u.solved_count + x.solved
+                 FROM (SELECT user_id, COUNT(*)::int AS total,
+                              (COUNT(DISTINCT problem_id)
+                                   FILTER (WHERE accepted AND NOT counted))::int AS solved
+                       FROM judged GROUP BY user_id) x
+                 WHERE u.id = x.user_id",
+                &[],
+            )
+            .await
+            .map_err(|e| format!("Failed to release deferred counters: {e}"))?;
+        Ok(())
+    }
+
     pub async fn user_problem_status(&self, user_id: i64) -> Result<HashMap<i64, bool>, String> {
         let client = self.client().await?;
         let rows = client
             .query(
-                "SELECT problem_id, bool_or(verdict = 'Accepted')
-                 FROM submissions
-                 WHERE user_id = $1
-                 GROUP BY problem_id",
+                "SELECT s.problem_id,
+                        bool_or(s.verdict = 'Accepted'
+                                AND NOT COALESCE(c.hide_verdict AND NOW() < c.end_time, FALSE))
+                 FROM submissions s
+                 LEFT JOIN contests c ON c.id = s.contest_id
+                 WHERE s.user_id = $1
+                 GROUP BY s.problem_id",
                 &[&user_id],
             )
             .await
@@ -2740,7 +2829,8 @@ impl Database {
             let prior: i64 = tx
                 .query_one(
                     "SELECT COUNT(*) FROM submissions
-                     WHERE user_id = $1 AND problem_id = $2 AND verdict = 'Accepted' AND id <> $3",
+                     WHERE user_id = $1 AND problem_id = $2 AND verdict = 'Accepted' AND id <> $3
+                       AND NOT counters_deferred",
                     &[&user_id, &problem_id, &submission_id],
                 )
                 .await
@@ -2778,7 +2868,29 @@ impl Database {
         .await
         .map_err(|e| format!("Failed to update submission verdict: {e}"))?;
 
-        if verdict != Verdict::SystemError {
+        // While the contest hides verdicts, the public counters would give the result away.
+        let defer_counters = match contest_id {
+            Some(id) if verdict != Verdict::SystemError => tx
+                .query_one(
+                    "SELECT EXISTS(SELECT 1 FROM contests
+                     WHERE id = $1 AND hide_verdict AND clock_timestamp() < end_time)",
+                    &[&id],
+                )
+                .await
+                .map_err(|e| format!("Failed to check hidden contest: {e}"))?
+                .get::<_, bool>(0),
+            _ => false,
+        };
+        if defer_counters {
+            tx.execute(
+                "UPDATE submissions SET counters_deferred = TRUE WHERE id = $1",
+                &[&submission_id],
+            )
+            .await
+            .map_err(|e| format!("Failed to defer counters: {e}"))?;
+        }
+
+        if verdict != Verdict::SystemError && !defer_counters {
             let ac_inc: i32 = i32::from(verdict == Verdict::Accepted);
             tx.execute(
                 "UPDATE problems
@@ -2925,7 +3037,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests
                  ORDER BY start_time DESC",
                 &[],
@@ -2943,7 +3056,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests WHERE slug = $1",
                 &[&slug],
             )
@@ -2960,7 +3074,8 @@ impl Database {
                 "SELECT id, slug, title, description_md, class_id, rule_type::text,
                         allowed_dialects::text[], start_time, end_time, freeze_time,
                         penalty_minutes, access_password_hash, allowed_ip_cidrs::text[],
-                        is_published, created_by, created_at, enable_plagiarism_detection
+                        is_published, created_by, created_at, enable_plagiarism_detection,
+                        hide_verdict
                  FROM contests WHERE id = $1",
                 &[&id],
             )
@@ -2987,6 +3102,7 @@ impl Database {
         created_by: i64,
         class_id: Option<i64>,
         enable_plagiarism_detection: bool,
+        hide_verdict: bool,
         problems_with_labels: &[(i64, String, i32)],
     ) -> Result<i64, String> {
         let mut client = self.client().await?;
@@ -3010,11 +3126,11 @@ impl Database {
                     slug, title, description_md, rule_type, allowed_dialects,
                     start_time, end_time, freeze_time, penalty_minutes,
                     access_password_hash, is_published, created_by, class_id,
-                    enable_plagiarism_detection
+                    enable_plagiarism_detection, hide_verdict
                  ) VALUES (
                     $1, $2, $3, $4::text::scoring_rule,
                     COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
-                    $6, $7, $8, $9, $10, $11, $12, $13, $14
+                    $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                  ) RETURNING id",
                 &[
                     &slug,
@@ -3031,6 +3147,7 @@ impl Database {
                     &created_by,
                     &class_id,
                     &enable_plagiarism_detection,
+                    &hide_verdict,
                 ],
             )
             .await
@@ -3089,7 +3206,8 @@ impl Database {
                 title = $2, description_md = $3, rule_type = $4::text::scoring_rule,
                 allowed_dialects = COALESCE((SELECT array_agg(x::sql_dialect) FROM unnest($5::text[]) AS x), '{mssql}'::sql_dialect[]),
                 start_time = $6, end_time = $7, freeze_time = $8, penalty_minutes = $9,
-                access_password_hash = $10, class_id = $11, enable_plagiarism_detection = $12
+                access_password_hash = $10, class_id = $11, enable_plagiarism_detection = $12,
+                hide_verdict = $13
              WHERE id = $1",
             &[
                 &contest.id,
@@ -3104,6 +3222,7 @@ impl Database {
                 &contest.access_password_hash,
                 &contest.class_id,
                 &contest.enable_plagiarism_detection,
+                &contest.hide_verdict,
             ],
         )
         .await
@@ -3324,7 +3443,7 @@ impl Database {
 
         let Some(meta) = tx
             .query_opt(
-                "SELECT rule_type::text, start_time, freeze_time, penalty_minutes
+                "SELECT rule_type::text, start_time, freeze_time, penalty_minutes, hide_verdict
                  FROM contests WHERE id = $1",
                 &[&contest_id],
             )
@@ -3340,6 +3459,7 @@ impl Database {
             start_time: meta.get(1),
             freeze_time: meta.get(2),
             penalty_minutes: meta.get(3),
+            last_submission_only: meta.get(4),
         };
 
         let problems: HashMap<i64, crate::scoring::ScoringProblem> = tx
