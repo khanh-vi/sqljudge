@@ -1,0 +1,6 @@
+code = "QLBH-14"
+title = "Hóa đơn có từ 4 sản phẩm khác nhau"
+environment = "qlbh"
+difficulty = "easy"
+mode = "query"
+tags = ["group-by", "having"]

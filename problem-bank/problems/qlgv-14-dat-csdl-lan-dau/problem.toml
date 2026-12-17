@@ -1,0 +1,6 @@
+code = "QLGV-14"
+title = "Học viên đạt môn CSDL ngay lần thi đầu"
+environment = "qlgv"
+difficulty = "easy"
+mode = "query"
+tags = ["join", "where"]
