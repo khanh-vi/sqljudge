@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { Snowflake, Trophy } from 'lucide-react';
+import { Printer, Snowflake, Trophy } from 'lucide-react';
 import type { Contest, ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { contestFreezeAt, contestStatus, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
@@ -133,11 +133,12 @@ export default function StandingsPage() {
           <h1>Bảng xếp hạng</h1>
           <p className="subtitle">{contest.title} · {contest.rule_type.toUpperCase()}{status !== 'ended' && ' · tự cập nhật trực tiếp'}</p>
         </div>
-        {status === 'running' && (
-          <div className="page-actions">
+        <div className="page-actions">
+          {status === 'running' && (
             <span className="badge badge-ok badge-dot live-dot" style={{ height: 38, padding: '0 .9rem' }}>Còn <Countdown target={contest.end_time} /></span>
-          </div>
-        )}
+          )}
+          <button type="button" className="btn" onClick={() => window.print()}><Printer /> In bảng xếp hạng</button>
+        </div>
       </div>
 
       {frozen && (
@@ -146,7 +147,7 @@ export default function StandingsPage() {
         </div>
       )}
 
-      <div className="table-card">
+      <div className="table-card print-target">
         <div className="table-scroll">
           <table className="table scoreboard">
             <thead>
