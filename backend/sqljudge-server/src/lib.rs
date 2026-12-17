@@ -9,9 +9,11 @@ pub mod er_grader;
 pub mod er_problems;
 pub mod errors;
 pub mod exam_visibility;
+pub mod fd;
 pub mod fixtures;
 pub mod models;
 pub mod plagiarism;
+pub mod practice;
 pub mod problem_bank;
 pub mod routes;
 pub mod sandbox_gate;
@@ -204,6 +206,17 @@ pub fn create_app(state: AppState) -> Router {
         .route("/api/v1/er-problems/:slug/grade", post(er_problems::grade))
         .route("/api/v1/er-problems/:slug/key", get(er_problems::key))
         .route("/api/v1/subadmin/er-problems", post(er_problems::create))
+        .route("/api/v1/practice/fd", post(practice::submit_fd))
+        .route("/api/v1/practice/results", get(practice::progress))
+        .route("/api/v1/practice/er/:slug", get(practice::er_diagram))
+        .route(
+            "/api/v1/classes/:id/practice",
+            get(practice::class_practice).post(practice::create_set),
+        )
+        .route(
+            "/api/v1/classes/:id/practice/:set_id",
+            delete(practice::delete_set),
+        )
         .route("/api/v1/tags", get(routes::problem_editor::list_tags))
         .route(
             "/api/v1/environments",

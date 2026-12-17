@@ -7,6 +7,7 @@ import { Check, Clock, Download, LogOut, Pencil, Plus, RefreshCw, Trash2, UserMi
 import type { Classroom, ClassroomAssignment, Problem, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
+import { ClassPractice } from '@/components/classes/ClassPractice';
 import {
   DIFFICULTY_LABEL,
   formatDateTime,
@@ -777,6 +778,8 @@ export default function ClassDetailPage() {
           </div>
         </div>
       )}
+
+      <ClassPractice code={cls.code} />
 
       <div className="two-col">
         <div>

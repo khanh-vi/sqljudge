@@ -269,8 +269,21 @@ pub async fn grade(
         let client = db.client().await.map_err(internal)?;
         client.execute("INSERT INTO er_attempts (user_id, problem_slug) VALUES ($1,$2) ON CONFLICT DO NOTHING", &[&user.id, &slug]).await.map_err(internal)?;
     } else {
-        write_lock(&state.er_attempts).insert((user.id, slug));
+        write_lock(&state.er_attempts).insert((user.id, slug.clone()));
     }
+    crate::practice::record(
+        &state,
+        crate::practice::PracticeRecord {
+            user_id: user.id,
+            kind: "er",
+            exercise: slug,
+            seed: 0,
+            passed: i32::try_from(result.passed).unwrap_or(0),
+            total: i32::try_from(result.total).unwrap_or(0),
+            diagram: serde_json::to_value(&model).ok(),
+        },
+    )
+    .await?;
     Ok(Json(result))
 }
 
