@@ -1,0 +1,6 @@
+code = "QLGV-12"
+title = "Số môn điều kiện trước của mỗi môn học"
+environment = "qlgv"
+difficulty = "medium"
+mode = "query"
+tags = ["join", "group-by"]

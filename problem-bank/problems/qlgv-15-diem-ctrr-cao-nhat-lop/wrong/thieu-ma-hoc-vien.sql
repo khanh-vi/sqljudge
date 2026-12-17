@@ -1,0 +1,4 @@
+-- Chỉ trả điểm cao nhất, không chỉ ra học viên.
+SELECT H.MALOP, MAX(K.DIEM) FROM HOCVIEN H JOIN KETQUATHI K ON K.MAHV = H.MAHV
+WHERE K.MAMH = 'CTRR' AND K.LANTHI = 1
+GROUP BY H.MALOP

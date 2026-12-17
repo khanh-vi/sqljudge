@@ -1,0 +1,3 @@
+-- Mất các môn không có môn điều kiện.
+SELECT M.MAMH, M.TENMH, COUNT(*) FROM MONHOC M JOIN DIEUKIEN D ON D.MAMH = M.MAMH
+GROUP BY M.MAMH, M.TENMH

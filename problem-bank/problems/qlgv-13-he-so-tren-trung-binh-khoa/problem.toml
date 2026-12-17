@@ -1,0 +1,6 @@
+code = "QLGV-13"
+title = "Giáo viên có hệ số lương cao hơn trung bình khoa"
+environment = "qlgv"
+difficulty = "hard"
+mode = "query"
+tags = ["subquery", "aggregate"]

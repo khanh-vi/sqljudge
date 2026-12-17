@@ -1,0 +1,2 @@
+-- Dùng > thay vì >=.
+SELECT SOHD, COUNT(*) FROM CTHD GROUP BY SOHD HAVING COUNT(*) > 4

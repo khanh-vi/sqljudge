@@ -1,0 +1,3 @@
+-- So với giá trung bình của mọi sản phẩm.
+SELECT MASP, TENSP, NUOCSX, GIA FROM SANPHAM
+WHERE GIA > (SELECT AVG(GIA) FROM SANPHAM)
