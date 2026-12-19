@@ -2330,7 +2330,9 @@ impl Database {
             .collect())
     }
 
-    /// True if `user_id` is enrolled/instructs a running contest or non-archived class assignment using `problem_id`.
+    /// True if `user_id` takes/organizes a contest that has started, or belongs to/teaches a
+    /// non-archived class with an assignment, using `problem_id`. An ended contest still counts,
+    /// because its page keeps linking to the problems, but joining it after the end does not.
     pub async fn user_has_assigned_access_to_problem(
         &self,
         user_id: i64,
@@ -2346,12 +2348,12 @@ impl Database {
                      JOIN contests c ON c.id = cp.contest_id
                      WHERE cp.problem_id = $2
                        AND c.start_time <= $3
-                       AND $3 < c.end_time
                        AND (
                            c.created_by = $1
                            OR EXISTS (
                                SELECT 1 FROM contest_participants cpart
                                WHERE cpart.contest_id = c.id AND cpart.user_id = $1
+                                 AND cpart.registered_at < c.end_time
                            )
                        )
                  ) OR EXISTS (

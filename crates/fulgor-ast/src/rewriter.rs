@@ -6,11 +6,11 @@ use sqlparser::ast::{
     GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OnInsert, Query, Select,
     SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, Values, WindowType, With,
 };
-use sqlparser::parser::Parser;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use crate::firewall::{get_parser_dialect, inspect_statement, AnalysisResult};
+use crate::parse::parse_sql;
 use crate::pre_lexer::sanitize_sql;
 use crate::verified_sql::VerifiedSql;
 
@@ -26,7 +26,7 @@ pub fn verify_and_rewrite(
 
     // 2. Parse into AST
     let parser_dialect = get_parser_dialect(dialect);
-    let mut statements = Parser::parse_sql(&*parser_dialect, &sanitized)
+    let mut statements = parse_sql(&*parser_dialect, &sanitized)
         .map_err(|e| FulgorError::SyntaxError(format!("SQL parse error: {e}")))?;
 
     // 3. Single statement invariant
@@ -70,7 +70,7 @@ pub fn rewrite_trusted_query(
 ) -> Result<VerifiedSql, FulgorError> {
     let sanitized = sanitize_sql(raw_sql);
     let parser_dialect = get_parser_dialect(dialect);
-    let mut statements = Parser::parse_sql(&*parser_dialect, &sanitized).map_err(|e| {
+    let mut statements = parse_sql(&*parser_dialect, &sanitized).map_err(|e| {
         FulgorError::ConfigurationError(format!("Verification query parse error: {e}"))
     })?;
     let [stmt] = statements.as_mut_slice() else {
@@ -98,11 +98,21 @@ pub fn rewrite_trusted_query(
 fn render_statement(stmt: &mut Statement) -> String {
     // sqlparser 0.44 unescapes national strings while parsing but its Display
     // implementation does not escape their quotes when rendering them.
+    //
+    // It also renders a subquery after ANY/ALL with two pairs of parentheses, which PostgreSQL
+    // reads as a scalar subquery. The visitor goes bottom-up, so the subquery is final here and
+    // can be replaced with its own text, leaving only the pair that ANY/ALL adds.
     let _: ControlFlow<()> = visit_expressions_mut(stmt, |expr| {
-        if let Expr::Value(Value::NationalStringLiteral(value)) = expr {
-            if value.contains('\'') {
+        match expr {
+            Expr::Value(Value::NationalStringLiteral(value)) if value.contains('\'') => {
                 *value = value.replace('\'', "''");
             }
+            Expr::AnyOp { right, .. } | Expr::AllOp { right, .. } => {
+                if let Expr::Subquery(query) = right.as_ref() {
+                    **right = Expr::Identifier(Ident::new(query.to_string()));
+                }
+            }
+            _ => {}
         }
         ControlFlow::Continue(())
     });

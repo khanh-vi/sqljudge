@@ -3204,6 +3204,55 @@ async fn drafts_are_usable_only_by_their_author_in_contests_and_assignments() {
 }
 
 #[tokio::test]
+async fn drafts_stay_open_to_contest_participants_after_the_end() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let participant = create_jwt(101, "sv_thi", UserRole::Member).unwrap();
+    let outsider = create_jwt(102, "sv_khac", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("draft-after-end");
+    payload["problem_ids"] = serde_json::json!([1]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert!(status.is_success(), "{json}");
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/draft-after-end/join",
+        &participant,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let slug = {
+        let mut problems = state.problems.write().unwrap();
+        let problem = problems.values_mut().find(|p| p.id == 1).unwrap();
+        problem.is_visible = false;
+        problem.slug.clone()
+    };
+    let path = format!("/api/v1/problems/{slug}");
+
+    let hour = chrono::Duration::hours(1);
+    for (start, end, expected) in [
+        (hour, hour * 2, StatusCode::NOT_FOUND),
+        (-hour, hour, StatusCode::OK),
+        (-hour * 2, -hour, StatusCode::OK),
+    ] {
+        {
+            let now = chrono::Utc::now();
+            let mut contests = state.contests.write().unwrap();
+            let contest = contests.get_mut("draft-after-end").unwrap();
+            contest.start_time = now + start;
+            contest.end_time = now + end;
+        }
+        let (status, json) = send_json(&app, "GET", &path, &participant, None).await;
+        assert_eq!(status, expected, "start {start}: {json}");
+        let (status, _) = send_json(&app, "GET", &path, &outsider, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "start {start}");
+    }
+}
+
+#[tokio::test]
 async fn problem_and_environment_ownership_put_404_and_impact_checks() {
     let app = setup_test_app();
     let teacher_a = create_jwt(2, "teacher_a", UserRole::Subadmin).unwrap();

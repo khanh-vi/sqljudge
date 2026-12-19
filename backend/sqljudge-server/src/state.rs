@@ -277,7 +277,7 @@ impl AppState {
         Ok(records)
     }
 
-    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a running contest/class).
+    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a started contest/class).
     pub async fn can_access_problem(
         &self,
         problem: &ProblemRecord,
@@ -303,22 +303,23 @@ impl AppState {
                 .await;
         }
 
-        let running_contests: Vec<i64> = {
+        // An ended contest still counts, as in the query above. Memory mode does not record when
+        // someone joined, so it cannot leave out people who joined after the end.
+        let started_contests: Vec<i64> = {
             let contests = read_lock(&self.contests);
             let participants = read_lock(&self.contest_participants);
             contests
                 .values()
                 .filter(|c| {
                     c.start_time <= now
-                        && now < c.end_time
                         && (c.created_by == user.id || participants.contains(&(c.id, user.id)))
                 })
                 .map(|c| c.id)
                 .collect()
         };
-        if !running_contests.is_empty() {
+        if !started_contests.is_empty() {
             let cp = read_lock(&self.contest_problems);
-            for cid in running_contests {
+            for cid in started_contests {
                 if cp
                     .get(&cid)
                     .is_some_and(|list| list.iter().any(|(pid, _, _, _, _)| *pid == problem.id))
