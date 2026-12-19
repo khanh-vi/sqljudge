@@ -22,6 +22,7 @@ import {
 } from '@/lib/er';
 import { connect, nextId, rename, type ErNameTarget, type ErTarget } from '@/lib/er-edit';
 import { getDataProvider, type ErProblem } from '@/services/data-provider';
+import { canSavePractice, getErDiagram, getPracticeProgress } from '@/services/practice';
 
 const SANDBOX = 'tu-do';
 const SANDBOX_START = `ENTITY KHOA: MAKHOA*, TENKHOA
@@ -50,6 +51,11 @@ export function ErPractice() {
   const exercise = exercises.find((e) => e.slug === params.get('de')) ?? null;
   const slug = params.get('de') ?? SANDBOX;
   const draftKey = `er-draft:${slug}`;
+  const [solved, setSolved] = React.useState<string[]>([]);
+  const loadSolved = React.useCallback(() => {
+    if (canSavePractice()) getPracticeProgress().then((p) => setSolved(p.er), () => {});
+  }, []);
+  React.useEffect(loadSolved, [loadSolved]);
 
   React.useEffect(() => {
     let active = true;
@@ -104,6 +110,17 @@ export function ErPractice() {
     setHistVer((v) => v + 1);
     setSel(null);
     setGrade(null);
+    // Trình duyệt chưa có bản nháp thì nạp sơ đồ đã chấm gần nhất trên server.
+    let active = true;
+    if (slug !== SANDBOX && !readDraft(draftKey) && canSavePractice()) {
+      getErDiagram(slug).then(({ diagram }) => {
+        if (active && diagram && modelRef.current === m) {
+          modelRef.current = diagram;
+          setModel(diagram);
+        }
+      }, () => {});
+    }
+    return () => { active = false; };
   }, [draftKey, slug]);
 
   /** Ghi một thay đổi vào lịch sử. Các thay đổi cùng `tag` cách nhau dưới 1 giây (gõ liên tục) gộp thành một bước. */
@@ -267,7 +284,7 @@ export function ErPractice() {
           </button>
           {exercises.map((e) => (
             <button key={e.slug} type="button" className={`ra-pick${exercise?.slug === e.slug ? ' active' : ''}`} onClick={() => go(e.slug)} title={`${e.code} · ${e.title}`}>
-              {e.code.replace(/^ER/, '')}
+              {e.code.replace(/^ER/, '')}{solved.includes(e.slug) && ' ✓'}
             </button>
           ))}
         </div>
@@ -415,6 +432,7 @@ export function ErPractice() {
                     setRequestError(null);
                     try {
                       setGrade(await getDataProvider().gradeErProblem(exercise.slug, model));
+                      loadSolved();
                     } catch (error: unknown) {
                       setRequestError(error instanceof Error ? error.message : 'Could not grade ER diagram');
                     } finally {

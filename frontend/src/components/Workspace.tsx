@@ -385,6 +385,8 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
             <nav className="breadcrumb"><Link href="/problems">Luyện tập</Link><span className="sep">/</span><span className="mono">{problem.code}</span></nav>
           )}
 
+          {contest && <ContestProblemNav contest={contest} currentId={problem.id} />}
+
           <h1 className="problem-title">{label && <span className="label">{label}.</span>}{problem.title}</h1>
           <div className="meta">
             <DifficultyBadge value={problem.difficulty} />
@@ -689,5 +691,32 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
         </div>
       </section>
     </div>
+  );
+}
+
+/** Thanh chuyển đề A, B, C... khi đang làm bài trong một kỳ thi. */
+function ContestProblemNav({ contest, currentId }: { contest: Contest; currentId: number }) {
+  const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
+  if (items.length < 2) return null;
+  const idx = items.findIndex((p) => p.problem_id === currentId);
+  const href = (slug: string) => `/problems/${slug}?contest=${contest.slug}`;
+  const prev = idx > 0 ? items[idx - 1] : null;
+  const next = idx >= 0 && idx < items.length - 1 ? items[idx + 1] : null;
+  return (
+    <nav aria-label="Chuyển đề trong kỳ thi" style={{ display: 'flex', flexWrap: 'wrap', gap: '.4rem', alignItems: 'center', margin: '.25rem 0 .75rem' }}>
+      {prev && <Link className="btn btn-sm" href={href(prev.slug)} aria-label={`Đề trước: ${prev.display_label}`}>←</Link>}
+      {items.map((p) => (
+        <Link
+          key={p.problem_id}
+          className={`btn btn-sm${p.problem_id === currentId ? ' btn-primary' : ''}`}
+          href={href(p.slug)}
+          title={p.title}
+          aria-current={p.problem_id === currentId ? 'page' : undefined}
+        >
+          {p.display_label}
+        </Link>
+      ))}
+      {next && <Link className="btn btn-sm" href={href(next.slug)}>Đề tiếp theo {next.display_label} →</Link>}
+    </nav>
   );
 }

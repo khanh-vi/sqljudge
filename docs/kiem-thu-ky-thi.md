@@ -1,6 +1,6 @@
 # Kiểm thử chấm điểm kỳ thi (ICPC, IOI, đóng băng) và dữ liệu demo
 
-Cập nhật: 30/11/2026
+Cập nhật: 18/12/2026
 
 Script [`scripts/test_contest.py`](../scripts/test_contest.py) kiểm tra bảng xếp hạng kỳ thi (issue #32): một kỳ thi ICPC và một kỳ thi IOI chạy từ lúc tạo tới lúc kết thúc, có đóng băng bảng xếp hạng, với khoảng 100 thí sinh. Script so bảng xếp hạng server trả về với kết quả tự tính theo luật.
 
@@ -68,12 +68,32 @@ Các kiểm tra sau chạy cho **mỗi kỳ thi × 3 góc nhìn**: sinh viên l�
 | Kết quả từng đề của từng thí sinh đúng | Trạng thái, số lần nộp hoặc phạt (ICPC) của từng ô sai |
 | Đóng băng ẩn đúng / không còn ô nào bị ẩn | Lộ kết quả sau đóng băng, hoặc ẩn khi không cần |
 | Tổng điểm (và tổng phạt) đúng | Server cộng tổng sai |
-| Thứ hạng sắp đúng thứ tự | Hạng không liên tục, hoặc server sắp sai theo chính số liệu của nó |
+| Thứ hạng sắp đúng thứ tự | Số hạng sai (kể cả đồng hạng), hoặc server sắp sai theo chính số liệu của nó |
 | Thứ hạng khớp kết quả tự tính | Thứ tự xếp hạng khác với kết quả đúng theo luật |
 
 ---
 
-## Kết quả lần chạy gần nhất
+## Kết quả chạy đủ 100 thí sinh (18/12/2026)
+
+Chạy trên máy bằng docker compose, `python scripts/test_contest.py` (100 thí sinh), mã nguồn `main` `827d84f`: **60/60 kiểm tra đạt**.
+
+| Số liệu | ICPC | IOI |
+| --- | --- | --- |
+| Bài nộp | 284 | 280 |
+| Thí sinh có bài | 96 | 96 |
+| Ô bị ẩn lúc đóng băng | 57 | 58 |
+| Thời gian trả bảng xếp hạng (một lần gọi, máy local) | 5 ms | 4 ms |
+
+Đã chấm 564/564 bài, không bỏ bài nào. Ba đề dùng để thử chấm bằng SQLite, nên lần chạy này **không** đo sức tải của SQL Server, cũng không phải của bản trên mạng.
+
+Lần chạy đầu cùng ngày đạt 50/60 do script còn theo luật cũ. Đã sửa script theo hành vi hiện tại của server:
+
+- Lúc đóng băng, sinh viên vẫn thấy đủ kết quả của chính mình.
+- Người bằng nhau được đồng hạng (1, 1, 1, 4). Script chỉ kiểm tra đồng hạng khi bằng điểm và phạt, chưa đối chiếu thời điểm giải cuối.
+
+---
+
+## Kết quả lần chạy 30/11 và 04/12
 
 Phần ICPC và các kiểm tra chung đều đạt. Các kiểm tra không đạt:
 

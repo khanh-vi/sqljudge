@@ -27,6 +27,7 @@ const CONTEST_HIDE_VERDICT_SQL: &str =
     include_str!("../../../migrations/0012_contest_hide_verdict.sql");
 const DEFERRED_COUNTERS_SQL: &str =
     include_str!("../../../migrations/0013_submission_deferred_counters.sql");
+const PRACTICE_SQL: &str = include_str!("../../../migrations/0014_practice.sql");
 const PROBLEM_WRONG_SOLUTIONS_SQL: &str =
     include_str!("../../../migrations/0003_problem_wrong_solutions.sql");
 const DATASET_FK_SQL: &str =
@@ -474,6 +475,10 @@ impl Database {
             .batch_execute(DEFERRED_COUNTERS_SQL)
             .await
             .map_err(|e| format!("Failed to apply deferred counters migration: {e}"))?;
+        client
+            .batch_execute(PRACTICE_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply practice migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {

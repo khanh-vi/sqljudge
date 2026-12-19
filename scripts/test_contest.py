@@ -338,8 +338,14 @@ def expected_totals(rule: str, row: dict[str, Cell], frozen_view: bool) -> tuple
 
 
 def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
-                 frozen_view: bool, expect_is_frozen: bool) -> None:
-    """So một lần lấy bảng xếp hạng với kết quả tự tính."""
+                 frozen_view: bool, expect_is_frozen: bool, viewer: str | None = None) -> None:
+    """So một lần lấy bảng xếp hạng với kết quả tự tính.
+
+    Lúc đóng băng, sinh viên `viewer` vẫn thấy đủ kết quả của chính mình.
+    """
+    def masked(user: str) -> bool:
+        return frozen_view and user != viewer
+
     tag = f"{contest.rule.upper()} – {view_name}"
     if not report.check(isinstance(resp, dict) and isinstance(resp.get("standings"), list),
                         f"{tag}: lấy được bảng xếp hạng", f"{resp}"):
@@ -364,7 +370,7 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
             if g is None:
                 cell_errors.append(f"{user} {label}: thiếu ô")
                 continue
-            if frozen_view and e.frozen:
+            if masked(user) and e.frozen:
                 if g.get("status") != "frozen":
                     hidden_errors.append(f"{user} {label}: phải là frozen, server trả {g.get('status')}")
                 continue
@@ -392,7 +398,7 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
     # Tổng điểm, tổng phạt
     total_errors = []
     for user in sorted(exp_users & set(by_user)):
-        score, penalty = expected_totals(contest.rule, exp[user], frozen_view)
+        score, penalty = expected_totals(contest.rule, exp[user], masked(user))
         g = by_user[user]
         g_penalty = g.get("total_penalty_sec")
         if contest.rule == "icpc":
@@ -401,7 +407,7 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
             penalty_ok = g_penalty == sum(
                 (got_cells.get(l) or {}).get("penalty_minutes", 0) * 60
                 for l, c in exp[user].items()
-                if c.status == "accepted" and not (frozen_view and c.frozen)
+                if c.status == "accepted" and not (masked(user) and c.frozen)
             )
         else:
             penalty_ok = g_penalty == penalty
@@ -412,7 +418,12 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
     report.check(not total_errors, f"{tag}: {what} đúng", "\n".join(total_errors[:12]))
 
     # Thứ tự và hạng
-    ranks_ok = [r.get("rank") for r in rows] == list(range(1, len(rows) + 1))
+    # Đồng hạng kiểu "1, 1, 1, 4": hạng bằng vị trí, hoặc bằng hạng người đứng trên khi bằng điểm và phạt.
+    ranks_ok = not rows or rows[0].get("rank") == 1
+    for i, (a, b) in enumerate(zip(rows, rows[1:]), start=2):
+        tied = (b.get("rank") == a.get("rank") and b["total_score"] == a["total_score"]
+                and b["total_penalty_sec"] == a["total_penalty_sec"])
+        ranks_ok = ranks_ok and (b.get("rank") == i or tied)
     order_errors = []
     for a, b in zip(rows, rows[1:]):
         ka = (-a["total_score"], a["total_penalty_sec"] if contest.rule == "icpc" else 0)
@@ -420,11 +431,11 @@ def compare_view(report: Report, contest: Contest, view_name: str, resp: object,
         if ka > kb:
             order_errors.append(f"{a['username']} (hạng {a['rank']}) đứng trên {b['username']} (hạng {b['rank']})")
     report.check(ranks_ok and not order_errors, f"{tag}: thứ hạng sắp đúng thứ tự",
-                 ("Hạng không liên tục từ 1. " if not ranks_ok else "") + "\n".join(order_errors[:12]))
+                 ("Số hạng không đúng. " if not ranks_ok else "") + "\n".join(order_errors[:12]))
 
     # Thứ hạng so với kết quả tự tính (bỏ qua thứ tự giữa những người bằng điểm)
     def key(user: str) -> tuple:
-        s, p = expected_totals(contest.rule, exp[user], frozen_view)
+        s, p = expected_totals(contest.rule, exp[user], masked(user))
         return (-s, p if contest.rule == "icpc" else 0)
     server_order = [r["username"] for r in rows if r["username"] in exp_users]
     expected_keys = sorted(key(u) for u in exp_users)
@@ -732,7 +743,8 @@ def run(args: argparse.Namespace) -> Report:
         frozen_results[c.rule] = (as_student, as_admin)
         print(f"\n  {c.slug}: bảng xếp hạng {len(as_student.get('standings', [])) if isinstance(as_student, dict) else '?'} "
               f"dòng, trả về trong {took * 1000:.0f} ms")
-        compare_view(report, c, "sinh viên xem lúc đóng băng", as_student, frozen_view=True, expect_is_frozen=True)
+        compare_view(report, c, "sinh viên xem lúc đóng băng", as_student, frozen_view=True, expect_is_frozen=True,
+                     viewer=viewer.username)
         compare_view(report, c, "admin xem lúc đóng băng", as_admin, frozen_view=False, expect_is_frozen=True)
         print("  Top sinh viên thấy lúc đóng băng:")
         print_top(c, as_student)

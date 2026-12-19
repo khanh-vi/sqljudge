@@ -15,6 +15,7 @@ import {
   type FdExerciseKind,
   type FdVerdict,
 } from '@/lib/fd';
+import { canSavePractice, getPracticeProgress, saveFdAnswer, type FdItem } from '@/services/practice';
 
 const KINDS: { kind: FdExerciseKind; label: string }[] = [
   { kind: 'closure', label: 'Bao đóng' },
@@ -59,6 +60,14 @@ export function FdPractice() {
     }
     router.replace(`/on-thi?${sp.toString()}`, { scroll: false });
   };
+  // Các đề đã làm đúng (server chấm và lưu).
+  const [solved, setSolved] = React.useState<FdItem[]>([]);
+  const loadSolved = React.useCallback(() => {
+    if (canSavePractice()) getPracticeProgress().then((p) => setSolved(p.fd), () => {});
+  }, []);
+  React.useEffect(loadSolved, [loadSolved]);
+  const solvedSeeds = solved.filter((s) => s.kind === kind).map((s) => s.seed);
+
   const goSeed = (s: number) => {
     setSeed(s);
     setParams({ so: String(s) });
@@ -91,7 +100,17 @@ export function FdPractice() {
       {custom ? (
         <CustomFd kind={kind} />
       ) : seed === null ? null : (
-        <GeneratedFd key={`${kind}-${seed}`} kind={kind} seed={seed} onSeed={goSeed} />
+        <GeneratedFd key={`${kind}-${seed}`} kind={kind} seed={seed} onSeed={goSeed} onSaved={loadSolved} />
+      )}
+      {!custom && solvedSeeds.length > 0 && (
+        <p className="small muted">
+          Đã làm đúng:{' '}
+          {solvedSeeds.map((s) => (
+            <button key={s} type="button" className="btn btn-ghost btn-sm" onClick={() => goSeed(s)}>
+              <CircleCheck /> {s}
+            </button>
+          ))}
+        </p>
       )}
     </div>
   );
@@ -99,7 +118,7 @@ export function FdPractice() {
 
 /* ---------------- Đề sinh ngẫu nhiên ---------------- */
 
-function GeneratedFd({ kind, seed, onSeed }: { kind: FdExerciseKind; seed: number; onSeed: (s: number) => void }) {
+function GeneratedFd({ kind, seed, onSeed, onSaved }: { kind: FdExerciseKind; seed: number; onSeed: (s: number) => void; onSaved: () => void }) {
   const ex = React.useMemo(() => {
     try {
       return generateExercise(seed, kind);
@@ -129,6 +148,7 @@ function GeneratedFd({ kind, seed, onSeed }: { kind: FdExerciseKind; seed: numbe
     if (!value.trim()) return;
     setVerdict(checkAnswer(ex, value));
     setTries((n) => n + 1);
+    if (canSavePractice()) saveFdAnswer(kind, seed, value).then(onSaved, () => {});
   };
 
   return (
