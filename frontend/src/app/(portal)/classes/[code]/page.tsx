@@ -777,8 +777,6 @@ export default function ClassDetailPage() {
         </div>
       )}
 
-      <ClassPractice code={cls.code} />
-
       <div className="two-col">
         <div>
           <div className="card">
@@ -903,7 +901,7 @@ export default function ClassDetailPage() {
                 </p>
               </div>
               <span className="muted small">
-                {isInstructor ? `${grades.length} học sinh` : me ? 'Kết quả của bạn' : `${grades.length} học sinh`}
+                {isInstructor ? `${grades.length} sinh viên` : me ? 'Kết quả của bạn' : `${grades.length} sinh viên`}
               </span>
             </div>
             {gradesError ? (
@@ -915,7 +913,7 @@ export default function ClassDetailPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Học sinh</th>
+                      <th>Sinh viên</th>
                       <th>MSSV</th>
                       <th className="num">Đã giải</th>
                       <th className="num">Điểm hệ 10</th>
@@ -1022,7 +1020,7 @@ export default function ClassDetailPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Học sinh</th>
+                      <th>Sinh viên</th>
                       {detailColumns.map((col) => (
                         <th key={`${col.assignment_id}-${col.problem_id}`} className="num" title={col.assignment_title}>
                           <div className="mono">{col.problem_code}</div>
@@ -1175,6 +1173,8 @@ export default function ClassDetailPage() {
           </div>
         </aside>
       </div>
+
+      <ClassPractice code={cls.code} />
     </div>
   );
 }

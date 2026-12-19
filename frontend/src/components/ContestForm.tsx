@@ -405,7 +405,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
             <div className="checks">
               <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'public'} onChange={() => setPrivacy('public')} />Mọi người</label>
               <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'password'} onChange={() => setPrivacy('password')} />Có mật khẩu</label>
-              <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'classroom'} onChange={() => setPrivacy('classroom')} />Chỉ học sinh một lớp</label>
+              <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'classroom'} onChange={() => setPrivacy('classroom')} />Chỉ sinh viên một lớp</label>
             </div>
           </div>
           {privacy === 'password' && (

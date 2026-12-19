@@ -621,7 +621,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
           )}
           {contest && contest.hide_verdict && contestState === 'running' && !contest.can_manage && (
             <div className="deadline-bar" title="Kết quả chấm sẽ hiện khi kỳ thi kết thúc">
-              Kỳ thi này không hiện kết quả chấm cho đến khi kết thúc · chỉ tính lần nộp cuối cùng
+              Ẩn kết quả đến hết giờ
             </div>
           )}
           {contest && contestState === 'ended' && (

@@ -82,7 +82,8 @@ export default function RegisterPage() {
               autoComplete="username"
               minLength={3}
               maxLength={50}
-              pattern="[A-Za-z0-9_.-]+"
+              pattern="[A-Za-z0-9_.\-]+"
+              title="Chỉ dùng chữ không dấu, số và các ký tự . _ -"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="ví dụ: sv_22520001"

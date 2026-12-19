@@ -1001,6 +1001,8 @@ body.is-resizing iframe, body.is-resizing .monaco-editor { pointer-events: none;
 /* chọn bài */
 .ra-picker { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: 1.1rem; }
 .ra-pick { display: inline-flex; align-items: center; gap: .3rem; height: 30px; padding: 0 .65rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 600 .8rem var(--font-mono); cursor: pointer; }
+/* Tên CSDL đứng trước các bài của nó, vì hai CSDL đều đánh số từ 01. */
+.ra-group { flex-basis: 100%; margin-top: .35rem; color: var(--muted); font: 600 .74rem var(--font-mono); }
 .ra-pick:first-child { font-family: var(--font-sans); }
 .ra-pick:hover { border-color: var(--border-strong); color: var(--text); }
 .ra-pick.active { border-color: var(--c-violet); color: var(--text); background: color-mix(in srgb, var(--c-violet) 10%, var(--surface)); }
