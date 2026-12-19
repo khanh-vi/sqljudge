@@ -3,6 +3,7 @@
  */
 import type { ErModel } from '@/lib/er';
 import type { FdExerciseKind } from '@/lib/fd';
+import { apiFetch } from './api-fetch';
 import { getApiBaseUrl, getAuthToken, isLiveApiMode } from './auth-session';
 
 export interface FdItem {
@@ -27,7 +28,7 @@ export const canSavePractice = () => isLiveApiMode() && getAuthToken() !== null;
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Authorization: `Bearer ${getAuthToken() ?? ''}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(`${getApiBaseUrl().replace(/\/$/, '')}/api/v1${path}`, {
+  const res = await apiFetch(`${getApiBaseUrl().replace(/\/$/, '')}/api/v1${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),

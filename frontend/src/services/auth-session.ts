@@ -1,3 +1,4 @@
+import { apiFetch } from './api-fetch';
 import type { UserRole } from '../types/fulgor';
 import { setStoredUserRole } from './auth-role';
 
@@ -104,7 +105,7 @@ async function parseErrorMessage(res: Response, fallback: string): Promise<strin
 }
 
 export async function loginWithApi(username: string, password: string): Promise<AuthSession> {
-  const res = await fetch(`${getApiBaseUrl()}/api/v1/auth/login`, {
+  const res = await apiFetch(`${getApiBaseUrl()}/api/v1/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
@@ -120,7 +121,7 @@ export async function loginWithApi(username: string, password: string): Promise<
 }
 
 export async function registerWithApi(payload: RegisterPayload): Promise<AuthSession> {
-  const res = await fetch(`${getApiBaseUrl()}/api/v1/auth/register`, {
+  const res = await apiFetch(`${getApiBaseUrl()}/api/v1/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -142,7 +143,7 @@ export async function fetchCurrentUser(): Promise<AuthSessionUser | null> {
   const session = getAuthSession();
   if (!session) return null;
 
-  const res = await fetch(`${getApiBaseUrl()}/api/v1/auth/me`, {
+  const res = await apiFetch(`${getApiBaseUrl()}/api/v1/auth/me`, {
     headers: { Authorization: `Bearer ${session.token}` },
   });
 
