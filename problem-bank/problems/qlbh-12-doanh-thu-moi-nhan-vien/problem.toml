@@ -1,6 +1,0 @@
-code = "QLBH-12"
-title = "Doanh thu của từng nhân viên"
-environment = "qlbh"
-difficulty = "medium"
-mode = "query"
-tags = ["join", "group-by", "aggregate", "null"]

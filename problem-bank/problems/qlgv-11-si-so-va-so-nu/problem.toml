@@ -1,6 +1,0 @@
-code = "QLGV-11"
-title = "Sĩ số và số học viên nữ của từng lớp"
-environment = "qlgv"
-difficulty = "easy"
-mode = "query"
-tags = ["group-by", "aggregate"]

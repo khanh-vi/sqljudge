@@ -1,6 +1,0 @@
-code = "QLBH-15"
-title = "Sản phẩm giá cao hơn trung bình của nước sản xuất"
-environment = "qlbh"
-difficulty = "hard"
-mode = "query"
-tags = ["subquery", "aggregate"]

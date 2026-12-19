@@ -1,3 +1,0 @@
--- COUNT(*) đếm cả dòng NULL của LEFT JOIN nên môn không điều kiện ra 1.
-SELECT M.MAMH, M.TENMH, COUNT(*) FROM MONHOC M LEFT JOIN DIEUKIEN D ON D.MAMH = M.MAMH
-GROUP BY M.MAMH, M.TENMH

@@ -1,6 +1,0 @@
-code = "QLBH-13"
-title = "Sản phẩm bán được số lượng nhiều nhất"
-environment = "qlbh"
-difficulty = "medium"
-mode = "query"
-tags = ["join", "group-by", "aggregate"]

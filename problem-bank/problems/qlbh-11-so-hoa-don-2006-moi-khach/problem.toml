@@ -1,6 +1,0 @@
-code = "QLBH-11"
-title = "Số hóa đơn năm 2006 của từng khách hàng"
-environment = "qlbh"
-difficulty = "medium"
-mode = "query"
-tags = ["join", "group-by", "date"]

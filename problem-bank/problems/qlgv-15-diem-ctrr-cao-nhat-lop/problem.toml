@@ -1,6 +1,0 @@
-code = "QLGV-15"
-title = "Điểm CTRR lần 1 cao nhất của từng lớp"
-environment = "qlgv"
-difficulty = "hard"
-mode = "query"
-tags = ["join", "subquery", "aggregate"]
