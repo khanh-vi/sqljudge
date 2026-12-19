@@ -284,3 +284,13 @@ export function useAsync<T>(load: () => Promise<T>, deps: React.DependencyList):
   const reload = React.useCallback(() => setAttempt((n) => n + 1), []);
   return { data, error, loading, setData, reload };
 }
+
+/** Lưu một tệp server trả về xuống máy người dùng. */
+export function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}

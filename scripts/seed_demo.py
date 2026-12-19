@@ -8,13 +8,15 @@ Cách chạy (cần stack đang chạy: docker compose -f deploy/docker-compose.
 
     python scripts/seed_demo.py
 
-Chạy lại bao nhiêu lần cũng được: tài khoản đã có thì đăng nhập lại, kỳ thi đã có thì không nộp
-thêm bài (trừ khi thêm --resubmit), lớp học, bài tập và thành viên lớp được kiểm tra/tạo qua API.
+Chạy lại bao nhiêu lần cũng được: tài khoản đã có thì đăng nhập lại, kỳ thi đã có thì chỉ nộp những
+bài còn thiếu (thêm --resubmit để nộp lại tất cả). Rớt mạng thì script tự thử lại; nếu vẫn phải dừng
+giữa chừng, chạy lại đúng lệnh cũ là nộp tiếp. Lớp học, bài tập và thành viên lớp được kiểm tra/tạo qua API.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import time
@@ -74,6 +76,17 @@ STUDENTS = [
     ]),
 ]
 
+# Đề mỗi sinh viên giải đúng ở phần Luyện tập. Bảng điểm lớp chỉ tính bài luyện tập nộp sau khi giao
+# bài tập và vào lớp, không tính bài nộp trong kỳ thi.
+CLASS_PRACTICE = {
+    "sv_demo_01": "ABCDE",
+    "sv_demo_02": "ABCD",
+    "sv_demo_03": "AD",
+    "sv_demo_04": "ABCE",
+    "sv_demo_05": "A",
+    "sv_demo_06": "BD",
+}
+
 # Ca chép bài cho trang "Bài làm giống nhau", đề E (QLGV-05):
 # - thêm hai bạn giải theo lời giải chuẩn, để thấy cách viết nào là phổ biến;
 # - sv_demo_06 giải đúng bằng một cách hiếm gặp (ROW_NUMBER) có chú thích riêng;
@@ -106,6 +119,8 @@ where x.thutu = 1;
 COPY_CASE_GAP_S = 20
 
 FINAL_WAIT_S = 90
+NETWORK_TRIES = 6
+NETWORK_WAIT_S = 5
 
 
 class Api:
@@ -113,6 +128,25 @@ class Api:
         self.base_url = base_url.rstrip("/")
 
     def call(self, method: str, path: str, token: str | None = None, body: dict | None = None):
+        """Gọi API, rớt mạng thì thử lại khi chắc chắn không gửi trùng.
+
+        URLError là lỗi lúc kết nối hoặc gửi đi, nên thử lại được. Lỗi lúc chờ trả lời thì server có
+        thể đã nhận yêu cầu, nên chỉ thử lại với GET.
+        """
+        for attempt in range(1, NETWORK_TRIES + 1):
+            try:
+                return self._call_once(method, path, token, body)
+            except (OSError, http.client.HTTPException) as e:
+                reason = getattr(e, "reason", None) or e
+                not_sent = isinstance(e, urllib.error.URLError)
+                refused = isinstance(reason, ConnectionRefusedError)
+                if refused or attempt == NETWORK_TRIES or not (not_sent or method == "GET"):
+                    die(f"Mất kết nối tới {self.base_url}: {reason}\n"
+                        "       Kiểm tra mạng và server rồi chạy lại đúng lệnh cũ, script sẽ làm tiếp.")
+                print(f"  [MẠNG] Không kết nối được, thử lại lần {attempt + 1}/{NETWORK_TRIES}...")
+                time.sleep(NETWORK_WAIT_S)
+
+    def _call_once(self, method: str, path: str, token: str | None, body: dict | None):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base_url + path, data=data, method=method)
         req.add_header("User-Agent", "SQLJudge-SeedDemo/1.0")
@@ -190,6 +224,20 @@ def source_for(slug: str, variant: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def submitted_sources(api: Api, token: str) -> set[str]:
+    """Mã nguồn các bài tài khoản này đã nộp trong kỳ thi demo."""
+    status, data = api.call_retry(
+        "GET", f"/api/v1/submissions?mine=true&contest={CONTEST_SLUG}&limit=200", token
+    )
+    if status != 200 or not isinstance(data, list):
+        die(f"Không đọc được danh sách bài đã nộp (HTTP {status}): {data}")
+    return {normalize_source(s.get("source_code") or "") for s in data}
+
+
+def normalize_source(source: str) -> str:
+    return source.replace("\r\n", "\n").strip()
+
+
 def wait_verdict(api: Api, token: str, submission_id: int) -> str:
     deadline = time.time() + FINAL_WAIT_S
     verdict = "Pending"
@@ -204,7 +252,8 @@ def wait_verdict(api: Api, token: str, submission_id: int) -> str:
 
 
 def submit_copy_case(
-    api: Api, admin_token: str, tokens: dict[str, str], problem_ids: dict[str, int], contest_id: int
+    api: Api, admin_token: str, tokens: dict[str, str], problem_ids: dict[str, int], contest_id: int,
+    done: dict[str, set[str]],
 ) -> None:
     status, report = api.call("GET", f"/api/v1/subadmin/contests/{CONTEST_SLUG}/plagiarism", admin_token)
     if status == 200 and isinstance(report, dict) and any(
@@ -220,6 +269,9 @@ def submit_copy_case(
         (COPY_CASE_COPIER, COPY_CASE_COPY, "Accepted"),
     ]
     for i, (username, source, expected) in enumerate(plan):
+        if normalize_source(source) in done[username]:
+            print(f"     {username} {COPY_CASE_LABEL} -> đã nộp từ lần trước")
+            continue
         if i >= len(COPY_CASE_STANDARD_SOLVERS):
             time.sleep(COPY_CASE_GAP_S)
         status, data = api.call_retry("POST", "/api/v1/submissions", tokens[username], {
@@ -233,6 +285,35 @@ def submit_copy_case(
         verdict = wait_verdict(api, tokens[username], int(data["submission_id"]))
         mark = "  " if verdict == expected else "!!"
         print(f"  {mark} {username} {COPY_CASE_LABEL} -> {verdict}")
+
+
+def submit_class_practice(api: Api, tokens: dict[str, str], problem_ids: dict[str, int]) -> None:
+    """Nộp bài luyện tập cho bài tập của lớp, bỏ qua đề lớp đã ghi nhận là giải xong."""
+    for username, labels in CLASS_PRACTICE.items():
+        status, cls = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}", tokens[username])
+        if status != 200 or not isinstance(cls, dict):
+            die(f"{username} không đọc được lớp {CLASS_CODE} (HTTP {status}): {cls}")
+        solved = {
+            p["slug"]
+            for assignment in cls.get("assignments") or []
+            for p in assignment.get("problems") or []
+            if p.get("is_solved")
+        }
+        for label in labels:
+            slug = CONTEST_PROBLEMS[label]
+            if slug in solved:
+                print(f"     {username} {label} luyện tập -> đã giải từ lần trước")
+                continue
+            status, data = api.call_retry("POST", "/api/v1/submissions", tokens[username], {
+                "problem_id": problem_ids[label],
+                "dialect": "mssql",
+                "source_code": source_for(slug, "ok"),
+            })
+            if status not in (200, 201, 202) or not isinstance(data, dict):
+                die(f"{username} nộp bài luyện tập {label} thất bại (HTTP {status}): {data}")
+            verdict = wait_verdict(api, tokens[username], int(data["submission_id"]))
+            mark = "  " if verdict == "Accepted" else "!!"
+            print(f"  {mark} {username} {label} luyện tập -> {verdict}")
 
 
 def find_contest(api: Api, token: str) -> dict | None:
@@ -327,10 +408,15 @@ def ensure_class(
             die(f"Tạo bài tập cho lớp {CLASS_CODE} thất bại (HTTP {status}): {assign_data}")
         print(f"  Đã tạo bài tập '{CLASS_ASSIGNMENT_TITLE}' ({len(ordered_ids)} đề).")
 
+    submit_class_practice(api, tokens, problem_ids)
+
     status, grades = api.call_retry("GET", f"/api/v1/classes/{CLASS_CODE}/grades", admin_token)
     if status != 200 or not isinstance(grades, list):
         die(f"Không đọc được bảng điểm lớp {CLASS_CODE} (HTTP {status}): {grades}")
-    print(f"  Lớp {CLASS_CODE} có {len(grades)} sinh viên trong bảng điểm (qua API).")
+    print(f"  Lớp {CLASS_CODE} có {len(grades)} sinh viên trong bảng điểm (qua API):")
+    for row in grades:
+        print(f"     {row.get('student_code')} {row.get('full_name')}: "
+              f"{row.get('solved_problems')}/{row.get('total_problems')} đề, {row.get('grade_10')} điểm")
 
 
 def main() -> None:
@@ -396,20 +482,25 @@ def main() -> None:
             die(f"{username} không tham gia được kỳ thi (HTTP {status}): {data}")
 
     print("\n=== 4. Bài nộp ===")
+    done: dict[str, set[str]] = {username: set() for username in tokens}
+    if already and not args.resubmit:
+        done = {username: submitted_sources(api, token) for username, token in tokens.items()}
     if already and args.copy_case and not args.resubmit:
         print("  Bỏ qua bài nộp thường (--copy-case).")
-    elif already and not args.resubmit:
-        print("  Kỳ thi đã có từ lần chạy trước nên không nộp thêm. Thêm --resubmit để nộp lại.")
     else:
         unexpected = 0
         for username, _, _, plan in STUDENTS:
             for label, variant in plan:
                 slug = CONTEST_PROBLEMS[label]
+                source = source_for(slug, variant)
+                if normalize_source(source) in done[username]:
+                    print(f"     {username} {label} {variant:<24} -> đã nộp từ lần trước")
+                    continue
                 status, data = api.call_retry("POST", "/api/v1/submissions", tokens[username], {
                     "problem_id": problem_ids[label],
                     "contest_id": contest_id,
                     "dialect": "mssql",
-                    "source_code": source_for(slug, variant),
+                    "source_code": source,
                 })
                 if status == 400 and isinstance(data, dict) and variant != "ok":
                     # Lớp chặn câu lệnh từ chối ngay, bài không được lưu thành bài nộp.
@@ -427,10 +518,7 @@ def main() -> None:
             print(f"  [CẢNH BÁO] {unexpected} bài nộp ra kết quả khác dự kiến (đánh dấu !!).")
 
     print("\n=== 4b. Ca chép bài ===")
-    if already and not (args.resubmit or args.copy_case):
-        print("  Bỏ qua. Thêm --copy-case để nộp thêm ca này vào kỳ thi đã có.")
-    else:
-        submit_copy_case(api, admin_token, tokens, problem_ids, contest_id)
+    submit_copy_case(api, admin_token, tokens, problem_ids, contest_id, done)
 
     if args.skip_class:
         print("\n=== 5. Lớp học: bỏ qua (--skip-class) ===")

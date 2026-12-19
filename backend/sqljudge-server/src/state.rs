@@ -193,19 +193,41 @@ impl AppState {
         Ok(problems.values().find(|p| p.id == id).cloned())
     }
 
-    /// Environment IDs that own at least one dataset loaded from `problem-bank/`.
-    pub async fn bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+    /// IDs of the problems loaded from `problem-bank/`, which the web UI must not edit. Teachers may
+    /// write their own problems on the same environments; those are not included.
+    pub async fn bank_problem_ids(&self) -> Result<HashSet<i64>, String> {
         if let Some(ref db) = self.db {
-            return db.list_bank_environment_ids().await;
+            return db.list_bank_problem_ids().await;
         }
-        Ok(read_lock(&self.datasets)
-            .iter()
-            .filter(|d| {
-                d.schema_namespace
-                    .starts_with(crate::problem_bank::BANK_NAMESPACE_PREFIX)
-            })
-            .map(|d| d.environment_id)
+        let slugs = read_lock(&self.bank_problem_slugs);
+        Ok(read_lock(&self.problems)
+            .values()
+            .filter(|p| slugs.contains(&p.slug))
+            .map(|p| p.id)
             .collect())
+    }
+
+    /// Finds a listed problem that `actor` may not put in a contest or an assignment: it does not
+    /// exist, or it is another teacher's draft. Problems in `already_attached` are always allowed, so
+    /// an assignment stays editable after its author hides a problem.
+    pub async fn first_unusable_problem(
+        &self,
+        problem_ids: &[i64],
+        actor: &AuthUser,
+        already_attached: &HashSet<i64>,
+    ) -> Result<Option<i64>, String> {
+        for id in problem_ids {
+            let usable = self.load_problem_by_id(*id).await?.is_some_and(|p| {
+                p.is_visible
+                    || actor.role.is_admin()
+                    || p.created_by == Some(actor.id)
+                    || already_attached.contains(id)
+            });
+            if !usable {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
     }
 
     /// True if `slug` matches a problem loaded from `problem-bank/`.

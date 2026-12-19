@@ -918,7 +918,7 @@ pub async fn list_editable_problems(
     subadmin: SubadminUser,
 ) -> Result<Json<Vec<EditableProblemSummaryDto>>, ApiError> {
     let is_admin = subadmin.0.role.is_admin();
-    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
+    let bank_ids = state.bank_problem_ids().await.map_err(db_err)?;
     let records = if let Some(ref db) = state.db {
         db.list_editable_problems(subadmin.0.id, is_admin)
             .await
@@ -936,8 +936,7 @@ pub async fn list_editable_problems(
     let list = records
         .into_iter()
         .map(|p| {
-            let is_bank =
-                state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
+            let is_bank = state.is_bank_problem_slug(&p.slug) || bank_ids.contains(&p.id);
             EditableProblemSummaryDto {
                 id: p.id,
                 code: p.code,
@@ -976,7 +975,6 @@ pub async fn get_problem_for_editor(
         dto.is_bank = dto.is_bank || state.is_bank_problem_slug(&dto.slug);
         dto
     } else {
-        let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
         let problems = read_lock(&state.problems);
         let p = problems.get(&slug).ok_or_else(|| {
             api_error(
@@ -985,7 +983,7 @@ pub async fn get_problem_for_editor(
                 format!("Không tìm thấy đề '{slug}'."),
             )
         })?;
-        let is_bank = state.is_bank_problem_slug(&p.slug) || bank_envs.contains(&p.environment_id);
+        let is_bank = state.is_bank_problem_slug(&p.slug);
         let wrong_map = read_lock(&state.problem_wrong_solutions);
         let wrong_solutions = wrong_map.get(&p.id).cloned().unwrap_or_default();
 
@@ -1440,19 +1438,15 @@ async fn save_problem_inner(
         };
     }
 
-    let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
     let mut problems = write_lock(&state.problems);
     let existing = problems.get(&draft.slug).cloned();
-    let existing_in_bank_env = existing
-        .as_ref()
-        .is_some_and(|p| bank_envs.contains(&p.environment_id));
-    if bank_envs.contains(&env.id) || is_bank_slug || existing_in_bank_env {
+    if is_bank_slug {
         return Err(api_error(
             StatusCode::CONFLICT,
             "BANK_PROBLEM_PROTECTED",
             format!(
-                "Đề '{}' hoặc môi trường '{}' thuộc problem-bank/, không thể sửa từ giao diện web.",
-                draft.slug, draft.environment_slug
+                "Đề '{}' thuộc ngân hàng đề (problem-bank/), không thể sửa từ giao diện web.",
+                draft.slug
             ),
         ));
     }
@@ -1666,7 +1660,6 @@ pub async fn set_problem_visibility(
             }
         }
     } else {
-        let bank_envs = state.bank_environment_ids().await.map_err(db_err)?;
         let mut problems = write_lock(&state.problems);
         let p = problems.get_mut(&slug).ok_or_else(|| {
             api_error(
@@ -1675,7 +1668,7 @@ pub async fn set_problem_visibility(
                 format!("Không tìm thấy đề '{slug}'."),
             )
         })?;
-        if is_bank_slug || bank_envs.contains(&p.environment_id) {
+        if is_bank_slug {
             return Err(api_error(
                 StatusCode::CONFLICT,
                 "BANK_PROBLEM_PROTECTED",

@@ -86,7 +86,7 @@ fn map_class_action_error(err: ClassActionError) -> ApiError {
 }
 
 /// Escapes a CSV cell and neutralizes spreadsheet formulas (`=`, `+`, `-`, `@`, `\t`, `\r`).
-fn csv_escape(val: &str) -> String {
+pub(crate) fn csv_escape(val: &str) -> String {
     let trimmed = val.trim_start();
     let neutralized: std::borrow::Cow<'_, str> =
         if trimmed.starts_with(['=', '+', '-', '@']) || val.starts_with(['\t', '\r']) {
@@ -460,6 +460,7 @@ fn compute_in_memory_grades(
 
         out.push(StudentGradeDto {
             user_id: user.id,
+            username: user.username.clone(),
             student_code: user
                 .student_code
                 .clone()
@@ -1015,11 +1016,16 @@ pub async fn create_assignment(
         if !seen.insert(*pid) {
             continue;
         }
-        let Some(p) = problems_map.values().find(|rec| rec.id == *pid) else {
+        let Some(p) = problems_map.values().find(|rec| {
+            rec.id == *pid
+                && (rec.is_visible
+                    || subadmin.0.role.is_admin()
+                    || rec.created_by == Some(subadmin.0.id))
+        }) else {
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "PROBLEM_NOT_FOUND",
-                format!("Đề bài ID {pid} không tồn tại."),
+                format!("Đề bài ID {pid} không tồn tại hoặc là đề nháp của giảng viên khác."),
             ));
         };
         attached.push(AssignmentProblemDto {
@@ -1141,11 +1147,20 @@ pub async fn update_assignment(
         if !seen.insert(*pid) {
             continue;
         }
-        let Some(p) = problems_map.values().find(|rec| rec.id == *pid) else {
+        let Some(p) = problems_map.values().find(|rec| {
+            rec.id == *pid
+                && (rec.is_visible
+                    || subadmin.0.role.is_admin()
+                    || rec.created_by == Some(subadmin.0.id)
+                    || existing_assignment
+                        .problems
+                        .iter()
+                        .any(|a| a.problem_id == rec.id))
+        }) else {
             return Err(api_error(
                 StatusCode::BAD_REQUEST,
                 "PROBLEM_NOT_FOUND",
-                format!("Đề bài ID {pid} không tồn tại."),
+                format!("Đề bài ID {pid} không tồn tại hoặc là đề nháp của giảng viên khác."),
             ));
         };
         attached.push(AssignmentProblemDto {
