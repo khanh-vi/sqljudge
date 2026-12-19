@@ -41,6 +41,15 @@ export function Topbar() {
   const session = useAuthSession();
   const liveMode = isLiveApiMode();
   const menuRef = React.useRef<HTMLDetailsElement>(null);
+  // Đề mở từ trang kỳ thi (?contest=...) nằm ở /problems nhưng thuộc mục Kỳ thi.
+  const [inContest, setInContest] = React.useState(false);
+  React.useEffect(() => {
+    setInContest(new URLSearchParams(window.location.search).has('contest'));
+  }, [pathname]);
+  const isActive = (href: string) => {
+    if (pathname.startsWith('/problems') && inContest) return href === '/contests';
+    return pathname.startsWith(href);
+  };
 
   const effectiveUsername = session?.user.username ?? CURRENT_USERNAME;
   const displayName = session?.user.full_name ?? effectiveUsername;
@@ -73,7 +82,7 @@ export function Topbar() {
 
       <nav className="nav" aria-label="Điều hướng chính">
         {NAV.map(({ href, label, icon: Icon, tone }) => (
-          <Link key={href} data-tone={tone} className={`nav-link${pathname.startsWith(href) ? ' active' : ''}`} href={href}>
+          <Link key={href} data-tone={tone} className={`nav-link${isActive(href) ? ' active' : ''}`} href={href}>
             <Icon />
             {label}
           </Link>
