@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Check, Clock, Download, LogOut, Pencil, Plus, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
+import { Check, Clock, Download, LogOut, Pencil, Plus, Printer, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
 import type { Classroom, ClassroomAssignment, Problem, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
@@ -574,6 +574,11 @@ export default function ClassDetailPage() {
               <Trash2 style={{ width: 15, height: 15 }} /> {deletingClass ? 'Đang xoá…' : 'Xoá lớp'}
             </button>
             {grades.length > 0 && (
+              <button type="button" className="btn" onClick={() => window.print()}>
+                <Printer /> In bảng điểm
+              </button>
+            )}
+            {grades.length > 0 && (
               <button
                 type="button"
                 className="btn"
@@ -892,7 +897,7 @@ export default function ClassDetailPage() {
             </div>
           </div>
 
-          <div className="table-card" style={{ marginTop: '1.4rem' }}>
+          <div className="table-card print-target" style={{ marginTop: '1.4rem' }}>
             <div className="card-head">
               <div>
                 <h2>Bảng điểm</h2>

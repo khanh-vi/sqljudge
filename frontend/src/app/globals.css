@@ -1349,3 +1349,22 @@ body.is-resizing iframe, body.is-resizing .monaco-editor { pointer-events: none;
   .steps-sim { grid-column: 1 / -1; }
   .steps-gap { padding-left: .6rem; }
 }
+
+/* ---------- In bảng xếp hạng và bảng điểm lớp ---------- */
+@media print {
+  @page { size: A4 landscape; margin: 12mm; }
+  :root, :root[data-theme="dark"] {
+    --bg: #fff; --surface: #fff; --surface-2: #fff; --surface-3: #fff;
+    --border: #999; --border-strong: #666; --text: #000; --text-2: #000; --muted: #333;
+    color-scheme: light;
+  }
+  body { background: #fff; }
+  .topbar, footer, .breadcrumb, .page-actions, .btn, .msg { display: none !important; }
+  /* Trang có vùng in: chỉ giữ tiêu đề và vùng đó. */
+  body:has(.print-target) main .card { display: none !important; }
+  body:has(.print-target) main .two-col { display: block; }
+  body:has(.print-target) main .two-col > *:not(:has(.print-target)) { display: none !important; }
+  .table-card, .table-scroll { overflow: visible !important; box-shadow: none; }
+  .print-target thead { display: table-header-group; }
+  .print-target tr { break-inside: avoid; }
+}
