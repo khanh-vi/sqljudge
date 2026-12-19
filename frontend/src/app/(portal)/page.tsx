@@ -41,7 +41,7 @@ export default function HomePage() {
 
         <h1>Viết SQL. Chấm ngay.<br /><span className="grad-text">Biết chính xác sai ở đâu.</span></h1>
         <p className="lead">
-          Nền tảng luyện và thi SQL cho học sinh, sinh viên: đề có test ẩn, bài tập của lớp,
+          Nền tảng luyện và thi SQL cho sinh viên: đề có test ẩn, bài tập của lớp,
           kỳ thi với bảng xếp hạng trực tiếp. Mỗi bài nộp chạy trên dữ liệu thật trong chưa đầy một giây.
         </p>
         <div className="hero-actions">

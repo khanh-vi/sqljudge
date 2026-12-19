@@ -300,13 +300,13 @@ export default function ClassesPage() {
                   {(c.is_instructor ?? teacher) ? (
                     <span className="badge badge-accent">Giáo viên</span>
                   ) : (
-                    <span className="badge">Học sinh</span>
+                    <span className="badge">Sinh viên</span>
                   )}
                   <span className="badge">{c.semester}</span>
                 </div>
                 <h3>{c.name}</h3>
                 <p className="muted small" style={{ margin: 0 }}>
-                  {c.instructor_name} · {c.student_count} học sinh · {c.assignments.length} bài tập
+                  {c.instructor_name} · {c.student_count} sinh viên · {c.assignments.length} bài tập
                 </p>
                 <div className="foot">
                   <span className="class-code">{c.code}</span>
