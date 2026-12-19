@@ -41,6 +41,9 @@ const EXAMPLES: { label: string; code: string }[] = [
   },
 ];
 
+/** CSDL của một đề theo mã đề: QLBH-DS01 thuộc QLBH. */
+const codeGroup = (code?: string) => code?.replace(/-DS.*$/, '');
+
 function readStorage(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -417,17 +420,19 @@ function RaWorkspace({
                 <button type="button" className={`ra-pick${!problem && !loadingProblem ? ' active' : ''}`} onClick={() => onSelect(null)}>
                   Sân tập
                 </button>
-                {list.map((p) => (
-                  <button
-                    type="button"
-                    key={p.slug}
-                    title={p.title}
-                    className={`ra-pick${problem?.slug === p.slug ? ' active' : ''}`}
-                    onClick={() => onSelect(p.slug)}
-                  >
-                    <StatusIcon state={p.is_solved || accepted?.has(p.slug) || (problem?.slug === p.slug && problem.is_solved) ? 'solved' : null} />
-                    {p.code.replace(/^.*-DS/, '')}
-                  </button>
+                {list.map((p, i) => (
+                  <React.Fragment key={p.slug}>
+                    {codeGroup(p.code) !== codeGroup(list[i - 1]?.code) && <span className="ra-group">{codeGroup(p.code)}</span>}
+                    <button
+                      type="button"
+                      title={p.title}
+                      className={`ra-pick${problem?.slug === p.slug ? ' active' : ''}`}
+                      onClick={() => onSelect(p.slug)}
+                    >
+                      <StatusIcon state={p.is_solved || accepted?.has(p.slug) || (problem?.slug === p.slug && problem.is_solved) ? 'solved' : null} />
+                      {p.code.replace(/^.*-DS/, '')}
+                    </button>
+                  </React.Fragment>
                 ))}
               </nav>
 
