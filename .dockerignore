@@ -1,5 +1,5 @@
 # Ngữ cảnh build của deploy/Dockerfile.server (gốc repo)
-target/
+**/target/
 **/node_modules/
 frontend/
 legacy/

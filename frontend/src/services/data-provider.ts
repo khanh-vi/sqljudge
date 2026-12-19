@@ -116,6 +116,9 @@ export interface DataProvider {
 
   getContestStandings(slug: string): Promise<ContestStanding[]>;
 
+  /** Kết quả kỳ thi dạng CSV mở bằng Excel; chỉ giảng viên tạo kỳ thi và admin. */
+  exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }>;
+
   /** Organizer only: groups of near-identical submissions in a contest. */
   getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
 
@@ -494,6 +497,16 @@ export class MockDataProvider implements DataProvider {
   async getContestStandings(_slug: string): Promise<ContestStanding[]> {
     await sleep(60);
     return mockIcpcStandings;
+  }
+
+  async exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }> {
+    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const rows = mockIcpcStandings.map((r) => [
+      r.rank, r.student_code ?? '', r.username, r.full_name, r.total_score, r.total_penalty_min,
+    ]);
+    const head = ['Hạng', 'MSSV', 'Tên đăng nhập', 'Họ và tên', 'Số bài đúng', 'Penalty (phút)'];
+    const csv = '\uFEFF' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+    return { filename: `KetQua_${slug}.csv`, blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }) };
   }
 
   async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
@@ -1617,6 +1630,16 @@ export class AxumApiDataProvider implements DataProvider {
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
     const raw: WireStanding[] | { standings: WireStanding[] } = await res.json();
     return (Array.isArray(raw) ? raw : raw.standings).map(normalizeStanding);
+  }
+
+  async exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }> {
+    const res = await apiFetch(
+      `${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/standings/export`,
+      { headers: this.authHeaders() }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải kết quả kỳ thi');
+    const match = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') ?? '');
+    return { filename: match?.[1] ?? `KetQua_${slug}.csv`, blob: await res.blob() };
   }
 
   subscribeContestStandings(

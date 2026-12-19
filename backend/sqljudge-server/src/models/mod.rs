@@ -373,6 +373,9 @@ pub struct StudentProblemGradeDto {
 pub struct StudentGradeDto {
     #[serde(default)]
     pub user_id: i64,
+    /// Lets the teacher open this student's submissions from the gradebook.
+    #[serde(default)]
+    pub username: String,
     pub student_code: String,
     pub full_name: String,
     pub class_code: String,

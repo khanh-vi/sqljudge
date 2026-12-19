@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { CircleCheck, CircleX, Lightbulb, PencilLine, Shuffle } from 'lucide-react';
 import {
   FdError,
@@ -41,7 +41,6 @@ interface Problem {
 }
 
 export function FdPractice() {
-  const router = useRouter();
   const params = useSearchParams();
   const kind = (KINDS.find((k) => k.kind === params.get('dang'))?.kind ?? 'keys') as FdExerciseKind;
   const custom = params.get('tu-nhap') === '1';
@@ -58,7 +57,7 @@ export function FdPractice() {
       if (v === null) sp.delete(k);
       else sp.set(k, v);
     }
-    router.replace(`/on-thi?${sp.toString()}`, { scroll: false });
+    window.history.replaceState(null, '', `/on-thi?${sp.toString()}`);
   };
   // Các đề đã làm đúng (server chấm và lưu).
   const [solved, setSolved] = React.useState<FdItem[]>([]);

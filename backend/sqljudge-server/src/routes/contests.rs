@@ -3,7 +3,10 @@
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::sse::{Event, KeepAlive, Sse},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -16,7 +19,9 @@ use std::time::Duration;
 
 use crate::auth::jwt::verify_jwt;
 use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
-use crate::models::{ContestRecord, ContestStandingRecord, SubmissionRecord};
+use crate::models::{
+    ContestRecord, ContestStandingRecord, ProblemScoreboardCell, SubmissionRecord,
+};
 use crate::plagiarism::{build_report, reference_forms, PlagiarismReportDto};
 use crate::state::AppState;
 
@@ -422,8 +427,12 @@ pub struct CreateContestResponse {
 type ApiError = (StatusCode, Json<serde_json::Value>);
 
 /// Checks a contest's problem list and gives every problem its label and points.
+///
+/// `already_attached` holds the problems the contest has now (empty for a new contest).
 async fn build_problem_labels(
     state: &AppState,
+    actor: &AuthUser,
+    already_attached: &std::collections::HashSet<i64>,
     problem_ids: &[i64],
     customizations: Option<&HashMap<i64, ProblemCustomizationInput>>,
 ) -> Result<Vec<(i64, String, i32)>, ApiError> {
@@ -442,24 +451,16 @@ async fn build_problem_labels(
             "Mỗi đề chỉ được xuất hiện một lần trong kỳ thi.",
         ));
     }
-    for pid in problem_ids {
-        match state.load_problem_by_id(*pid).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(contest_error(
-                    StatusCode::BAD_REQUEST,
-                    "UNKNOWN_PROBLEM",
-                    &format!("Problem {pid} does not exist."),
-                ));
-            }
-            Err(e) => {
-                return Err(contest_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "DATABASE_ERROR",
-                    &e,
-                ));
-            }
-        }
+    let unusable = state
+        .first_unusable_problem(problem_ids, actor, already_attached)
+        .await
+        .map_err(|e| contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e))?;
+    if let Some(pid) = unusable {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "UNKNOWN_PROBLEM",
+            &format!("Đề ID {pid} không tồn tại hoặc là đề nháp của giảng viên khác."),
+        ));
     }
     if let Some(custom) = customizations {
         if custom.values().any(|c| c.points <= 0) {
@@ -610,6 +611,8 @@ pub async fn create_contest(
     }
     let problems_with_labels = build_problem_labels(
         &state,
+        &subadmin.0,
+        &std::collections::HashSet::new(),
         &payload.problem_ids,
         payload.problem_customizations.as_ref(),
     )
@@ -1099,6 +1102,164 @@ pub async fn get_contest_standings(
     }))
 }
 
+/// Text of one problem cell in the exported results.
+fn export_cell_text(rule: ScoringRule, cell: Option<&ProblemScoreboardCell>) -> String {
+    let Some(cell) = cell.filter(|c| c.status != "unattempted") else {
+        return String::new();
+    };
+    if rule != ScoringRule::Icpc {
+        return cell.score.to_string();
+    }
+    if cell.status == "accepted" {
+        let minute = cell.solved_time_sec.unwrap_or(0) / 60;
+        format!("Đúng - phút {minute} - {} lần nộp", cell.attempts)
+    } else {
+        format!("Sai - {} lần nộp", cell.attempts)
+    }
+}
+
+/// GET /api/v1/contests/:slug/standings/export — contest results as a UTF-8 BOM CSV (opens in
+/// Excel). Only the contest's teacher and admins. Registered students who never submitted are
+/// listed at the end, so the file covers the whole class.
+pub async fn export_contest_standings(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(slug): Path<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let contest = find_contest_by_slug(&state, &slug).await?;
+    if !is_contest_organizer(&contest, &auth_user) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error_code": "CONTEST_FORBIDDEN",
+                "message": "Chỉ giảng viên tạo kỳ thi hoặc quản trị viên mới tải được kết quả."
+            })),
+        ));
+    }
+
+    let database_error = |e: String| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error_code": "DATABASE_ERROR", "message": e })),
+        )
+    };
+    let rows = compute_standings_for_viewer(&state, &contest, &auth_user)
+        .await
+        .map_err(database_error)?;
+    let contestants = if let Some(ref db) = state.db {
+        db.list_contestants(contest.id)
+            .await
+            .map_err(database_error)?
+    } else {
+        let participants = crate::state::read_lock(&state.contest_participants);
+        let users = crate::state::read_lock(&state.users);
+        let mut list: Vec<_> = users
+            .values()
+            .filter(|u| participants.contains(&(contest.id, u.id)))
+            .filter(|u| u.id != contest.created_by && !u.role.is_admin())
+            .map(|u| {
+                (
+                    u.id,
+                    u.username.clone(),
+                    u.student_code.clone(),
+                    u.full_name.clone(),
+                )
+            })
+            .collect();
+        list.sort_by(|a, b| a.1.cmp(&b.1));
+        list
+    };
+    let problems = load_contest_problem_dtos(&state, contest.id).await;
+    let icpc = contest.rule_type == ScoringRule::Icpc;
+
+    let mut lines: Vec<Vec<String>> = Vec::with_capacity(rows.len() + 1);
+    let mut head: Vec<String> = ["Hạng", "MSSV", "Tên đăng nhập", "Họ và tên"]
+        .map(String::from)
+        .to_vec();
+    if icpc {
+        head.extend(["Số bài đúng", "Penalty (phút)"].map(String::from));
+    } else {
+        head.push("Tổng điểm".to_string());
+    }
+    head.extend(
+        problems
+            .iter()
+            .map(|p| format!("{} - {}", p.display_label, p.title)),
+    );
+    head.push("Ghi chú".to_string());
+    let columns = head.len();
+    lines.push(head);
+
+    let ranked: std::collections::HashSet<i64> = rows.iter().map(|r| r.user_id).collect();
+    for row in &rows {
+        let mut line = vec![
+            row.rank.to_string(),
+            row.student_code.clone().unwrap_or_default(),
+            row.username.clone(),
+            row.full_name.clone(),
+            row.total_score.to_string(),
+        ];
+        if icpc {
+            line.push((row.total_penalty_sec / 60).to_string());
+        }
+        line.extend(problems.iter().map(|p| {
+            export_cell_text(
+                contest.rule_type,
+                row.problem_breakdown.get(&p.display_label),
+            )
+        }));
+        line.push(String::new());
+        lines.push(line);
+    }
+    for (user_id, username, student_code, full_name) in contestants {
+        if ranked.contains(&user_id) {
+            continue;
+        }
+        let mut line = vec![
+            String::new(),
+            student_code.unwrap_or_default(),
+            username,
+            full_name,
+            "0".to_string(),
+        ];
+        line.resize(columns - 1, String::new());
+        line.push("Không nộp bài".to_string());
+        lines.push(line);
+    }
+
+    let mut csv = String::from('\u{FEFF}');
+    for line in lines {
+        let cells: Vec<String> = line
+            .iter()
+            .map(|c| crate::routes::classes::csv_escape(c))
+            .collect();
+        csv.push_str(&cells.join(","));
+        csv.push_str("\r\n");
+    }
+
+    let safe_slug: String = slug
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"KetQua_{safe_slug}.csv\""),
+            ),
+        ],
+        csv,
+    )
+        .into_response())
+}
+
 /// GET /api/v1/contests/:slug/stream — SSE real-time contest standings updates.
 pub async fn stream_contest_standings(
     auth_user: AuthUser,
@@ -1532,7 +1693,21 @@ pub async fn update_contest(
 
     let problems = match payload.problem_ids.as_deref() {
         Some(ids) => {
-            Some(build_problem_labels(&state, ids, payload.problem_customizations.as_ref()).await?)
+            let attached = load_contest_problem_dtos(&state, contest.id)
+                .await
+                .into_iter()
+                .map(|p| p.problem_id)
+                .collect();
+            Some(
+                build_problem_labels(
+                    &state,
+                    &auth_user,
+                    &attached,
+                    ids,
+                    payload.problem_customizations.as_ref(),
+                )
+                .await?,
+            )
         }
         None => None,
     };

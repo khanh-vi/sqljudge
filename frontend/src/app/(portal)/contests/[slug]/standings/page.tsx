@@ -3,10 +3,10 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { Printer, Snowflake, Trophy } from 'lucide-react';
+import { Download, Printer, Snowflake, Trophy } from 'lucide-react';
 import type { Contest, ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
-import { contestFreezeAt, contestStatus, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
+import { contestFreezeAt, contestStatus, downloadBlob, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
 function IcpcCell({ c }: { c?: ProblemStanding }) {
@@ -52,6 +52,8 @@ export default function StandingsPage() {
     }
   }, [slug]);
   const [rows, setRows] = React.useState<ContestStanding[] | null>(null);
+  const [exporting, setExporting] = React.useState(false);
+  const [exportError, setExportError] = React.useState<string | null>(null);
   // Bản kỳ thi mới nhất: giờ kết thúc hoặc giờ đóng băng có thể bị giáo viên đổi khi trang đang mở.
   const [liveContest, setLiveContest] = React.useState<Contest | null>(null);
 
@@ -97,6 +99,19 @@ export default function StandingsPage() {
     );
   }
 
+  const exportCsv = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const { filename, blob } = await provider.exportContestStandingsCsv(contest.slug);
+      downloadBlob(filename, blob);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Không thể tải kết quả kỳ thi.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const status = contestStatus(contest, now);
   // Kỳ thi ẩn kết quả: bảng xếp hạng chỉ mở sau khi kết thúc (giáo viên tạo kỳ thi và admin vẫn xem được).
   if (contest.hide_verdict && status !== 'ended' && !contest.can_manage) {
@@ -137,9 +152,16 @@ export default function StandingsPage() {
           {status === 'running' && (
             <span className="badge badge-ok badge-dot live-dot" style={{ height: 38, padding: '0 .9rem' }}>Còn <Countdown target={contest.end_time} /></span>
           )}
+          {contest.can_manage && (
+            <button type="button" className="btn" onClick={() => void exportCsv()} disabled={exporting}>
+              <Download /> {exporting ? 'Đang tải…' : 'Tải kết quả CSV (Excel)'}
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => window.print()}><Printer /> In bảng xếp hạng</button>
         </div>
       </div>
+
+      {exportError && <div className="msg msg-error">{exportError}</div>}
 
       {frozen && (
         <div className="frozen-banner">

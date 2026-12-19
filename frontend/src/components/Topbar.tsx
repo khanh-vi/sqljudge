@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Inbox, List, LogIn, LogOut, Moon, Plus, Settings, Sun, Trophy, User, UserPlus, Users, Award, GraduationCap } from 'lucide-react';
+import { Inbox, Library, List, LogIn, LogOut, Moon, Plus, Settings, Sun, Trophy, User, UserPlus, Users, Award, GraduationCap } from 'lucide-react';
 import type { UserRole } from '@/types/fulgor';
 import { setStoredUserRole } from '@/services/auth-role';
 import { clearAuthSession, isLiveApiMode } from '@/services/auth-session';
@@ -32,6 +32,8 @@ const NAV = [
   { href: '/on-thi', label: 'Ôn thi', icon: GraduationCap, tone: 'violet' },
 ];
 
+const BANK_NAV = { href: '/ngan-hang-de', label: 'Ngân hàng đề', icon: Library, tone: 'cyan' };
+
 const PREVIEW_ROLES: UserRole[] = ['member', 'subadmin', 'admin'];
 
 export function Topbar() {
@@ -47,6 +49,8 @@ export function Topbar() {
     setInContest(new URLSearchParams(window.location.search).has('contest'));
   }, [pathname]);
   const isActive = (href: string) => {
+    // Trang soạn đề thuộc Ngân hàng đề dù đường dẫn nằm dưới /problems.
+    if (pathname.startsWith('/problems/editor')) return href === BANK_NAV.href;
     if (pathname.startsWith('/problems') && inContest) return href === '/contests';
     return pathname.startsWith(href);
   };
@@ -81,7 +85,7 @@ export function Topbar() {
       </Link>
 
       <nav className="nav" aria-label="Điều hướng chính">
-        {NAV.map(({ href, label, icon: Icon, tone }) => (
+        {(isOrganizer(effectiveRole) ? [...NAV, BANK_NAV] : NAV).map(({ href, label, icon: Icon, tone }) => (
           <Link key={href} data-tone={tone} className={`nav-link${isActive(href) ? ' active' : ''}`} href={href}>
             <Icon />
             {label}

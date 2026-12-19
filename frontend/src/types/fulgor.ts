@@ -321,6 +321,7 @@ export interface StudentProblemGrade {
 
 export interface StudentGrade {
   user_id?: number;
+  username?: string; // để giảng viên mở bài làm của sinh viên
   student_code: string;
   full_name: string;
   class_code: string;

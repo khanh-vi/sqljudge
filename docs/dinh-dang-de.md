@@ -198,7 +198,7 @@ Server đọc `problem-bank/` mỗi lần khởi động ([`problem_bank.rs`](..
 
 Script môi trường viết tên bảng trần như trên SSMS. Khi nạp, server tự thêm `[{namespace}].` trước mỗi tên bảng (bỏ qua chuỗi, chú thích và tên đã có dấu chấm), để mỗi lần chấm dựng dữ liệu trong schema riêng. Vì vậy không được đặt tên cột trùng tên bảng; server báo lỗi nếu gặp.
 
-Nạp lại là cập nhật theo `slug`: sửa đề thì đề trên server đổi theo. Bộ ẩn bị xóa khỏi thư mục thì bị xóa khỏi server. Đề bị xóa khỏi thư mục thì bị ẩn (`is_visible = false`), không xóa, để bài nộp cũ vẫn xem được.
+Nạp lại là cập nhật theo `slug`: sửa đề thì đề trên server đổi theo. Bộ ẩn bị xóa khỏi thư mục thì bị xóa khỏi server. Đề bị xóa khỏi thư mục thì bị ẩn (`is_visible = false`), không xóa, để bài nộp cũ vẫn xem được. Đề giảng viên soạn trên web dùng chung QLBH, QLGV không bị ảnh hưởng: cột `problems.bank_managed` cho biết đề nào do `problem-bank/` quản lý.
 
 Khi đã nạp `problem-bank/`, ba đề mẫu có sẵn trong server (QLGV00–02: `engineering-staff-roster`, `student-highest-gpa-by-class`, `high-gpa-students`) không còn trong danh sách Luyện tập. Chúng vẫn mở được bằng slug, dùng được trong kỳ thi và nộp bài được, vì `scripts/test_persistence.py`, `test_contest.py` và `test_backend.py` dùng chúng để thử mà không cần SQL Server.
 

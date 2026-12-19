@@ -297,7 +297,7 @@ pub async fn list_problems(
         .dialects_by_environment()
         .await
         .map_err(database_error)?;
-    let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
+    let bank_ids = state.bank_problem_ids().await.map_err(database_error)?;
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
     let env_names = state.environment_names().await.map_err(database_error)?;
     let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
@@ -305,8 +305,7 @@ pub async fn list_problems(
         .iter()
         .map(|p| {
             let supported = dialects.get(&p.environment_id).cloned().unwrap_or_default();
-            let is_bank =
-                bank_envs.contains(&p.environment_id) || state.is_bank_problem_slug(&p.slug);
+            let is_bank = bank_ids.contains(&p.id) || state.is_bank_problem_slug(&p.slug);
             ProblemDetailDto::new(p, supported, is_bank)
                 .with_environment_name(&env_names)
                 .with_viewer_status(status.as_ref())
@@ -360,9 +359,8 @@ pub async fn get_problem(
         .dialects_for_environment(problem.environment_id)
         .await
         .map_err(database_error)?;
-    let bank_envs = state.bank_environment_ids().await.map_err(database_error)?;
-    let is_bank =
-        bank_envs.contains(&problem.environment_id) || state.is_bank_problem_slug(&problem.slug);
+    let bank_ids = state.bank_problem_ids().await.map_err(database_error)?;
+    let is_bank = bank_ids.contains(&problem.id) || state.is_bank_problem_slug(&problem.slug);
     let status = viewer_problem_status(&state, viewer.as_ref()).await?;
     let hidden = viewer_hidden_problems(&state, viewer.as_ref()).await?;
     Ok(Json(
