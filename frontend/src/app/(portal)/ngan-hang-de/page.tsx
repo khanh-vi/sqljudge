@@ -7,6 +7,7 @@ import type { ProblemDifficulty } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, useAsync, useCurrentUser, useRole } from '@/lib/ui';
 import { normalizeVietnamese } from '@/lib/text';
+import { useUrlState } from '@/lib/useUrlState';
 import { DifficultyBadge, Empty, LoadError, Loading, PageIcon } from '@/components/ui-kit';
 
 interface Row {
@@ -39,7 +40,7 @@ export default function ProblemBankPage() {
 function ProblemBank({ isAdmin }: { isAdmin: boolean }) {
   const provider = getDataProvider();
   const username = useCurrentUser()?.username ?? null;
-  const [tab, setTab] = React.useState<'authored' | 'shared'>('authored');
+  const [tab, setTab] = useUrlState<'authored' | 'shared'>('nhom', 'authored');
   const [search, setSearch] = React.useState('');
   const [busySlug, setBusySlug] = React.useState<string | null>(null);
   const [message, setMessage] = React.useState<{ ok: boolean; text: string } | null>(null);
@@ -78,7 +79,7 @@ function ProblemBank({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const needle = normalizeVietnamese(search.trim());
-  const rows = data[tab]
+  const rows = data[tab === 'shared' ? 'shared' : 'authored']
     .filter((p) => !needle || normalizeVietnamese(`${p.code} ${p.title} ${p.environment_slug}`).includes(needle))
     .sort((a, b) => a.code.localeCompare(b.code, 'en', { numeric: true }));
   const authoredLabel = isAdmin ? 'Đề giảng viên soạn' : 'Đề của tôi';
@@ -131,7 +132,7 @@ function ProblemBank({ isAdmin }: { isAdmin: boolean }) {
               {rows.map((p) => (
                 <tr key={p.id}>
                   <td className="title-cell">
-                    <Link href={`/problems/${p.slug}`}>{p.title}</Link>
+                    <Link href={`/problems/${p.slug}?from=bank`}>{p.title}</Link>
                     <div className="small pcode">{p.code}</div>
                   </td>
                   <td className="hide-sm mono small">{p.environment_slug}</td>

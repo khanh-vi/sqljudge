@@ -2,12 +2,13 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Inbox, Library, List, LogIn, LogOut, Moon, Plus, Settings, Sun, Trophy, User, UserPlus, Users, Award, GraduationCap } from 'lucide-react';
 import type { UserRole } from '@/types/fulgor';
 import { setStoredUserRole } from '@/services/auth-role';
 import { clearAuthSession, isLiveApiMode } from '@/services/auth-session';
 import { CURRENT_USERNAME, ROLE_LABEL, isOrganizer, useAuthSession, useRole } from '@/lib/ui';
+import { navSection } from '@/lib/nav';
 import { Avatar, BrandMark } from '@/components/ui-kit';
 
 const THEME_KEY = 'sqljudge-theme';
@@ -36,6 +37,27 @@ const BANK_NAV = { href: '/ngan-hang-de', label: 'Ngân hàng đề', icon: Libr
 
 const PREVIEW_ROLES: UserRole[] = ['member', 'subadmin', 'admin'];
 
+function NavLinks({ organizer, active }: { organizer: boolean; active: string | null }) {
+  return (organizer ? [...NAV, BANK_NAV] : NAV).map(({ href, label, icon: Icon, tone }) => (
+    <Link
+      key={href}
+      data-tone={tone}
+      className={`nav-link${active === href ? ' active' : ''}`}
+      aria-current={active === href ? 'page' : undefined}
+      href={href}
+    >
+      <Icon />
+      {label}
+    </Link>
+  ));
+}
+
+function ActiveNavLinks({ organizer }: { organizer: boolean }) {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  return <NavLinks organizer={organizer} active={navSection(pathname, params, organizer)} />;
+}
+
 export function Topbar() {
   const pathname = usePathname();
   const router = useRouter();
@@ -43,17 +65,6 @@ export function Topbar() {
   const session = useAuthSession();
   const liveMode = isLiveApiMode();
   const menuRef = React.useRef<HTMLDetailsElement>(null);
-  // Đề mở từ trang kỳ thi (?contest=...) nằm ở /problems nhưng thuộc mục Kỳ thi.
-  const [inContest, setInContest] = React.useState(false);
-  React.useEffect(() => {
-    setInContest(new URLSearchParams(window.location.search).has('contest'));
-  }, [pathname]);
-  const isActive = (href: string) => {
-    // Trang soạn đề thuộc Ngân hàng đề dù đường dẫn nằm dưới /problems.
-    if (pathname.startsWith('/problems/editor')) return href === BANK_NAV.href;
-    if (pathname.startsWith('/problems') && inContest) return href === '/contests';
-    return pathname.startsWith(href);
-  };
 
   const effectiveUsername = session?.user.username ?? CURRENT_USERNAME;
   const displayName = session?.user.full_name ?? effectiveUsername;
@@ -85,12 +96,10 @@ export function Topbar() {
       </Link>
 
       <nav className="nav" aria-label="Điều hướng chính">
-        {(isOrganizer(effectiveRole) ? [...NAV, BANK_NAV] : NAV).map(({ href, label, icon: Icon, tone }) => (
-          <Link key={href} data-tone={tone} className={`nav-link${isActive(href) ? ' active' : ''}`} href={href}>
-            <Icon />
-            {label}
-          </Link>
-        ))}
+        {/* Đọc tham số địa chỉ cần Suspense để các trang tĩnh vẫn dựng sẵn được. */}
+        <React.Suspense fallback={<NavLinks organizer={isOrganizer(effectiveRole)} active={null} />}>
+          <ActiveNavLinks organizer={isOrganizer(effectiveRole)} />
+        </React.Suspense>
       </nav>
 
       <div className="topbar-right">

@@ -4807,6 +4807,7 @@ fn standing_row(
                 frozen_attempts: None,
                 submitted_after_freeze: None,
                 pre_freeze_score: None,
+                deducted_percent: None,
             },
         );
     }
@@ -5751,4 +5752,80 @@ async fn contest_results_export_is_for_the_organizer_and_lists_absent_students()
     assert!(lines[2].contains("student_baryuh"), "{csv}");
     assert!(lines[2].ends_with("Không nộp bài"), "{csv}");
     assert_eq!(lines.len(), 3, "{csv}");
+}
+
+#[tokio::test]
+async fn teacher_decision_and_deduction_are_saved_and_change_the_scoreboard() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let copier = create_jwt(820, "dd_copier", UserRole::Member).unwrap();
+    let honest = create_jwt(821, "dd_honest", UserRole::Member).unwrap();
+    create_contest_at(&app, &teacher, "dd-contest", -1, 3, None).await;
+    for token in [&copier, &honest] {
+        let uri = "/api/v1/contests/dd-contest/join";
+        let (status, _) = send_json(&app, "POST", uri, token, None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    state.contest_standings.write().unwrap().insert(
+        "dd-contest".to_string(),
+        vec![
+            standing_row(820, "dd_copier", Some(600)),
+            standing_row(821, "dd_honest", Some(1800)),
+        ],
+    );
+    let (_, detail) = send_json(&app, "GET", "/api/v1/contests/dd-contest", &teacher, None).await;
+    let problem_id = detail["problems"][0]["problem_id"].as_i64().unwrap();
+    let deductions = "/api/v1/subadmin/contests/dd-contest/deductions";
+    let decisions = "/api/v1/subadmin/contests/dd-contest/case-decisions";
+    let deduct = |percent: i32| serde_json::json!({ "user_id": 820, "problem_id": problem_id, "percent": percent });
+    let decide = |d: Option<&str>| serde_json::json!({ "case_id": "QLBH01-abc", "decision": d });
+
+    // Only the organizer decides, and ICPC has no partial deduction.
+    for token in [&copier, &other_teacher] {
+        let (status, _) = send_json(&app, "PUT", deductions, token, Some(deduct(100))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send_json(&app, "PUT", decisions, token, Some(decide(Some("ok")))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    for percent in [-1, 50, 101] {
+        let (status, _) = send_json(&app, "PUT", deductions, &teacher, Some(deduct(percent))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{percent}");
+    }
+    let stranger = serde_json::json!({ "user_id": 999, "problem_id": problem_id, "percent": 100 });
+    let (status, _) = send_json(&app, "PUT", deductions, &teacher, Some(stranger)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send_json(&app, "PUT", decisions, &teacher, Some(decide(Some("xoa")))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send_json(&app, "PUT", decisions, &teacher, Some(decide(Some("meet")))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send_json(&app, "PUT", deductions, &teacher, Some(deduct(100))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let report_uri = "/api/v1/subadmin/contests/dd-contest/plagiarism";
+    let (_, report) = send_json(&app, "GET", report_uri, &teacher, None).await;
+    assert_eq!(report["decisions"]["QLBH01-abc"], "meet");
+    assert_eq!(report["deductions"][0]["user_id"], 820);
+    assert_eq!(report["deductions"][0]["percent"], 100);
+
+    // The copier drops below the other student. Only the teacher and the copier see why.
+    let uri = "/api/v1/contests/dd-contest/standings";
+    for (token, sees_mark) in [(&teacher, true), (&copier, true), (&honest, false)] {
+        let (_, json) = send_json(&app, "GET", uri, token, None).await;
+        let rows = json["standings"].as_array().unwrap();
+        assert_eq!(rows[0]["username"], "dd_honest", "{json}");
+        assert_eq!(rows[0]["problem_breakdown"]["A"]["is_first_to_solve"], true);
+        assert_eq!(rows[1]["total_score"], 0);
+        let mark = &rows[1]["problem_breakdown"]["A"]["deducted_percent"];
+        assert_eq!(mark.as_i64(), sees_mark.then_some(100));
+    }
+
+    // Taking the deduction back restores the judged result.
+    let (status, _) = send_json(&app, "PUT", deductions, &teacher, Some(deduct(0))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, json) = send_json(&app, "GET", uri, &teacher, None).await;
+    assert_eq!(json["standings"][0]["username"], "dd_copier");
+    assert_eq!(json["standings"][0]["total_score"], 1);
 }

@@ -2,30 +2,23 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Plus, Users } from 'lucide-react';
-import type { Classroom } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
 import { isOrganizer, useAsync, useAuthSession, useRole } from '@/lib/ui';
 import { Empty, Loading, PageIcon, tint } from '@/components/ui-kit';
 
-function mergeClassroom(list: Classroom[] | undefined, next: Classroom): Classroom[] {
-  const prev = list ?? [];
-  const exists = prev.some((c) => c.id === next.id || c.code.toUpperCase() === next.code.toUpperCase());
-  return exists
-    ? prev.map((c) => (c.id === next.id || c.code.toUpperCase() === next.code.toUpperCase() ? next : c))
-    : [next, ...prev];
-}
-
 export default function ClassesPage() {
   const provider = getDataProvider();
+  const router = useRouter();
   const role = useRole();
   const session = useAuthSession();
   const teacher = isOrganizer(role);
   const sessionUserId = session?.user.id ?? null;
   const [reloadKey, setReloadKey] = React.useState(0);
 
-  const { data: classes, error: loadError, loading, setData: setClasses } = useAsync(
+  const { data: classes, error: loadError, loading } = useAsync(
     () => provider.getClassrooms(),
     [sessionUserId, reloadKey]
   );
@@ -35,7 +28,7 @@ export default function ClassesPage() {
   const [joining, setJoining] = React.useState(false);
   const [joinMessage, setJoinMessage] = React.useState<{ ok: boolean; text: React.ReactNode } | null>(null);
 
-  // Form tạo lớp mới (giáo viên / admin)
+  // Form tạo lớp mới (giảng viên / admin)
   const [showCreate, setShowCreate] = React.useState(false);
   const [createCode, setCreateCode] = React.useState('');
   const [createName, setCreateName] = React.useState('');
@@ -47,7 +40,7 @@ export default function ClassesPage() {
     e.preventDefault();
     const trimmed = joinCode.trim();
     if (!trimmed) {
-      setJoinMessage({ ok: false, text: 'Nhập mã mời vào lớp mà giáo viên đã gửi.' });
+      setJoinMessage({ ok: false, text: 'Nhập mã mời vào lớp mà giảng viên đã gửi.' });
       return;
     }
 
@@ -55,40 +48,27 @@ export default function ClassesPage() {
     setJoinMessage(null);
     try {
       const res = await provider.joinClassroom(trimmed);
-      const cls = res.classroom;
-      if (cls) {
-        setClasses((prev) => mergeClassroom(prev, cls));
-      }
       setJoinCode('');
+      if (res.classroom) {
+        router.push(`/classes/${encodeURIComponent(res.classroom.code)}?joined=1`);
+        return;
+      }
       setReloadKey((k) => k + 1);
-      setJoinMessage({
-        ok: true,
-        text: cls ? (
-          <>
-            Đã tham gia lớp{' '}
-            <Link href={`/classes/${encodeURIComponent(cls.code)}`}>
-              {cls.code} – {cls.name}
-            </Link>
-            .
-          </>
-        ) : (
-          res.message
-        ),
-      });
+      setJoinMessage({ ok: true, text: res.message });
     } catch (err) {
       if (err instanceof ApiHttpError && err.status === 401) {
         setJoinMessage({
           ok: false,
           text: (
             <>
-              Bạn cần <Link href="/login">đăng nhập</Link> trước khi tham gia lớp học.
+              Bạn cần <Link href="/login?next=%2Fclasses">đăng nhập</Link> trước khi tham gia lớp học.
             </>
           ),
         });
       } else if (err instanceof ApiHttpError && (err.status === 404 || err.code === 'CLASS_NOT_FOUND')) {
         setJoinMessage({
           ok: false,
-          text: 'Mã mời lớp học không hợp lệ. Kiểm tra lại mã mời mà giáo viên đã gửi.',
+          text: 'Mã mời lớp học không hợp lệ. Kiểm tra lại mã mời mà giảng viên đã gửi.',
         });
       } else {
         setJoinMessage({
@@ -128,23 +108,7 @@ export default function ClassesPage() {
     setCreateError(null);
     try {
       const created = await provider.createClassroom({ code, name, semester });
-      setClasses((prev) => mergeClassroom(prev, created));
-      setCreateCode('');
-      setCreateName('');
-      setShowCreate(false);
-      setReloadKey((k) => k + 1);
-      setJoinMessage({
-        ok: true,
-        text: (
-          <>
-            Đã tạo lớp mới{' '}
-            <Link href={`/classes/${encodeURIComponent(created.code)}`}>
-              {created.code} – {created.name}
-            </Link>
-            .
-          </>
-        ),
-      });
+      router.push(`/classes/${encodeURIComponent(created.code)}?created=1`);
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : 'Tạo lớp thất bại.');
     } finally {
@@ -163,8 +127,8 @@ export default function ClassesPage() {
         <div className="title-row">
           <PageIcon tone="blue"><Users /></PageIcon>
           <div>
-            <h1>Lớp học của tôi</h1>
-            <p className="subtitle">Làm bài tập giáo viên giao và xem điểm của bạn.</p>
+            <h1>Lớp học{teacher ? '' : ' của tôi'}</h1>
+            <p className="subtitle">{teacher ? 'Tạo lớp, giao bài tập và theo dõi điểm của sinh viên.' : 'Làm bài tập giảng viên giao và xem điểm của bạn.'}</p>
           </div>
         </div>
         {teacher && (
@@ -263,7 +227,7 @@ export default function ClassesPage() {
             <button type="submit" className="btn btn-primary" disabled={joining}>
               {joining ? 'Đang tham gia…' : 'Tham gia'}
             </button>
-            <span className="muted small">Nhập mã mời 8 ký tự do giáo viên cung cấp.</span>
+            <span className="muted small">Nhập mã mời 8 ký tự do giảng viên cung cấp.</span>
           </form>
           {joinMessage && (
             <div className={`msg ${joinMessage.ok ? 'msg-success' : 'msg-error'}`} style={{ margin: '1rem 0 0' }}>
@@ -281,7 +245,7 @@ export default function ClassesPage() {
             <div className="msg msg-error" style={{ margin: 0 }}>
               {needsLogin ? (
                 <>
-                  Bạn cần <Link href="/login">đăng nhập</Link> để xem danh sách lớp học của mình.
+                  Bạn cần <Link href="/login?next=%2Fclasses">đăng nhập</Link> để xem danh sách lớp học của mình.
                 </>
               ) : (
                 loadError
@@ -298,7 +262,7 @@ export default function ClassesPage() {
               <div className="card-body">
                 <div className="meta" style={{ margin: 0 }}>
                   {(c.is_instructor ?? teacher) ? (
-                    <span className="badge badge-accent">Giáo viên</span>
+                    <span className="badge badge-accent">Giảng viên</span>
                   ) : (
                     <span className="badge">Sinh viên</span>
                   )}
@@ -320,10 +284,10 @@ export default function ClassesPage() {
 
       {!loading && !loadError && classes && classes.length === 0 && (
         <div className="card">
-          <Empty icon={<Users />} title="Bạn chưa tham gia lớp nào">
+          <Empty icon={<Users />} title={teacher ? 'Bạn chưa có lớp nào' : 'Bạn chưa tham gia lớp nào'}>
             {teacher
               ? 'Bấm "Tạo lớp mới" ở góc trên hoặc nhập mã mời để tham gia lớp.'
-              : 'Nhập mã mời vào lớp mà giáo viên gửi cho bạn ở ô phía trên.'}
+              : 'Nhập mã mời vào lớp mà giảng viên gửi cho bạn ở ô phía trên.'}
           </Empty>
         </div>
       )}

@@ -32,6 +32,7 @@ import type {
 } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { isOrganizer, slugify, useAuthSession, useRole } from '@/lib/ui';
+import { PageNav } from '@/components/PageNav';
 import { Empty, Loading, PageIcon } from '@/components/ui-kit';
 import { ErProblemEditor } from '@/components/ErProblemEditor';
 import { useScrollIntoView } from '@/lib/useScrollIntoView';
@@ -291,7 +292,7 @@ function ProblemEditorInner() {
     return (
       <div className="container narrow">
         <div className="card">
-          <Empty icon={<Lock />} title="Chỉ giáo viên và quản trị viên được soạn đề">
+          <Empty icon={<Lock />} title="Chỉ giảng viên và quản trị viên được soạn đề">
             <Link href="/problems">Quay lại trang Luyện tập →</Link>
           </Empty>
         </div>
@@ -558,11 +559,11 @@ function ProblemEditorInner() {
 
   return (
     <>
-      <nav className="breadcrumb">
+      <PageNav parent="/ngan-hang-de">
         <Link href="/ngan-hang-de">Ngân hàng đề</Link>
         <span className="sep">/</span>
         <span>Soạn đề &amp; Testcase</span>
-      </nav>
+      </PageNav>
 
       <div className="page-head">
         <div className="title-row">

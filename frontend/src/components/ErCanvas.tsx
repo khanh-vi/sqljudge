@@ -5,6 +5,7 @@ import { Maximize, Minus, Plus } from 'lucide-react';
 import {
   displayName,
   formatCard,
+  type Card,
   type ErAttr,
   type ErEntity,
   type ErModel,
@@ -12,6 +13,14 @@ import {
 import { nameOf, type ErNameTarget, type ErTarget } from '@/lib/er-edit';
 
 export type ErSelection = { kind: 'entity' | 'rel'; id: string } | null;
+
+/** Bốn bản số có thể chọn khi bấm vào bản số trên bảng vẽ. */
+const CARDS: Card[] = [
+  { min: 0, max: 1 },
+  { min: 1, max: 1 },
+  { min: 0, max: 'n' },
+  { min: 1, max: 'n' },
+];
 
 const ENT_H = 40;
 const REL_H = 58;
@@ -60,6 +69,7 @@ export function ErCanvas({
   onAddEntity,
   onConnect,
   onRename,
+  onSetCard,
   editRequest = null,
 }: {
   model: ErModel;
@@ -75,6 +85,8 @@ export function ErCanvas({
   onConnect?: (from: ErTarget, to: ErTarget) => void;
   /** Đổi tên ngay trên bảng vẽ (nhấp đúp, hoặc Enter / F2 khi đang chọn). */
   onRename?: (t: ErNameTarget, name: string) => void;
+  /** Chọn bản số cho nhánh thứ `end` của mối kết hợp, khi bấm vào bản số trên đường nối. */
+  onSetCard?: (rel: string, end: number, card: Card) => void;
   /** Mở ô đặt tên cho một hình từ bên ngoài, ví dụ hình vừa tạo. Đổi `seq` để mở lại. */
   editRequest?: { target: ErNameTarget; seq: number } | null;
 }) {
@@ -82,6 +94,7 @@ export function ErCanvas({
   const drag = React.useRef<{ s: NonNullable<ErSelection>; dx: number; dy: number; moved: boolean } | null>(null);
   const canEdit = !readOnly && !!onRename;
   const canLink = !readOnly && !!onConnect;
+  const canCard = !readOnly && !!onSetCard;
 
   /* --- đổi tên tại chỗ --- */
   const lastDown = React.useRef<{ key: string; time: number } | null>(null);
@@ -155,6 +168,26 @@ export function ErCanvas({
     }
     return false;
   };
+
+  /* --- bấm vào bản số để đổi --- */
+  const [cardMenu, setCardMenu] = React.useState<{ rel: string; end: number; x: number; y: number } | null>(null);
+  React.useEffect(() => {
+    if (!cardMenu) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setCardMenu(null);
+    };
+    const onDown = (ev: PointerEvent) => {
+      if (!(ev.target instanceof Element && ev.target.closest('.er-card-menu'))) setCardMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onDown, true);
+    };
+  }, [cardMenu]);
+  const menuRel = cardMenu ? model.rels.find((r) => r.id === cardMenu.rel) : undefined;
+  const menuEnd = cardMenu ? menuRel?.ends[cardMenu.end] : undefined;
 
   /* --- kéo nút ⊕ để nối --- */
   const [link, setLink] = React.useState<{ from: ErTarget; x: number; y: number; to: ErTarget | null } | null>(null);
@@ -410,9 +443,26 @@ export function ErCanvas({
               return (
                 <g key={`${r.id}-${i}`} className="er-link">
                   <line x1={e.x + px} y1={e.y + py} x2={r.x + px * 0.4} y2={r.y + py * 0.4} />
-                  <text x={lx} y={ly} className="er-card" textAnchor="middle" dominantBaseline="middle">
-                    {formatCard(end.card)}
-                  </text>
+                  {canCard ? (
+                    <g
+                      className="er-card-btn"
+                      onPointerDown={(ev) => {
+                        ev.stopPropagation();
+                        onSelect?.({ kind: 'rel', id: r.id });
+                        setCardMenu({ rel: r.id, end: i, x: lx, y: ly });
+                      }}
+                    >
+                      <title>{`Bấm để đổi bản số của ${displayName(e.name)} trong ${displayName(r.name)}`}</title>
+                      <rect x={lx - 23} y={ly - 11} width={46} height={21} rx={6} />
+                      <text x={lx} y={ly} className="er-card" textAnchor="middle" dominantBaseline="middle">
+                        {formatCard(end.card)}
+                      </text>
+                    </g>
+                  ) : (
+                    <text x={lx} y={ly} className="er-card" textAnchor="middle" dominantBaseline="middle">
+                      {formatCard(end.card)}
+                    </text>
+                  )}
                 </g>
               );
             }),
@@ -516,6 +566,31 @@ export function ErCanvas({
               </g>
             );
           })}
+
+          {cardMenu && menuRel && menuEnd && (
+            <foreignObject x={Math.max(4, cardMenu.x - 104)} y={cardMenu.y + 13} width={208} height={38} className="er-inline">
+              <div className="er-card-menu" role="menu" aria-label="Chọn bản số" onPointerDown={(ev) => ev.stopPropagation()}>
+                {CARDS.map((c) => {
+                  const on = c.min === menuEnd.card.min && c.max === menuEnd.card.max;
+                  return (
+                    <button
+                      key={formatCard(c)}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={on}
+                      className={on ? 'on' : undefined}
+                      onClick={() => {
+                        onSetCard?.(cardMenu.rel, cardMenu.end, c);
+                        setCardMenu(null);
+                      }}
+                    >
+                      {formatCard(c)}
+                    </button>
+                  );
+                })}
+              </div>
+            </foreignObject>
+          )}
 
           {editingNode &&
             inlineEditor(

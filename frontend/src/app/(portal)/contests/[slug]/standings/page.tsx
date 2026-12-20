@@ -7,10 +7,14 @@ import { Download, Printer, Snowflake, Trophy } from 'lucide-react';
 import type { Contest, ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { contestFreezeAt, contestStatus, downloadBlob, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
+import { PageNav } from '@/components/PageNav';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
 function IcpcCell({ c }: { c?: ProblemStanding }) {
   if (!c || c.status === 'unattempted') return null;
+  if (c.deducted_percent) {
+    return <span className="sb-cell sb-void" title={`Giảng viên đã huỷ kết quả bài này · ${c.attempts} lần nộp`}>Huỷ</span>;
+  }
   if (c.status === 'accepted') {
     const wrong = Math.max(0, c.attempts - 1);
     const min = Math.floor((c.solved_time_sec ?? 0) / 60);
@@ -32,6 +36,13 @@ function IcpcCell({ c }: { c?: ProblemStanding }) {
 function IoiCell({ c, max }: { c?: ProblemStanding; max: number }) {
   if (!c || c.status === 'unattempted') return null;
   if (c.status === 'frozen') return <span className="sb-cell sb-pending">?</span>;
+  if (c.deducted_percent) {
+    return (
+      <span className="sb-cell sb-void" title={`Điểm sau khi giảng viên trừ ${c.deducted_percent}%`}>
+        {c.deducted_percent >= 100 ? 'Huỷ' : <>{c.score}<small>−{c.deducted_percent}%</small></>}
+      </span>
+    );
+  }
   return <span className={`sb-cell ${c.score >= max ? 'sb-ac' : 'sb-partial'}`}>{c.score}</span>;
 }
 
@@ -54,7 +65,7 @@ export default function StandingsPage() {
   const [rows, setRows] = React.useState<ContestStanding[] | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [exportError, setExportError] = React.useState<string | null>(null);
-  // Bản kỳ thi mới nhất: giờ kết thúc hoặc giờ đóng băng có thể bị giáo viên đổi khi trang đang mở.
+  // Bản kỳ thi mới nhất: giờ kết thúc hoặc giờ đóng băng có thể bị giảng viên đổi khi trang đang mở.
   const [liveContest, setLiveContest] = React.useState<Contest | null>(null);
 
   // Tự cập nhật bảng xếp hạng khi kỳ thi chưa kết thúc.
@@ -83,10 +94,10 @@ export default function StandingsPage() {
     const needLogin = blocked.status === 401;
     return (
       <div className="container">
-        <nav className="breadcrumb">
+        <PageNav parent={`/contests/${contest.slug}`}>
           <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
-          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
-        </nav>
+          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link><span className="sep">/</span><span>Bảng xếp hạng</span>
+        </PageNav>
         <div className="card">
           <Empty icon={<Trophy />} title={needLogin ? "Cần đăng nhập để xem bảng xếp hạng" : "Chưa xem được bảng xếp hạng"}>
             <p className="muted">{needLogin ? "Hãy đăng nhập rồi quay lại trang này." : "Bạn cần đăng ký tham gia kỳ thi này để xem bảng xếp hạng khi kỳ thi đang diễn ra."}</p>
@@ -113,14 +124,14 @@ export default function StandingsPage() {
   };
 
   const status = contestStatus(contest, now);
-  // Kỳ thi ẩn kết quả: bảng xếp hạng chỉ mở sau khi kết thúc (giáo viên tạo kỳ thi và admin vẫn xem được).
+  // Kỳ thi ẩn kết quả: bảng xếp hạng chỉ mở sau khi kết thúc (giảng viên tạo kỳ thi và admin vẫn xem được).
   if (contest.hide_verdict && status !== 'ended' && !contest.can_manage) {
     return (
       <div className="container">
-        <nav className="breadcrumb">
+        <PageNav parent={`/contests/${contest.slug}`}>
           <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
-          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
-        </nav>
+          <Link href={`/contests/${contest.slug}`}>{contest.title}</Link><span className="sep">/</span><span>Bảng xếp hạng</span>
+        </PageNav>
         <div className="card">
           <Empty icon={<Trophy />} title="Bảng xếp hạng được ẩn đến khi kỳ thi kết thúc">
             <p className="muted">Kỳ thi này không hiện kết quả chấm cho đến khi hết giờ. Bài nộp của bạn vẫn được chấm và lưu bình thường.</p>
@@ -139,10 +150,10 @@ export default function StandingsPage() {
 
   return (
     <div className="container wide">
-      <nav className="breadcrumb">
+      <PageNav parent={`/contests/${contest.slug}`}>
         <Link href="/contests">Kỳ thi</Link><span className="sep">/</span>
-        <Link href={`/contests/${contest.slug}`}>{contest.title}</Link>
-      </nav>
+        <Link href={`/contests/${contest.slug}`}>{contest.title}</Link><span className="sep">/</span><span>Bảng xếp hạng</span>
+      </PageNav>
       <div className="page-head">
         <div>
           <h1>Bảng xếp hạng</h1>
@@ -226,6 +237,9 @@ export default function StandingsPage() {
             <span><span className="sb-cell sb-ac">100</span> điểm tối đa</span>
             <span><span className="sb-cell sb-partial">50</span> một phần</span>
           </>
+        )}
+        {board.some((row) => Object.values(row.problem_breakdown).some((c) => c.deducted_percent)) && (
+          <span><span className="sb-cell sb-void">Huỷ</span> giảng viên trừ điểm hoặc huỷ kết quả (chỉ ban tổ chức và sinh viên đó thấy)</span>
         )}
         <span><span className="sb-cell sb-pending">?</span> đang chấm / ẩn do đóng băng</span>
       </div>

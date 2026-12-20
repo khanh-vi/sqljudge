@@ -12,6 +12,8 @@ import {
   Contest,
   ContestStanding,
   PlagiarismReport,
+  CaseDecision,
+  ContestDeduction,
   Classroom,
   ClassroomAssignment,
   CreateAssignmentInput,
@@ -52,6 +54,7 @@ import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
 import { apiFetch } from './api-fetch';
+import { getStoredUserRole } from './auth-role';
 import { getApiBaseUrl, getAuthSession, getAuthToken } from './auth-session';
 import { gradeEr, parseEr, type ErGrade, type ErModel } from '../lib/er';
 
@@ -121,6 +124,12 @@ export interface DataProvider {
 
   /** Organizer only: groups of near-identical submissions in a contest. */
   getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
+
+  /** Kết luận của giảng viên cho một ca giống nhau; null để bỏ kết luận. */
+  setCaseDecision(slug: string, caseId: string, decision: CaseDecision | null): Promise<void>;
+
+  /** Trừ điểm một sinh viên ở một đề của kỳ thi; 0 để bỏ trừ. Điểm gốc vẫn được giữ. */
+  setContestDeduction(slug: string, deduction: ContestDeduction): Promise<void>;
 
   subscribeContestStandings(
     slug: string,
@@ -463,7 +472,10 @@ export class MockDataProvider implements DataProvider {
 
   async getContestBySlug(slug: string): Promise<Contest | null> {
     await sleep(40);
-    return mockContests.find((c) => c.slug === slug) ?? null;
+    const contest = mockContests.find((c) => c.slug === slug);
+    if (!contest) return null;
+    const role = getAuthSession()?.user.role ?? getStoredUserRole();
+    return { ...contest, can_manage: role === 'admin' || role === 'subadmin' || role === 'instructor' };
   }
 
   async joinContest(slug: string, _password?: string): Promise<{ success: boolean; message: string }> {
@@ -472,7 +484,7 @@ export class MockDataProvider implements DataProvider {
     if (contest) {
       contest.is_joined = true;
     }
-    return { success: true, message: 'Successfully joined contest.' };
+    return { success: true, message: 'Đã đăng ký kỳ thi.' };
   }
 
   async updateUserRole(
@@ -509,6 +521,21 @@ export class MockDataProvider implements DataProvider {
     return { filename: `KetQua_${slug}.csv`, blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }) };
   }
 
+  private mockCaseDecisions: Record<string, CaseDecision> = {};
+  private mockDeductions: ContestDeduction[] = [];
+
+  async setCaseDecision(_slug: string, caseId: string, decision: CaseDecision | null): Promise<void> {
+    await sleep(60);
+    if (decision) this.mockCaseDecisions[caseId] = decision;
+    else delete this.mockCaseDecisions[caseId];
+  }
+
+  async setContestDeduction(_slug: string, { user_id, problem_id, percent }: ContestDeduction): Promise<void> {
+    await sleep(60);
+    this.mockDeductions = this.mockDeductions.filter((d) => d.user_id !== user_id || d.problem_id !== problem_id);
+    if (percent > 0) this.mockDeductions.push({ user_id, problem_id, percent });
+  }
+
   async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
     await sleep(60);
     const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 11, 10, 8, min, sec)).toISOString();
@@ -539,9 +566,13 @@ export class MockDataProvider implements DataProvider {
       contest_title: 'Kiểm tra thực hành IT004',
       participants: 24,
       accepted_checked: 87,
+      rule_type: mockContests.find((c) => c.slug === slug)?.rule_type ?? 'icpc',
+      decisions: { ...this.mockCaseDecisions },
+      deductions: [...this.mockDeductions],
       cases: [
         {
           id: 'QLGV-05-1a2b3c4d',
+          problem_id: 5,
           problem_code: 'QLGV-05',
           problem_title: 'Điểm thi CSDL ở lần thi sau cùng',
           level: 'high',
@@ -579,6 +610,7 @@ export class MockDataProvider implements DataProvider {
         },
         {
           id: 'QLBH-01-9f8e7d6c',
+          problem_id: 1,
           problem_code: 'QLBH-01',
           problem_title: 'Sản phẩm do Trung Quốc sản xuất',
           level: 'low',
@@ -1231,7 +1263,7 @@ export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
   async getErProblems(): Promise<ErProblem[]> {
     const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems`);
-    if (!res.ok) throw await this.extractError(res, 'Could not load ER problems');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề sơ đồ ER');
     return res.json();
   }
 
@@ -1239,13 +1271,13 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/grade`, {
       method: 'POST', headers: this.authHeaders(true), body: JSON.stringify(model),
     });
-    if (!res.ok) throw await this.extractError(res, 'Could not grade ER diagram');
+    if (!res.ok) throw await this.extractError(res, 'Không chấm được sơ đồ ER');
     return res.json();
   }
 
   async getErProblemKey(slug: string): Promise<string> {
     const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/key`, { headers: this.authHeaders() });
-    if (!res.ok) throw await this.extractError(res, 'Could not load ER answer');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được đáp án sơ đồ ER');
     const result: { key: string } = await res.json();
     return result.key;
   }
@@ -1371,7 +1403,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/problems`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch problems');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề');
     const rawList = (await res.json()) as Array<Partial<Problem> & { id: number; code: string; slug: string; title: string }>;
     let list = rawList.map((p) => this.normalizeProblem(p));
     if (filters?.difficulty) {
@@ -1591,7 +1623,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/contests`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch contests');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách kỳ thi');
     const rawList = (await res.json()) as Array<Partial<Contest> & { id: number; slug: string; title: string; start_time: string; end_time: string }>;
     return rawList.map((c) => this.normalizeContest(c));
   }
@@ -1611,7 +1643,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify({ access_password: password || undefined }),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to join contest');
+    if (!res.ok) throw await this.extractError(res, 'Không đăng ký được kỳ thi');
     return res.json();
   }
 
@@ -1623,11 +1655,29 @@ export class AxumApiDataProvider implements DataProvider {
     return res.json();
   }
 
+  async setCaseDecision(slug: string, caseId: string, decision: CaseDecision | null): Promise<void> {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/case-decisions`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify({ case_id: caseId, decision }),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không lưu được kết luận');
+  }
+
+  async setContestDeduction(slug: string, deduction: ContestDeduction): Promise<void> {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/deductions`, {
+      method: 'PUT',
+      headers: this.authHeaders(true),
+      body: JSON.stringify(deduction),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không lưu được điểm trừ');
+  }
+
   async getContestStandings(slug: string): Promise<ContestStanding[]> {
     const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được bảng xếp hạng');
     const raw: WireStanding[] | { standings: WireStanding[] } = await res.json();
     return (Array.isArray(raw) ? raw : raw.standings).map(normalizeStanding);
   }
@@ -1860,7 +1910,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/submissions?${params.toString()}`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách bài nộp');
     return res.json();
   }
 
@@ -1877,7 +1927,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/users${params}`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch users');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách thành viên');
     return res.json();
   }
 
@@ -1899,7 +1949,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify({ new_role: newRole, reason }),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to update user role');
+    if (!res.ok) throw await this.extractError(res, 'Không đổi được vai trò');
     const data = (await res.json()) as { success: boolean; previous_role: string; new_role: string };
     return {
       success: data.success,
@@ -1912,7 +1962,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/admin/audit-logs`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch audit logs');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được nhật ký thay đổi vai trò');
     return res.json();
   }
 
@@ -1922,7 +1972,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to create contest');
+    if (!res.ok) throw await this.extractError(res, 'Không tạo được kỳ thi');
     return res.json();
   }
 
@@ -1932,7 +1982,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to update contest');
+    if (!res.ok) throw await this.extractError(res, 'Không lưu được kỳ thi');
   }
 
   async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
@@ -1940,7 +1990,7 @@ export class AxumApiDataProvider implements DataProvider {
       method: 'DELETE',
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to delete contest');
+    if (!res.ok) throw await this.extractError(res, 'Không xoá được kỳ thi');
     return res.json();
   }
 
@@ -1954,7 +2004,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/environments`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to fetch environments');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách môi trường CSDL');
     return res.json();
   }
 
@@ -1974,7 +2024,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to save environment');
+    if (!res.ok) throw await this.extractError(res, 'Không lưu được môi trường CSDL');
     return res.json();
   }
 
@@ -1995,7 +2045,7 @@ export class AxumApiDataProvider implements DataProvider {
     const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
       headers: this.authHeaders(),
     });
-    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề của giáo viên');
+    if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề của giảng viên');
     return res.json();
   }
 
@@ -2004,7 +2054,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(),
     });
     if (res.status === 404) return null;
-    if (!res.ok) throw await this.extractError(res, 'Failed to load problem for editing');
+    if (!res.ok) throw await this.extractError(res, 'Không mở được đề để sửa');
     return res.json();
   }
 
@@ -2014,7 +2064,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to verify problem draft');
+    if (!res.ok) throw await this.extractError(res, 'Không kiểm tra được đề');
     return res.json();
   }
 
@@ -2024,7 +2074,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to create problem');
+    if (!res.ok) throw await this.extractError(res, 'Không tạo được đề');
     return res.json();
   }
 
@@ -2034,7 +2084,7 @@ export class AxumApiDataProvider implements DataProvider {
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
     });
-    if (!res.ok) throw await this.extractError(res, 'Failed to update problem');
+    if (!res.ok) throw await this.extractError(res, 'Không lưu được đề');
     return res.json();
   }
 

@@ -57,7 +57,7 @@ function LoginForm() {
           },
         });
       }
-      router.push(nextPath);
+      router.replace(nextPath);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đăng nhập thất bại.');

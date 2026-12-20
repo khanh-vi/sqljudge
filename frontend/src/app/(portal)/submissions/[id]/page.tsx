@@ -2,16 +2,28 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
-import { Code, Copy, Inbox } from 'lucide-react';
+import { useParams, useSearchParams } from 'next/navigation';
+import { Code, Copy, FileText, Inbox } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { DIALECT_LABEL, VERDICT_LABEL, formatDateTimeSec, useAsync, useNow } from '@/lib/ui';
+import { VERDICT_LABEL, formatDateTimeSec, useAsync, useCurrentUser, useNow } from '@/lib/ui';
+import { withOrigin } from '@/lib/nav';
+import { PageNav } from '@/components/PageNav';
 import { Empty, Loading, Verdict, DialectBadge } from '@/components/ui-kit';
 import { DiffDetail } from '@/components/ResultPanel';
 import { submissionRetry } from './retry';
 
 export default function SubmissionDetailPage() {
+  return (
+    <React.Suspense fallback={<div className="container"><Loading /></div>}>
+      <SubmissionDetail />
+    </React.Suspense>
+  );
+}
+
+function SubmissionDetail() {
   const { id } = useParams<{ id: string }>();
+  const classCode = useSearchParams().get('class'); // giảng viên mở từ bảng điểm của lớp
+  const viewer = useCurrentUser()?.username ?? null;
   const provider = getDataProvider();
   const [copied, setCopied] = React.useState(false);
   const now = useNow();
@@ -48,6 +60,10 @@ export default function SubmissionDetailPage() {
     ? submissionRetry(data.problem.slug, sub.contest_id, data.contest, now)
     : null;
 
+  // Chỉ người nộp mới "làm lại"; giảng viên xem bài của sinh viên thì mở đề để xem.
+  const own = viewer === sub.username;
+  const studentHref = withOrigin(`/submissions?user=${encodeURIComponent(sub.username)}`, { class: classCode });
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(sub.source_code);
@@ -60,7 +76,16 @@ export default function SubmissionDetailPage() {
 
   return (
     <div className="container">
-      <nav className="breadcrumb"><Link href="/submissions">Bài nộp</Link><span className="sep">/</span><span className="mono">#{sub.id}</span></nav>
+      <PageNav parent={classCode ? studentHref : '/submissions'}>
+        {classCode ? (
+          <>
+            <Link href="/classes">Lớp học</Link><span className="sep">/</span>
+            <Link className="mono" href={`/classes/${encodeURIComponent(classCode)}`}>{classCode}</Link><span className="sep">/</span>
+            <Link href={studentHref}>{sub.username}</Link>
+          </>
+        ) : <Link href="/submissions">Bài nộp</Link>}
+        <span className="sep">/</span><span className="mono">#{sub.id}</span>
+      </PageNav>
       <div className="page-head">
         <div>
           <h1>{sub.problem_title}</h1>
@@ -74,7 +99,9 @@ export default function SubmissionDetailPage() {
         </div>
         {data.problem && (
           <div className="page-actions">
-            {retry?.href ? (
+            {!own ? (
+              retry?.href && <Link className="btn" href={withOrigin(retry.href, { class: classCode })}><FileText /> Xem đề</Link>
+            ) : retry?.href ? (
               <Link className="btn" href={retry.href}><Code /> {retry.label}</Link>
             ) : retry ? (
               <span className="muted small">{retry.label}</span>
@@ -93,7 +120,7 @@ export default function SubmissionDetailPage() {
           ) : (
             <div className="card">
               <div className="card-body muted">
-                Ma nguon cua bai nop nay duoc an de bao ve quyen rieng tu thi sinh.
+                Mã nguồn bài nộp này được ẩn. Chỉ người nộp và giảng viên phụ trách xem được.
               </div>
             </div>
           )}

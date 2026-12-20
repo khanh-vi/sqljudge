@@ -14,6 +14,7 @@ import {
   printEr,
   toRelational,
   validateEr,
+  type Card,
   type ErAttr,
   type ErEntity,
   type ErGrade,
@@ -61,7 +62,7 @@ export function ErPractice() {
     getDataProvider().getErProblems().then((items) => {
       if (active) setExercises(items);
     }).catch((error: unknown) => {
-      if (active) setRequestError(error instanceof Error ? error.message : 'Could not load ER problems');
+      if (active) setRequestError(error instanceof Error ? error.message : 'Không tải được danh sách đề sơ đồ ER.');
     });
     return () => { active = false; };
   }, []);
@@ -206,6 +207,11 @@ export function ErPractice() {
     setSel(res.sel);
     if (res.created) requestEdit(res.created);
   };
+  const setCard = (relId: string, end: number, card: Card) =>
+    update((m) => ({
+      ...m,
+      rels: m.rels.map((r) => (r.id === relId ? { ...r, ends: r.ends.map((x, i) => (i === end ? { ...x, card } : x)) } : r)),
+    }));
   const renameNode = (t: ErNameTarget, name: string) => update((m) => rename(m, t, name));
 
   const removeSelected = React.useCallback(() => {
@@ -346,7 +352,7 @@ export function ErPractice() {
           <span
             className="er-help"
             tabIndex={0}
-            title={'Kéo hình để di chuyển, bấm vào hình để sửa ở khung bên phải\nNhấp đúp vào hình hoặc thuộc tính (hoặc chọn rồi bấm Enter / F2): đổi tên\nKéo nút ⊕ ở cạnh hình sang thực thể khác: nối (thả vào chính nó: đệ quy)\nNhấp đúp nền: thêm thực thể\nDelete: xoá hình đang chọn\nCtrl+Z / Ctrl+Y: hoàn tác / làm lại\nCtrl + lăn chuột: phóng to, thu nhỏ'}
+            title={'Kéo hình để di chuyển, bấm vào hình để sửa ở khung bên phải\nNhấp đúp vào hình hoặc thuộc tính (hoặc chọn rồi bấm Enter / F2): đổi tên\nBấm vào bản số trên đường nối, ví dụ (0,n): chọn bản số khác\nKéo nút ⊕ ở cạnh hình sang thực thể khác: nối (thả vào chính nó: đệ quy)\nNhấp đúp nền: thêm thực thể\nDelete: xoá hình đang chọn\nCtrl+Z / Ctrl+Y: hoàn tác / làm lại\nCtrl + lăn chuột: phóng to, thu nhỏ'}
             aria-label="Phím tắt"
           >
             <CircleHelp />
@@ -376,9 +382,10 @@ export function ErPractice() {
           onAddEntity={addEntity}
           onConnect={connectNodes}
           onRename={renameNode}
+          onSetCard={setCard}
           editRequest={editReq}
         />
-        <p className="er-hint small muted">Nhấp đúp vào hình để đổi tên · Kéo nút ⊕ ở cạnh hình sang thực thể khác để nối · Nhấp đúp nền để thêm thực thể</p>
+        <p className="er-hint small muted">Nhấp đúp vào hình để đổi tên · Bấm vào bản số như (0,n) để đổi · Kéo nút ⊕ ở cạnh hình sang thực thể khác để nối · Nhấp đúp nền để thêm thực thể</p>
       </section>
 
       <Splitter target="next" size={rightW} onResize={setRightW} min={300} maxRatio={0.45} label="Đổi độ rộng khung kiểm tra" />
@@ -433,7 +440,7 @@ export function ErPractice() {
                       setGrade(await getDataProvider().gradeErProblem(exercise.slug, model));
                       loadSolved();
                     } catch (error: unknown) {
-                      setRequestError(error instanceof Error ? error.message : 'Could not grade ER diagram');
+                      setRequestError(error instanceof Error ? error.message : 'Không chấm được sơ đồ.');
                     } finally {
                       setBusy(false);
                     }
@@ -455,7 +462,7 @@ export function ErPractice() {
                           const answer = await getDataProvider().getErProblemKey(exercise.slug);
                           update(() => layoutEr(parseEr(answer), true));
                         } catch (error: unknown) {
-                          setRequestError(error instanceof Error ? error.message : 'Could not load ER answer');
+                          setRequestError(error instanceof Error ? error.message : 'Không tải được đáp án.');
                         } finally {
                           setBusy(false);
                         }
@@ -562,9 +569,10 @@ function RelEditor({ rel, entities, onChange, onDelete }: { rel: ErRel; entities
         Mối kết hợp định danh (cho thực thể yếu)
       </label>
       <div className="er-ends">
+        <span className="small muted">Bản số của từng nhánh (nhỏ nhất, lớn nhất)</span>
         {rel.ends.map((end, i) => (
           <div key={i} className="er-end-row">
-            <select value={end.entity} onChange={(ev) => setEnd(i, { entity: ev.target.value })} aria-label="Thực thể">
+            <select className="er-end-entity" value={end.entity} onChange={(ev) => setEnd(i, { entity: ev.target.value })} aria-label="Thực thể">
               {!entities.some((e) => e.id === end.entity) && <option value={end.entity}>(đã xoá)</option>}
               {entities.map((e) => (
                 <option key={e.id} value={e.id}>
@@ -573,12 +581,12 @@ function RelEditor({ rel, entities, onChange, onDelete }: { rel: ErRel; entities
               ))}
             </select>
             <span className="muted">(</span>
-            <select value={end.card.min} onChange={(ev) => setEnd(i, { card: { ...end.card, min: Number(ev.target.value) as 0 | 1 } })} aria-label="min">
+            <select className="er-end-card" value={end.card.min} onChange={(ev) => setEnd(i, { card: { ...end.card, min: Number(ev.target.value) as 0 | 1 } })} aria-label="Bản số nhỏ nhất" title="Nhỏ nhất: mỗi thực thể tham gia ít nhất mấy lần">
               <option value={0}>0</option>
               <option value={1}>1</option>
             </select>
             <span className="muted">,</span>
-            <select value={end.card.max} onChange={(ev) => setEnd(i, { card: { ...end.card, max: ev.target.value === '1' ? 1 : 'n' } })} aria-label="max">
+            <select className="er-end-card" value={end.card.max} onChange={(ev) => setEnd(i, { card: { ...end.card, max: ev.target.value === '1' ? 1 : 'n' } })} aria-label="Bản số lớn nhất" title="Lớn nhất: mỗi thực thể tham gia nhiều nhất mấy lần">
               <option value={1}>1</option>
               <option value="n">n</option>
             </select>

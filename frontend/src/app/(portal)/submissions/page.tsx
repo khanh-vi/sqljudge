@@ -7,7 +7,10 @@ import { getDataProvider } from '@/services/data-provider';
 import { Inbox } from 'lucide-react';
 import type { Submission } from '@/types/fulgor';
 import { formatDateTimeSec, useAsync, useCurrentUser } from '@/lib/ui';
-import { DialectBadge, Loading, PageIcon, Verdict } from '@/components/ui-kit';
+import { withOrigin } from '@/lib/nav';
+import { useUrlState } from '@/lib/useUrlState';
+import { PageNav } from '@/components/PageNav';
+import { DialectBadge, LoadError, Loading, PageIcon, Verdict } from '@/components/ui-kit';
 
 export default function SubmissionsPage() {
   return (
@@ -41,15 +44,15 @@ function StudentSubmissions({ user, problem, classCode }: { user: string; proble
 
   return (
     <div className="container">
-      <nav className="breadcrumb">
+      <PageNav parent={classCode ? `/classes/${encodeURIComponent(classCode)}` : '/submissions'}>
         {classCode ? (
           <>
             <Link href="/classes">Lớp học</Link><span className="sep">/</span>
             <Link className="mono" href={`/classes/${encodeURIComponent(classCode)}`}>{classCode}</Link>
           </>
         ) : <Link href="/submissions">Bài nộp</Link>}
-        <span className="sep">/</span><span>{user}</span>
-      </nav>
+        <span className="sep">/</span><span>{profile?.full_name || user}</span>
+      </PageNav>
       <div className="page-head">
         <div className="title-row">
           <PageIcon tone="violet"><Inbox /></PageIcon>
@@ -67,6 +70,7 @@ function StudentSubmissions({ user, problem, classCode }: { user: string; proble
       {loading ? <Loading /> : error ? <div className="msg msg-error">{error}</div> : (
         <SubmissionTable
           list={list}
+          classCode={classCode}
           empty={problem ? 'Sinh viên chưa nộp bài nào cho đề này.' : 'Sinh viên chưa nộp bài nào.'}
         />
       )}
@@ -74,7 +78,8 @@ function StudentSubmissions({ user, problem, classCode }: { user: string; proble
   );
 }
 
-function SubmissionTable({ list, showUser = false, empty }: { list: Submission[]; showUser?: boolean; empty: React.ReactNode }) {
+function SubmissionTable({ list, showUser = false, classCode, empty }: { list: Submission[]; showUser?: boolean; classCode?: string | null; empty: React.ReactNode }) {
+  const hrefOf = (s: Submission) => withOrigin(`/submissions/${s.id}`, { class: classCode });
   return (
     <div className="table-card">
       <div className="table-scroll">
@@ -88,9 +93,9 @@ function SubmissionTable({ list, showUser = false, empty }: { list: Submission[]
           <tbody>
             {list.map((s) => (
               <tr key={s.id}>
-                <td><Link className="mono" href={`/submissions/${s.id}`}>#{s.id}</Link></td>
+                <td><Link className="mono" href={hrefOf(s)}>#{s.id}</Link></td>
                 <td className="title-cell">
-                  <Link href={`/submissions/${s.id}`}>{s.problem_title}</Link>
+                  <Link href={hrefOf(s)}>{s.problem_title}</Link>
                   <div className="muted small" style={{ display: 'flex', gap: '.4rem', alignItems: 'center', marginTop: '.15rem' }}><span className="mono">{s.problem_code}</span><DialectBadge dialect={s.dialect} /></div>
                 </td>
                 {showUser && <td><Link href={`/users/${s.username}`}>{s.username}</Link></td>}
@@ -111,8 +116,8 @@ function SubmissionTable({ list, showUser = false, empty }: { list: Submission[]
 function MySubmissions() {
   const provider = getDataProvider();
   const activeUsername = useCurrentUser()?.username ?? null;
-  const [scope, setScope] = React.useState<'mine' | 'all'>('mine');
-  const { data, loading } = useAsync(
+  const [scope, setScope] = useUrlState<'mine' | 'all'>('xem', 'mine');
+  const { data, loading, error, reload } = useAsync(
     () => provider.getSubmissions(200, { mine: scope === 'mine' }),
     [scope, activeUsername],
   );
@@ -121,6 +126,7 @@ function MySubmissions() {
 
   return (
     <div className="container">
+      <PageNav parent="/problems" />
       <div className="page-head">
         <div className="title-row">
           <PageIcon tone="violet"><Inbox /></PageIcon>
@@ -135,7 +141,7 @@ function MySubmissions() {
         </div>
       </div>
 
-      {loading ? <Loading /> : (
+      {loading ? <Loading /> : error && !needLogin ? <div className="card"><LoadError message={error} onRetry={reload} /></div> : (
         <SubmissionTable
           list={list}
           showUser={scope === 'all'}
