@@ -21,6 +21,7 @@ import {
   type ErModel,
   type ErRel,
 } from '@/lib/er';
+import { readDraft, writeDraft, type DraftOwner } from '@/lib/practice-draft';
 import { connect, nextId, rename, type ErNameTarget, type ErTarget } from '@/lib/er-edit';
 import { getDataProvider, type ErProblem } from '@/services/data-provider';
 import { canSavePractice, getErDiagram, getPracticeProgress } from '@/services/practice';
@@ -31,9 +32,9 @@ ENTITY GIAOVIEN: MAGV*, HOTEN
 REL THUOC: GIAOVIEN(1,1), KHOA(1,n)`;
 const EMPTY: ErModel = { entities: [], rels: [] };
 
-function readDraft(key: string): ErModel | null {
+function readModel(base: string, owner: DraftOwner): ErModel | null {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = readDraft(base, owner);
     const m = raw ? (JSON.parse(raw) as ErModel) : null;
     return m && Array.isArray(m.entities) && Array.isArray(m.rels) ? m : null;
   } catch {
@@ -43,14 +44,14 @@ function readDraft(key: string): ErModel | null {
 
 type Sel = ErSelection;
 
-export function ErPractice() {
+export function ErPractice({ owner }: { owner: DraftOwner }) {
   const params = useSearchParams();
   const [exercises, setExercises] = React.useState<ErProblem[]>([]);
   const [requestError, setRequestError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const exercise = exercises.find((e) => e.slug === params.get('de')) ?? null;
   const slug = params.get('de') ?? SANDBOX;
-  const draftKey = `er-draft:${slug}`;
+  const draft = `er-draft:${slug}`;
   const [solved, setSolved] = React.useState<string[]>([]);
   const loadSolved = React.useCallback(() => {
     if (canSavePractice()) getPracticeProgress().then((p) => setSolved(p.er), () => {});
@@ -95,17 +96,14 @@ export function ErPractice() {
       setModel(next);
       setGrade(null);
       setHistVer((v) => v + 1);
-      try {
-        window.localStorage.setItem(draftKey, JSON.stringify(next));
-      } catch {
-        /* hết chỗ lưu thì thôi */
-      }
+      writeDraft(draft, owner, JSON.stringify(next));
     },
-    [draftKey],
+    [draft, owner],
   );
 
   React.useEffect(() => {
-    const m = readDraft(draftKey) ?? (slug === SANDBOX ? parseEr(SANDBOX_START) : EMPTY);
+    const saved = readModel(draft, owner);
+    const m = saved ?? (slug === SANDBOX ? parseEr(SANDBOX_START) : EMPTY);
     modelRef.current = m;
     setModel(m);
     past.current = [];
@@ -115,7 +113,7 @@ export function ErPractice() {
     setGrade(null);
     // Trình duyệt chưa có bản nháp thì nạp sơ đồ đã chấm gần nhất trên server.
     let active = true;
-    if (slug !== SANDBOX && !readDraft(draftKey) && canSavePractice()) {
+    if (slug !== SANDBOX && !saved && canSavePractice()) {
       getErDiagram(slug).then(({ diagram }) => {
         if (active && diagram && modelRef.current === m) {
           modelRef.current = diagram;
@@ -124,7 +122,7 @@ export function ErPractice() {
       }, () => {});
     }
     return () => { active = false; };
-  }, [draftKey, slug]);
+  }, [draft, owner, slug]);
 
   /** Ghi một thay đổi vào lịch sử. Các thay đổi cùng `tag` cách nhau dưới 1 giây (gõ liên tục) gộp thành một bước. */
   const update = React.useCallback(
