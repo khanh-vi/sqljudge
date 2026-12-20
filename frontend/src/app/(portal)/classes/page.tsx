@@ -64,13 +64,13 @@ export default function ClassesPage() {
       setJoinMessage({
         ok: true,
         text: cls ? (
-          <>
+          <span>
             Đã tham gia lớp{' '}
             <Link href={`/classes/${encodeURIComponent(cls.code)}`}>
               {cls.code} – {cls.name}
             </Link>
             .
-          </>
+          </span>
         ) : (
           res.message
         ),
@@ -136,13 +136,13 @@ export default function ClassesPage() {
       setJoinMessage({
         ok: true,
         text: (
-          <>
+          <span>
             Đã tạo lớp mới{' '}
             <Link href={`/classes/${encodeURIComponent(created.code)}`}>
               {created.code} – {created.name}
             </Link>
             .
-          </>
+          </span>
         ),
       });
     } catch (err) {
