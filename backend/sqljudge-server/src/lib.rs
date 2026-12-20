@@ -203,6 +203,14 @@ pub fn create_app(state: AppState) -> Router {
             get(routes::contests::get_plagiarism_report),
         )
         .route(
+            "/api/v1/subadmin/contests/:slug/case-decisions",
+            put(routes::contests::set_case_decision),
+        )
+        .route(
+            "/api/v1/subadmin/contests/:slug/deductions",
+            put(routes::contests::set_contest_deduction),
+        )
+        .route(
             "/api/v1/subadmin/classes/:id/gradebook/export",
             get(routes::classes::export_class_gradebook),
         )

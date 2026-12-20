@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { User } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { DIFFICULTY_LABEL, ROLE_LABEL, formatDate, formatShort, useAsync } from '@/lib/ui';
+import { PageNav } from '@/components/PageNav';
 import { Avatar, Empty, Loading, Rating, Verdict, ratingTier } from '@/components/ui-kit';
 import type { UserProfile } from '@/types/fulgor';
 
@@ -207,12 +208,13 @@ export function ProfileView({ username }: { username: string }) {
 
   return (
     <div className="container">
+      <PageNav parent="/users"><Link href="/users">Bảng xếp hạng thành viên</Link><span className="sep">/</span><span>{user.full_name || user.username}</span></PageNav>
       <div className="profile-cover" aria-hidden="true" />
       <div className="page-head">
         <div className="profile-head on-cover">
           <Avatar name={user.full_name || user.username} />
           <div>
-            <h1>{user.full_name}</h1>
+            <h1>{user.full_name || user.username}</h1>
             <p className="subtitle">
               <span className="mono">@{user.username}</span>
               {user.student_code && <> · MSSV {user.student_code}</>} · {ROLE_LABEL[user.role]} · <span className="tier-name" style={{ '--tint': ratingTier(user.rating).color, color: 'var(--tint)', fontWeight: 600 } as React.CSSProperties}>{ratingTier(user.rating).name}</span>
@@ -224,7 +226,7 @@ export function ProfileView({ username }: { username: string }) {
       <div className="two-col">
         <div>
           <div className="card"><div className="card-body">
-            <div className="eyebrow">Public problem bank progress</div>
+            <div className="eyebrow">Tiến độ luyện tập</div>
             <SolveDial b={user.solved_breakdown} />
           </div></div>
 

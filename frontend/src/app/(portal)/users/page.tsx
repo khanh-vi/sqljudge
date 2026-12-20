@@ -5,12 +5,13 @@ import Link from 'next/link';
 import { Award, Search } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { useAsync, useCurrentUser } from '@/lib/ui';
-import { Avatar, Loading, PageIcon, Rating, ratingTier } from '@/components/ui-kit';
+import { PageNav } from '@/components/PageNav';
+import { Avatar, LoadError, Loading, PageIcon, Rating, ratingTier } from '@/components/ui-kit';
 
 export default function UsersPage() {
   const provider = getDataProvider();
   const [q, setQ] = React.useState('');
-  const { data, loading } = useAsync(() => provider.getUsers(), []);
+  const { data, loading, error, reload } = useAsync(() => provider.getUsers(), []);
   const currentUser = useCurrentUser();
   const needle = q.trim().toLowerCase();
   const users = [...(data ?? [])]
@@ -20,6 +21,7 @@ export default function UsersPage() {
 
   return (
     <div className="container">
+      <PageNav parent="/" />
       <div className="page-head">
         <div className="title-row">
           <PageIcon tone="pink"><Award /></PageIcon>
@@ -36,7 +38,7 @@ export default function UsersPage() {
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm theo tên, tên đăng nhập hoặc MSSV…" />
         </label>
       </div>
-      {loading ? <Loading /> : (
+      {loading ? <Loading /> : error ? <div className="card"><LoadError message={error} onRetry={reload} /></div> : (
         <div className="table-card">
           <div className="table-scroll">
             <table className="table scoreboard">

@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Check, Clock, Download, LogOut, Pencil, Plus, Printer, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
+import { Check, Clock, Copy, Download, LogOut, Pencil, Plus, Printer, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
 import type { Classroom, ClassroomAssignment, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
@@ -23,6 +23,8 @@ import {
   formatVietnamDateTimeLocal,
   parseVietnamDateTimeLocal,
 } from '@/lib/assignment-deadline';
+import { withOrigin } from '@/lib/nav';
+import { PageNav } from '@/components/PageNav';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 import { ProblemChoices, loadPickableProblems, type PickableProblem } from '@/components/ProblemChoices';
 
@@ -59,12 +61,26 @@ export default function ClassDetailPage() {
   const [joiningFromDetail, setJoiningFromDetail] = React.useState(false);
   const [joinDetailErr, setJoinDetailErr] = React.useState<string | null>(null);
   const [regeneratingCode, setRegeneratingCode] = React.useState(false);
+  const [inviteCopied, setInviteCopied] = React.useState(false);
 
   // Xuất CSV từ server thật
   const [exporting, setExporting] = React.useState(false);
   const [actionMsg, setActionMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
 
-  // Sửa / Xoá lớp học (giáo viên / admin)
+  // Vừa tham gia hoặc vừa tạo lớp ở trang danh sách: báo một lần rồi bỏ tham số khỏi địa chỉ.
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('joined')) {
+      setActionMsg({ ok: true, text: 'Bạn đã vào lớp. Bài tập giảng viên giao nằm ngay bên dưới.' });
+    } else if (params.has('created')) {
+      setActionMsg({ ok: true, text: 'Đã tạo lớp. Sao chép mã mời ở khung bên phải để gửi cho sinh viên, rồi bấm "Giao bài tập".' });
+    } else {
+      return;
+    }
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
+
+  // Sửa / Xoá lớp học (giảng viên / admin)
   const [showEditClass, setShowEditClass] = React.useState(false);
   const [editClassName, setEditClassName] = React.useState('');
   const [editClassSemester, setEditClassSemester] = React.useState('');
@@ -75,7 +91,7 @@ export default function ClassDetailPage() {
   // Xoá thành viên / Rời lớp (#88)
   const [removingMemberKey, setRemovingMemberKey] = React.useState<string | null>(null);
 
-  // Form giao / sửa bài tập (giáo viên / admin)
+  // Form giao / sửa bài tập (giảng viên / admin)
   const [showAssignForm, setShowAssignForm] = React.useState(false);
   const [editingAssignmentId, setEditingAssignmentId] = React.useState<number | null>(null);
   const [originalEditDeadline, setOriginalEditDeadline] = React.useState<string>('');
@@ -160,7 +176,7 @@ export default function ClassDetailPage() {
     e.preventDefault();
     const trimmed = joinInviteCode.trim();
     if (!trimmed) {
-      setJoinDetailErr('Nhập mã mời vào lớp do giáo viên cung cấp.');
+      setJoinDetailErr('Nhập mã mời vào lớp do giảng viên cung cấp.');
       return;
     }
     setJoiningFromDetail(true);
@@ -168,6 +184,7 @@ export default function ClassDetailPage() {
     try {
       await provider.joinClassroom(trimmed);
       setJoinInviteCode('');
+      setActionMsg({ ok: true, text: 'Bạn đã vào lớp. Bài tập giảng viên giao nằm ngay bên dưới.' });
       setReloadKey((k) => k + 1);
     } catch (err) {
       setJoinDetailErr(err instanceof Error ? err.message : 'Không thể tham gia lớp học.');
@@ -176,7 +193,18 @@ export default function ClassDetailPage() {
     }
   };
 
+  const copyInvite = async (inviteCode: string) => {
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setInviteCopied(true);
+      setTimeout(() => setInviteCopied(false), 1800);
+    } catch {
+      setActionMsg({ ok: false, text: `Trình duyệt không cho sao chép. Mã mời là ${inviteCode}.` });
+    }
+  };
+
   const handleRegenerateInvite = async (cls: Classroom) => {
+    if (!window.confirm('Đổi mã mời? Mã cũ sẽ không dùng được nữa. Sinh viên đã vào lớp không bị ảnh hưởng.')) return;
     setRegeneratingCode(true);
     setActionMsg(null);
     try {
@@ -445,11 +473,11 @@ export default function ClassDetailPage() {
     const isForbidden = classError.status === 403;
     return (
       <div className="container">
-        <nav className="breadcrumb">
+        <PageNav parent="/classes">
           <Link href="/classes">Lớp học</Link>
           <span className="sep">/</span>
           <span className="mono">{code}</span>
-        </nav>
+        </PageNav>
         <div className="card">
           <Empty
             icon={<Users />}
@@ -462,7 +490,7 @@ export default function ClassDetailPage() {
             }
           >
             {isUnauth ? (
-              <Link className="btn btn-primary" href="/login">
+              <Link className="btn btn-primary" href={`/login?next=${encodeURIComponent(`/classes/${encodeURIComponent(code)}`)}`}>
                 Đi tới trang đăng nhập
               </Link>
             ) : isForbidden ? (
@@ -533,11 +561,11 @@ export default function ClassDetailPage() {
 
   return (
     <div className={`container${isInstructor ? ' wide' : ''}`}>
-      <nav className="breadcrumb">
+      <PageNav parent="/classes">
         <Link href="/classes">Lớp học</Link>
         <span className="sep">/</span>
         <span className="mono">{cls.code}</span>
-      </nav>
+      </PageNav>
       <div className="page-head">
         <div>
           <h1>{cls.name}</h1>
@@ -853,7 +881,7 @@ export default function ClassDetailPage() {
                         {problems.map((p) => (
                           <Link
                             key={`${a.id}-${p.problem_id}`}
-                            href={`/problems/${encodeURIComponent(p.slug)}`}
+                            href={withOrigin(`/problems/${encodeURIComponent(p.slug)}`, { class: cls.code })}
                             className="btn btn-sm"
                             style={{
                               height: 'auto',
@@ -1117,29 +1145,39 @@ export default function ClassDetailPage() {
                 <hr />
               </>
             )}
+            {cls.invite_code && (
+              <div className="invite-box">
+                <span className="muted small">Mã mời vào lớp</span>
+                <div>
+                  <strong className="mono">{cls.invite_code}</strong>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void copyInvite(cls.invite_code!)}
+                    title="Sao chép mã mời để gửi cho sinh viên"
+                    aria-live="polite"
+                  >
+                    {inviteCopied ? <Check /> : <Copy />}
+                    {inviteCopied ? 'Đã chép' : 'Sao chép'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={regeneratingCode}
+                    onClick={() => handleRegenerateInvite(cls)}
+                    title="Đổi mã mời mới (mã cũ sẽ hết hiệu lực)"
+                  >
+                    <RefreshCw />
+                    {regeneratingCode ? 'Đang đổi…' : 'Đổi mã'}
+                  </button>
+                </div>
+              </div>
+            )}
             <dl className="facts-list">
               <div>
                 <dt>Mã lớp</dt>
                 <dd className="mono">{cls.code}</dd>
               </div>
-              {cls.invite_code && (
-                <div>
-                  <dt>Mã mời vào lớp</dt>
-                  <dd style={{ display: 'flex', alignItems: 'center', gap: '.45rem', flexWrap: 'wrap' }}>
-                    <span className="mono" style={{ fontWeight: 700 }}>{cls.invite_code}</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={regeneratingCode}
-                      onClick={() => handleRegenerateInvite(cls)}
-                      title="Đổi mã mời mới (mã cũ sẽ hết hiệu lực)"
-                    >
-                      <RefreshCw style={{ width: 13, height: 13 }} />{' '}
-                      {regeneratingCode ? 'Đang đổi…' : 'Đổi mã'}
-                    </button>
-                  </dd>
-                </div>
-              )}
               <div>
                 <dt>Học kỳ</dt>
                 <dd>{cls.semester}</dd>

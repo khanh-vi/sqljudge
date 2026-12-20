@@ -227,6 +227,8 @@ export interface ProblemStanding {
   score: number;           // for IOI
   solved_time_sec?: number;
   is_first_to_solve?: boolean; // First Blood (VNOI green star)
+  /** Phần trăm giảng viên đã trừ; chỉ ban tổ chức và chính sinh viên đó nhận được. */
+  deducted_percent?: number;
 }
 
 export type PlagiarismLevel = 'high' | 'medium' | 'low';
@@ -270,6 +272,7 @@ export interface PlagiarismMember {
 /** Accepted answers to one problem that are the same query once spacing, comments, case and aliases are ignored. */
 export interface PlagiarismCase {
   id: string;
+  problem_id?: number;
   problem_code: string;
   problem_title: string;
   level: PlagiarismLevel;
@@ -292,6 +295,19 @@ export interface PlagiarismReport {
   participants: number;
   accepted_checked: number;
   cases: PlagiarismCase[];
+  /** Ba trường dưới không có khi backend chưa cập nhật migration 0016. */
+  rule_type?: ScoringRule;
+  decisions?: Record<string, CaseDecision>;
+  deductions?: ContestDeduction[];
+}
+
+/** Kết luận của giảng viên: 'meet' = cần gặp sinh viên, 'ok' = không vấn đề. */
+export type CaseDecision = 'meet' | 'ok';
+
+export interface ContestDeduction {
+  user_id: number;
+  problem_id: number;
+  percent: number;
 }
 
 export interface ContestStanding {

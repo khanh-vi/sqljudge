@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
-import { Clock, Code, Copy, Database, FileText, History, LogIn, RefreshCw, Play, Send, Table, X } from 'lucide-react';
+import { Clock, Code, Copy, Database, FileText, History, LogIn, PenSquare, RefreshCw, Play, Send, Table, X } from 'lucide-react';
 import type { Contest, Problem, SchemaMetadata, SqlDialect, Submission, TableMetadata } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
@@ -18,11 +18,15 @@ import {
   contestStatus,
   formatDateTime,
   formatTime,
+  isOrganizer,
+  useAsync,
   useAuthSession,
   useCurrentUser,
   useNow,
+  useRole,
 } from '@/lib/ui';
 import { Countdown, DialectBadge, DifficultyBadge, Loading, TagChip, tint } from '@/components/ui-kit';
+import { PageNav } from '@/components/PageNav';
 import { Markdown } from '@/components/Markdown';
 import { SqlEditor } from '@/components/SqlEditor';
 import { ResultPanel, type ResultState } from '@/components/ResultPanel';
@@ -65,6 +69,9 @@ function workspaceError(error: unknown, fallback: string): string {
   return /[^\x00-\x7F]/.test(error.message) ? error.message : fallback;
 }
 
+/** Các câu khác trong kỳ thi: nút Quay lại về trang kỳ thi chứ không về câu trước. */
+const OTHER_PROBLEM = /^\/problems\/(?!editor)/;
+
 export function Workspace({ problem, schema, contest }: { problem: Problem; schema: SchemaMetadata | null; contest?: Contest | null }) {
   const provider = getDataProvider();
   const pathname = usePathname();
@@ -76,6 +83,17 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const needsLogin = isLiveApiMode() && session === null;
   const currentQuery = searchParams.toString();
   const currentPath = currentQuery ? `${pathname}?${currentQuery}` : pathname;
+  // Đề mở từ lớp học hoặc Ngân hàng đề thì đường dẫn trên trang dẫn về đúng nơi đó.
+  const classCode = searchParams.get('class');
+  const organizer = isOrganizer(useRole());
+  const fromBank = organizer && searchParams.get('from') === 'bank';
+  const origin = classCode
+    ? { href: `/classes/${encodeURIComponent(classCode)}`, label: `Lớp ${classCode}` }
+    : fromBank ? { href: '/ngan-hang-de', label: 'Ngân hàng đề' } : { href: '/problems', label: 'Luyện tập' };
+  const { data: canEdit } = useAsync(
+    async () => fromBank && (await provider.getEditableProblems()).some((p) => p.slug === problem.slug && !p.is_bank),
+    [fromBank, problem.slug, activeUsername],
+  );
   const loginHref = `/login?next=${encodeURIComponent(currentPath)}`;
   const [tab, setTab] = React.useState<'statement' | 'samples' | 'submissions'>('statement');
   // Chỉ cho chọn loại SQL mà đề có dữ liệu chấm (đề T-SQL trong problem-bank chỉ có SQL Server).
@@ -385,12 +403,17 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
 
         <div className="pane-body">
           {contest ? (
-            <nav className="breadcrumb">
+            <PageNav parent={`/contests/${contest.slug}`} skip={OTHER_PROBLEM}>
               <Link href={`/contests/${contest.slug}`}>{contest.title}</Link><span className="sep">/</span>
               <Link href={`/contests/${contest.slug}/standings`}>Bảng xếp hạng</Link>
-            </nav>
+            </PageNav>
           ) : (
-            <nav className="breadcrumb"><Link href="/problems">Luyện tập</Link><span className="sep">/</span><span className="mono">{problem.code}</span></nav>
+            <PageNav parent={origin.href}>
+              <Link href={origin.href}>{origin.label}</Link><span className="sep">/</span><span className="mono">{problem.code}</span>
+              {canEdit && (
+                <Link className="btn btn-sm" href={`/problems/editor?slug=${encodeURIComponent(problem.slug)}`}><PenSquare />Sửa đề</Link>
+              )}
+            </PageNav>
           )}
 
           {contest && <ContestProblemNav contest={contest} currentId={problem.id} />}

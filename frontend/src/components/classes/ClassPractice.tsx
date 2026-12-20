@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import type { FdExerciseKind } from '@/lib/fd';
+import { withOrigin } from '@/lib/nav';
 import {
   canSavePractice,
   createPracticeSet,
@@ -68,7 +69,7 @@ export function ClassPractice({ code }: { code: string }) {
                 <Link
                   key={`${item.kind}-${item.seed}`}
                   className="btn btn-sm"
-                  href={`/on-thi?phan=pth&dang=${item.kind}&so=${item.seed}`}
+                  href={withOrigin(`/on-thi?phan=pth&dang=${item.kind}&so=${item.seed}`, { class: code })}
                 >
                   {item.solved && <Check style={{ color: 'var(--ok)' }} />}
                   {KIND_LABEL[item.kind]} #{item.seed}

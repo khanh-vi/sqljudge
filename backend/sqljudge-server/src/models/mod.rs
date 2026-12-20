@@ -94,6 +94,10 @@ pub struct ProblemScoreboardCell {
     /// Best score reached before the freeze (used to mask the student view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_freeze_score: Option<i32>,
+    /// Percent the teacher took off this answer (100 = the result is voided). Never stored here:
+    /// it is filled in when the scoreboard is read, for the organizer and the student concerned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deducted_percent: Option<i32>,
 }
 
 /// User contest standing record.

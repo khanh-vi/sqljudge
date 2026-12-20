@@ -54,7 +54,7 @@ export default function RegisterPage() {
           },
         });
       }
-      router.push('/problems');
+      router.replace('/problems');
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đăng ký tài khoản thất bại.');

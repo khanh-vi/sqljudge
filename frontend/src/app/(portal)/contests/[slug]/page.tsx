@@ -3,12 +3,13 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Check, Copy, FileText, Pencil, Trash2, Trophy } from 'lucide-react';
+import { Check, Copy, FileText, Pencil, ShieldCheck, Trash2, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import {
-  DIALECT_LABEL, contestFreezeAt, contestStatus, formatDateTime, formatDuration, isOrganizer, useAsync, useNow, useRole,
+  DIALECT_LABEL, contestFreezeAt, contestStatus, formatDateTime, formatDuration, useAsync, useNow,
 } from '@/lib/ui';
 import { ContestStatusBadge } from '@/components/ContestCard';
+import { PageNav } from '@/components/PageNav';
 import { Countdown, DifficultyBadge, Empty, Loading, StatusIcon } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
 
@@ -17,7 +18,6 @@ export default function ContestDetailPage() {
   const provider = getDataProvider();
   const router = useRouter();
   const [deleting, setDeleting] = React.useState(false);
-  const role = useRole();
   const now = useNow();
   const [joined, setJoined] = React.useState(false);
   const [submittingJoin, setSubmittingJoin] = React.useState(false);
@@ -74,9 +74,10 @@ export default function ContestDetailPage() {
   }
 
   const status = contestStatus(contest, now);
-  const organizer = isOrganizer(role);
+  // Chỉ người tạo kỳ thi và quản trị viên là ban tổ chức; giảng viên khác vẫn thi được như mọi người.
+  const organizer = Boolean(contest.can_manage);
   const canSeeProblems = organizer || status === 'ended' || (status === 'running' && joined);
-  const canRegister = !joined && status !== 'ended';
+  const canRegister = !organizer && !joined && status !== 'ended';
   const freezeAt = contestFreezeAt(contest);
   const byId = new Map(data.problems.map((p) => [p.id, p]));
   const items = [...contest.problems].sort((a, b) => a.sort_order - b.sort_order);
@@ -85,7 +86,7 @@ export default function ContestDetailPage() {
     setJoinError(null);
     let password: string | undefined = undefined;
     if (contest.privacy_mode === 'password') {
-      const input = window.prompt('Nhập mật khẩu kỳ thi (Contest Access Password):');
+      const input = window.prompt('Kỳ thi này có mật khẩu. Nhập mật khẩu giảng viên đã gửi:');
       if (input === null) return;
       password = input.trim();
     }
@@ -103,7 +104,7 @@ export default function ContestDetailPage() {
 
   return (
     <div className="container">
-      <nav className="breadcrumb"><Link href="/contests">Kỳ thi</Link><span className="sep">/</span><span className="mono">{contest.slug}</span></nav>
+      <PageNav parent="/contests"><Link href="/contests">Kỳ thi</Link><span className="sep">/</span><span>{contest.title}</span></PageNav>
 
       <div className={`contest-hero ${status}`}>
         <div className="row">
@@ -123,7 +124,9 @@ export default function ContestDetailPage() {
           </div>
         </div>
         <div className="page-actions" style={{ marginTop: '1.1rem' }}>
-          {joined ? (
+          {organizer ? (
+            <span className="badge badge-info" style={{ height: 38, padding: '0 .9rem' }}><ShieldCheck /> Bạn là ban tổ chức</span>
+          ) : joined ? (
             <span className="badge badge-ok" style={{ height: 38, padding: '0 .9rem' }}><Check /> Bạn đã đăng ký</span>
           ) : canRegister && (
             <button type="button" className="btn btn-primary" onClick={register} disabled={submittingJoin}>
@@ -136,18 +139,18 @@ export default function ContestDetailPage() {
           {organizer && contest.enable_plagiarism_detection !== false && (
             <Link className="btn" href={`/contests/${contest.slug}/plagiarism`}><Copy />Bài làm giống nhau</Link>
           )}
-          {contest.can_manage && status !== 'ended' && (
+          {organizer && status !== 'ended' && (
             <Link className="btn" href={`/contests/${contest.slug}/edit`}><Pencil />Sửa kỳ thi</Link>
           )}
-          {contest.can_manage && (
+          {organizer && (
             <button type="button" className="btn btn-ghost" onClick={removeContest} disabled={deleting}>
               <Trash2 />{deleting ? 'Đang xoá...' : 'Xoá kỳ thi'}
             </button>
           )}
         </div>
         {joinError && <div className="msg msg-error" style={{ marginTop: '.8rem' }}>{joinError}</div>}
-        {organizer && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn là ban tổ chức: được xem đề trước, bài nộp không tính vào bảng xếp hạng.</p>}
-        {status === 'ended' && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn vẫn có thể làm lại các đề. Bài nộp sau giờ thi không tính vào bảng xếp hạng.</p>}
+        {organizer && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn xem được đề trước giờ thi và không cần đăng ký. Bài bạn nộp không tính vào bảng xếp hạng.</p>}
+        {!organizer && status === 'ended' && <p className="muted small" style={{ margin: '.8rem 0 0' }}>Bạn vẫn có thể làm lại các đề. Bài nộp sau giờ thi không tính vào bảng xếp hạng.</p>}
       </div>
 
       <div className="two-col">

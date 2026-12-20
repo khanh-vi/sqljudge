@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { KeyRound, Network, Sigma } from 'lucide-react';
+import { ArrowLeft, KeyRound, Network, Sigma } from 'lucide-react';
 import { Loading } from '@/components/ui-kit';
 import { RelAlgPractice } from '@/components/onthi/RelAlgPractice';
 import { FdPractice } from '@/components/onthi/FdPractice';
@@ -20,7 +20,10 @@ export default function OnThiPage() {
 }
 
 function OnThi() {
-  const phan = useSearchParams().get('phan');
+  const params = useSearchParams();
+  const phan = params.get('phan');
+  // Đổi đề sẽ thay địa chỉ, nên nhớ lại lớp đã mở bộ đề này từ đầu.
+  const [classCode] = React.useState(() => params.get('class'));
   const part: keyof typeof TITLES = phan === 'pth' || phan === 'er' ? phan : 'dsqh';
 
   React.useEffect(() => {
@@ -30,7 +33,9 @@ function OnThi() {
   return (
     <>
       <div className="onthi-bar">
-        <span className="kicker">{'//'} ôn thi lý thuyết</span>
+        {classCode
+          ? <Link className="back-btn" href={`/classes/${encodeURIComponent(classCode)}`}><ArrowLeft />Lớp {classCode}</Link>
+          : <span className="kicker">{'//'} ôn thi lý thuyết</span>}
         <nav className="onthi-switch" aria-label="Phần ôn thi">
           <Link href="/on-thi" className={part === 'dsqh' ? 'active' : undefined}>
             <Sigma />

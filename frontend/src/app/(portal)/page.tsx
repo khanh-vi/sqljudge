@@ -97,7 +97,7 @@ export default function HomePage() {
             <div className="card glow-border b-2"><div className="card-body">
               <div className="ico amber"><Users /></div>
               <h3>Lớp học &amp; bài tập</h3>
-              <p>Giáo viên tạo lớp, giao bài có hạn nộp, xuất bảng điểm ra Excel.</p>
+              <p>Giảng viên tạo lớp, giao bài có hạn nộp, xuất bảng điểm ra Excel.</p>
               <div className="visual join-demo grad-text">K7M2XQ9P</div>
             </div></div>
 

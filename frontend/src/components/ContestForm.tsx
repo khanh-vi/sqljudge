@@ -23,6 +23,7 @@ type FieldErrors = Partial<Record<FieldKey, string>>;
 import { getDataProvider } from '@/services/data-provider';
 import { DIALECTS, DIALECT_LABEL, isOrganizer, slugify, useAsync, useAuthSession, useRole } from '@/lib/ui';
 import { ProblemChoices, loadPickableProblems } from '@/components/ProblemChoices';
+import { PageNav } from '@/components/PageNav';
 import { Empty, Loading } from '@/components/ui-kit';
 import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
@@ -37,6 +38,7 @@ type Picked = Record<number, { label: string; points: number }>;
 export function ContestForm({ editSlug }: { editSlug?: string }) {
   const editing = Boolean(editSlug);
   const router = useRouter();
+  const dirty = React.useRef(false);
   const provider = getDataProvider();
   const role = useRole();
   const session = useAuthSession();
@@ -131,7 +133,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
     return (
       <div className="container narrow">
         <div className="card">
-          <Empty icon={<Lock />} title="Chỉ giáo viên và quản trị viên được tạo kỳ thi">
+          <Empty icon={<Lock />} title="Chỉ giảng viên và quản trị viên được tạo kỳ thi">
             Đổi vai trò xem thử trong menu tài khoản (góc trên bên phải) để thử tính năng này.
           </Empty>
         </div>
@@ -254,7 +256,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
       setSaving(true);
       try {
         await provider.updateContest(editSlug, update);
-        router.push(`/contests/${editSlug}`);
+        router.replace(`/contests/${editSlug}`);
       } catch (err) {
         setErrors([err instanceof Error ? err.message : 'Lưu kỳ thi thất bại.']);
         setSaving(false);
@@ -285,7 +287,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
     setSaving(true);
     try {
       const res = await provider.createContest(input);
-      router.push(`/contests/${res.slug}`);
+      router.replace(`/contests/${res.slug}`); // Quay lại không mở lại biểu mẫu đã gửi
     } catch (err) {
       setErrors([err instanceof Error ? err.message : 'Tạo kỳ thi thất bại.']);
       setSaving(false);
@@ -294,7 +296,9 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
 
   return (
     <div className="container narrow">
-      <nav className="breadcrumb"><Link href="/contests">Kỳ thi</Link><span className="sep">/</span><span>{editing ? "Sửa kỳ thi" : "Tạo kỳ thi"}</span></nav>
+      <PageNav parent={editing ? `/contests/${editSlug}` : '/contests'} confirmLeave={() => dirty.current}>
+        <Link href="/contests">Kỳ thi</Link><span className="sep">/</span><span>{editing ? "Sửa kỳ thi" : "Tạo kỳ thi"}</span>
+      </PageNav>
       <div className="page-head">
         <div>
           <h1>{editing ? "Sửa kỳ thi" : "Tạo kỳ thi"}</h1>
@@ -304,7 +308,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
 
       {errors.length > 0 && <div ref={errorRef} role="alert" className="msg msg-error">{errors.join(' ')}</div>}
 
-      <form className="form" onSubmit={submit} noValidate>
+      <form className="form" onSubmit={submit} onChange={() => { dirty.current = true; }} noValidate>
         <div className="card"><div className="card-body form">
           <div className={`field${fe.title ? ' has-error' : ''}`}>
             <label htmlFor="title">Tên kỳ thi</label>

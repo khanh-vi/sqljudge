@@ -4,7 +4,7 @@ import { UserRole } from '@/types/fulgor';
 
 const ROLE_STORAGE_KEY = 'sqljudge_preview_role';
 
-/** Vai trò đang xem thử. Mặc định là học sinh, giống trải nghiệm của người dùng bình thường. */
+/** Vai trò đang xem thử. Mặc định là sinh viên, giống trải nghiệm của người dùng bình thường. */
 export function getStoredUserRole(): UserRole {
   if (typeof window === 'undefined') return 'member';
   try {
