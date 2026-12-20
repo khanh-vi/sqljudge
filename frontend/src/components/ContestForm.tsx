@@ -21,7 +21,8 @@ const FIELD_ORDER = [
 type FieldKey = (typeof FIELD_ORDER)[number][0];
 type FieldErrors = Partial<Record<FieldKey, string>>;
 import { getDataProvider } from '@/services/data-provider';
-import { DIALECTS, DIALECT_LABEL, DIFFICULTY_LABEL, isOrganizer, slugify, useAsync, useRole } from '@/lib/ui';
+import { DIALECTS, DIALECT_LABEL, isOrganizer, slugify, useAsync, useAuthSession, useRole } from '@/lib/ui';
+import { ProblemChoices, loadPickableProblems } from '@/components/ProblemChoices';
 import { Empty, Loading } from '@/components/ui-kit';
 import { useScrollIntoView } from '@/lib/useScrollIntoView';
 
@@ -38,6 +39,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const router = useRouter();
   const provider = getDataProvider();
   const role = useRole();
+  const session = useAuthSession();
 
   const [title, setTitle] = React.useState('');
   const [slug, setSlug] = React.useState('');
@@ -74,7 +76,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
   const [saving, setSaving] = React.useState(false);
 
   // Đề và lớp lấy từ server (database), không dùng dữ liệu mẫu.
-  const { data: problems, loading: problemsLoading, error: problemsError } = useAsync(() => provider.getProblems(), []);
+  const { data: problems, loading: problemsLoading, error: problemsError } = useAsync(() => loadPickableProblems(session?.user.id ?? null), [session?.user.id]);
   const { data: classrooms, loading: classesLoading, error: classesError } = useAsync(() => provider.getClassrooms(), []);
 
   // Chọn sẵn lớp đầu tiên khi danh sách lớp tải xong.
@@ -370,17 +372,17 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
             {!problemsLoading && !problemsError && !problems?.length && (
               <Empty title="Chưa có đề nào">Thêm đề vào ngân hàng đề trước khi tạo kỳ thi.</Empty>
             )}
-            <div className="choices" id="problems-choices" tabIndex={-1} {...bad('problems')}>
-              {(problems ?? []).map((p) => {
+            <ProblemChoices
+              id="problems-choices"
+              tabIndex={-1}
+              {...bad('problems')}
+              problems={problems ?? []}
+              disabled={lockCore}
+              isPicked={(id) => Boolean(picked[id])}
+              onToggle={togglePick}
+              renderExtra={(p) => {
                 const sel = picked[p.id];
-                const supported = p.supported_dialects?.length
-                  ? ` · ${p.supported_dialects.map((d) => DIALECT_LABEL[d]).join(', ')}`
-                  : '';
-                return (
-                  <label key={p.id} style={{ gap: '.5rem' }}>
-                    <input type="checkbox" disabled={lockCore} checked={Boolean(sel)} onChange={() => togglePick(p.id)} />
-                    <span style={{ flex: 1, minWidth: 0 }}>{p.title} <span className="muted small mono">{p.code} · {DIFFICULTY_LABEL[p.difficulty] ?? p.difficulty}{supported}</span></span>
-                    {sel && (
+                return sel && (
                       <>
                         <input aria-label="Nhãn" value={sel.label} maxLength={2} style={{ width: 52 }}
                           onChange={(e) => setPicked({ ...picked, [p.id]: { ...sel, label: e.target.value.toUpperCase() } })} />
@@ -389,13 +391,11 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
                             onChange={(e) => setPicked({ ...picked, [p.id]: { ...sel, points: Number(e.target.value) } })} />
                         )}
                       </>
-                    )}
-                  </label>
                 );
-              })}
-            </div>
+              }}
+            />
             {fieldErr('problems')}
-            <span className="helptext">Đề được sắp theo nhãn (A, B, C…), bạn có thể đổi nhãn{ruleType === 'ioi' ? ' và điểm tối đa của từng đề' : ''}.</span>
+            <span className="helptext">Đề Nháp không hiện ở Luyện tập, thí sinh chỉ thấy trong giờ thi. Đề được sắp theo nhãn (A, B, C…), bạn có thể đổi nhãn{ruleType === 'ioi' ? ' và điểm tối đa của từng đề' : ''}.</span>
           </div>
         </div></div>
 
@@ -405,7 +405,7 @@ export function ContestForm({ editSlug }: { editSlug?: string }) {
             <div className="checks">
               <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'public'} onChange={() => setPrivacy('public')} />Mọi người</label>
               <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'password'} onChange={() => setPrivacy('password')} />Có mật khẩu</label>
-              <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'classroom'} onChange={() => setPrivacy('classroom')} />Chỉ học sinh một lớp</label>
+              <label><input type="radio" name="privacy" disabled={lockCore} checked={privacy === 'classroom'} onChange={() => setPrivacy('classroom')} />Chỉ sinh viên một lớp</label>
             </div>
           </div>
           {privacy === 'password' && (

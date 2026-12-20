@@ -325,3 +325,84 @@ fn test_rewrite_trusted_query_requires_single_select() {
         );
     }
 }
+
+fn rewrite_hr(sql: &str, dialect: Dialect) -> Result<String, String> {
+    let problem = ProblemSpec {
+        mode: ProblemMode::QueryOnly,
+        allowed_tables: vec!["Employees".to_string(), "Departments".to_string()],
+        ..Default::default()
+    };
+    verify_and_rewrite(sql, &problem, dialect, "sj_ns")
+        .map(|(verified, _)| verified.as_str().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn test_quantified_comparison_with_subquery() {
+    for dialect in [
+        Dialect::Mssql,
+        Dialect::Postgres,
+        Dialect::Mysql,
+        Dialect::Sqlite,
+    ] {
+        for (quantifier, rendered) in [
+            (">= ALL", ">= ALL(SELECT"),
+            ("> any", "> ANY(SELECT"),
+            ("= SOME", "= ANY(SELECT"),
+            ("<> ALL /* c */", "<> ALL(SELECT"),
+        ] {
+            let sql = format!(
+                "SELECT id FROM Employees WHERE salary {quantifier} (SELECT salary FROM Employees WHERE (id > 0)) AND id > 1"
+            );
+            let rewritten = rewrite_hr(&sql, dialect).unwrap();
+            assert!(rewritten.contains(rendered), "{dialect:?}: {rewritten}");
+            // SQLite has no schema to put in front of the table.
+            if dialect != Dialect::Sqlite {
+                assert!(!rewritten.contains("FROM Employees"), "{rewritten}");
+            }
+            assert!(rewritten.ends_with(") AND id > 1"), "{rewritten}");
+        }
+    }
+}
+
+#[test]
+fn test_quantified_comparison_nested_in_having() {
+    let rewritten = rewrite_hr(
+        "SELECT dept_id FROM Employees GROUP BY dept_id HAVING COUNT(*) >= ALL (
+             SELECT COUNT(*) FROM Employees
+             WHERE name <> N'O''Brien' AND dept_id = ANY ((SELECT id FROM Departments))
+             GROUP BY dept_id)",
+        Dialect::Mssql,
+    )
+    .unwrap();
+    assert!(rewritten.contains("COUNT(*) >= ALL(SELECT"), "{rewritten}");
+    assert!(rewritten.contains("dept_id = ANY(SELECT"), "{rewritten}");
+    assert!(rewritten.contains("N'O''Brien'"), "{rewritten}");
+    assert!(rewritten.contains("sj_ns.Departments"), "{rewritten}");
+    assert_eq!(rewritten.matches("sj_ns.Employees").count(), 2);
+}
+
+#[test]
+fn test_quantified_subquery_is_still_checked_by_the_firewall() {
+    for sql in [
+        "SELECT id FROM Employees WHERE id >= ALL (SELECT id FROM Secrets)",
+        "SELECT id FROM Employees WHERE id = SOME (SELECT object_id FROM sys.tables)",
+        "SELECT id FROM Employees WHERE id > ANY (SELECT id FROM Employees); DROP TABLE Employees",
+        "SELECT id FROM Employees WHERE id > ANY (SELECT id FROM Employees",
+    ] {
+        assert!(
+            rewrite_hr(sql, Dialect::Mssql).is_err(),
+            "must reject: {sql}"
+        );
+    }
+}
+
+#[test]
+fn test_union_all_with_parenthesized_select_is_unchanged() {
+    let rewritten = rewrite_hr(
+        "SELECT id FROM Employees UNION ALL (SELECT id FROM Departments)",
+        Dialect::Mssql,
+    )
+    .unwrap();
+    assert!(rewritten.contains("UNION ALL (SELECT"), "{rewritten}");
+}

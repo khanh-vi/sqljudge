@@ -193,19 +193,41 @@ impl AppState {
         Ok(problems.values().find(|p| p.id == id).cloned())
     }
 
-    /// Environment IDs that own at least one dataset loaded from `problem-bank/`.
-    pub async fn bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+    /// IDs of the problems loaded from `problem-bank/`, which the web UI must not edit. Teachers may
+    /// write their own problems on the same environments; those are not included.
+    pub async fn bank_problem_ids(&self) -> Result<HashSet<i64>, String> {
         if let Some(ref db) = self.db {
-            return db.list_bank_environment_ids().await;
+            return db.list_bank_problem_ids().await;
         }
-        Ok(read_lock(&self.datasets)
-            .iter()
-            .filter(|d| {
-                d.schema_namespace
-                    .starts_with(crate::problem_bank::BANK_NAMESPACE_PREFIX)
-            })
-            .map(|d| d.environment_id)
+        let slugs = read_lock(&self.bank_problem_slugs);
+        Ok(read_lock(&self.problems)
+            .values()
+            .filter(|p| slugs.contains(&p.slug))
+            .map(|p| p.id)
             .collect())
+    }
+
+    /// Finds a listed problem that `actor` may not put in a contest or an assignment: it does not
+    /// exist, or it is another teacher's draft. Problems in `already_attached` are always allowed, so
+    /// an assignment stays editable after its author hides a problem.
+    pub async fn first_unusable_problem(
+        &self,
+        problem_ids: &[i64],
+        actor: &AuthUser,
+        already_attached: &HashSet<i64>,
+    ) -> Result<Option<i64>, String> {
+        for id in problem_ids {
+            let usable = self.load_problem_by_id(*id).await?.is_some_and(|p| {
+                p.is_visible
+                    || actor.role.is_admin()
+                    || p.created_by == Some(actor.id)
+                    || already_attached.contains(id)
+            });
+            if !usable {
+                return Ok(Some(*id));
+            }
+        }
+        Ok(None)
     }
 
     /// True if `slug` matches a problem loaded from `problem-bank/`.
@@ -255,7 +277,7 @@ impl AppState {
         Ok(records)
     }
 
-    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a running contest/class).
+    /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a started contest/class).
     pub async fn can_access_problem(
         &self,
         problem: &ProblemRecord,
@@ -281,22 +303,23 @@ impl AppState {
                 .await;
         }
 
-        let running_contests: Vec<i64> = {
+        // An ended contest still counts, as in the query above. Memory mode does not record when
+        // someone joined, so it cannot leave out people who joined after the end.
+        let started_contests: Vec<i64> = {
             let contests = read_lock(&self.contests);
             let participants = read_lock(&self.contest_participants);
             contests
                 .values()
                 .filter(|c| {
                     c.start_time <= now
-                        && now < c.end_time
                         && (c.created_by == user.id || participants.contains(&(c.id, user.id)))
                 })
                 .map(|c| c.id)
                 .collect()
         };
-        if !running_contests.is_empty() {
+        if !started_contests.is_empty() {
             let cp = read_lock(&self.contest_problems);
-            for cid in running_contests {
+            for cid in started_contests {
                 if cp
                     .get(&cid)
                     .is_some_and(|list| list.iter().any(|(pid, _, _, _, _)| *pid == problem.id))

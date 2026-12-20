@@ -233,7 +233,7 @@ Script đánh dấu `!!` cho bài nộp ra kết quả khác dự kiến, in `[D
 python scripts/seed_demo.py
 ```
 
-Lệnh này mất khoảng 2 phút. Chạy lại không tạo trùng: tài khoản đã có thì đăng nhập lại, kỳ thi đã có thì không nộp thêm bài (thêm `--resubmit` để nộp lại), lớp đã có thì giữ nguyên. Kết quả đạt khi không có dòng `!!` hay `[DỪNG]` và cuối cùng in `=== Xong ===`.
+Lệnh này mất khoảng 2 phút. Chạy lại không tạo trùng: tài khoản đã có thì đăng nhập lại, kỳ thi đã có thì chỉ nộp những bài còn thiếu (thêm `--resubmit` để nộp lại tất cả), lớp đã có thì giữ nguyên. Kết quả đạt khi không có dòng `!!` hay `[DỪNG]` và cuối cùng in `=== Xong ===`.
 
 ### `test_contest.py`
 

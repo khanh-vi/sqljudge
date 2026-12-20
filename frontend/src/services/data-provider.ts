@@ -51,6 +51,7 @@ import { mockContests, mockIcpcStandings } from '../fixtures/contests.fixture';
 import { mockClassrooms, mockStudentGrades } from '../fixtures/classes.fixture';
 import { mockSubmissions } from '../fixtures/submissions.fixture';
 import { sleep } from '../lib/utils';
+import { apiFetch } from './api-fetch';
 import { getApiBaseUrl, getAuthSession, getAuthToken } from './auth-session';
 import { gradeEr, parseEr, type ErGrade, type ErModel } from '../lib/er';
 
@@ -114,6 +115,9 @@ export interface DataProvider {
   joinContest(slug: string, password?: string): Promise<{ success: boolean; message: string }>;
 
   getContestStandings(slug: string): Promise<ContestStanding[]>;
+
+  /** Kết quả kỳ thi dạng CSV mở bằng Excel; chỉ giảng viên tạo kỳ thi và admin. */
+  exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }>;
 
   /** Organizer only: groups of near-identical submissions in a contest. */
   getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
@@ -493,6 +497,16 @@ export class MockDataProvider implements DataProvider {
   async getContestStandings(_slug: string): Promise<ContestStanding[]> {
     await sleep(60);
     return mockIcpcStandings;
+  }
+
+  async exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }> {
+    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+    const rows = mockIcpcStandings.map((r) => [
+      r.rank, r.student_code ?? '', r.username, r.full_name, r.total_score, r.total_penalty_min,
+    ]);
+    const head = ['Hạng', 'MSSV', 'Tên đăng nhập', 'Họ và tên', 'Số bài đúng', 'Penalty (phút)'];
+    const csv = '\uFEFF' + [head, ...rows].map((r) => r.map(esc).join(',')).join('\r\n');
+    return { filename: `KetQua_${slug}.csv`, blob: new Blob([csv], { type: 'text/csv;charset=utf-8' }) };
   }
 
   async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
@@ -1216,13 +1230,13 @@ function normalizeStanding(row: WireStanding | ContestStanding): ContestStanding
 export class AxumApiDataProvider implements DataProvider {
   private baseUrl: string;
   async getErProblems(): Promise<ErProblem[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/er-problems`);
+    const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems`);
     if (!res.ok) throw await this.extractError(res, 'Could not load ER problems');
     return res.json();
   }
 
   async gradeErProblem(slug: string, model: ErModel): Promise<ErGrade> {
-    const res = await fetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/grade`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/grade`, {
       method: 'POST', headers: this.authHeaders(true), body: JSON.stringify(model),
     });
     if (!res.ok) throw await this.extractError(res, 'Could not grade ER diagram');
@@ -1230,7 +1244,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getErProblemKey(slug: string): Promise<string> {
-    const res = await fetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/key`, { headers: this.authHeaders() });
+    const res = await apiFetch(`${this.baseUrl}/api/v1/er-problems/${encodeURIComponent(slug)}/key`, { headers: this.authHeaders() });
     if (!res.ok) throw await this.extractError(res, 'Could not load ER answer');
     const result: { key: string } = await res.json();
     return result.key;
@@ -1354,7 +1368,7 @@ export class AxumApiDataProvider implements DataProvider {
     search?: string;
     solvedOnly?: boolean;
   }): Promise<Problem[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/problems`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/problems`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch problems');
@@ -1382,7 +1396,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getProblemBySlug(slug: string): Promise<Problem | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/problems/${slug}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) return null;
@@ -1391,7 +1405,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getSchemaMetadata(environmentSlug: string): Promise<SchemaMetadata | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/environments/${environmentSlug}/schema`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/environments/${environmentSlug}/schema`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) return null;
@@ -1399,7 +1413,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async runQuery(slug: string, dialect: SqlDialect, sql: string, contestId?: number): Promise<ResultSetDiff> {
-    const res = await fetch(`${this.baseUrl}/api/v1/problems/${slug}/run`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/problems/${slug}/run`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify({ dialect, source_code: sql, contest_id: contestId }),
@@ -1451,7 +1465,7 @@ export class AxumApiDataProvider implements DataProvider {
     sql: string,
     contestId?: number
   ): Promise<{ submissionId: number }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/submissions`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify({
@@ -1500,7 +1514,7 @@ export class AxumApiDataProvider implements DataProvider {
     const poll = async () => {
       if (stopped) return;
       try {
-        const response = await fetch(`${this.baseUrl}/api/v1/submissions/${submissionId}`, {
+        const response = await apiFetch(`${this.baseUrl}/api/v1/submissions/${submissionId}`, {
           headers: this.authHeaders(),
           signal: controller.signal,
         });
@@ -1536,7 +1550,7 @@ export class AxumApiDataProvider implements DataProvider {
     resetTimeout();
     void (async () => {
       try {
-        const response = await fetch(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream`, {
+        const response = await apiFetch(`${this.baseUrl}/api/v1/submissions/${submissionId}/stream`, {
           headers: this.authHeaders(),
           signal: streamController.signal,
         });
@@ -1574,7 +1588,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getContests(): Promise<Contest[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch contests');
@@ -1583,7 +1597,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getContestBySlug(slug: string): Promise<Contest | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${slug}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) return null;
@@ -1592,7 +1606,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async joinContest(slug: string, password?: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/join`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${slug}/join`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify({ access_password: password || undefined }),
@@ -1602,7 +1616,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/plagiarism`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/plagiarism`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Không tải được báo cáo bài làm giống nhau');
@@ -1610,12 +1624,22 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getContestStandings(slug: string): Promise<ContestStanding[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${slug}/standings`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch standings');
     const raw: WireStanding[] | { standings: WireStanding[] } = await res.json();
     return (Array.isArray(raw) ? raw : raw.standings).map(normalizeStanding);
+  }
+
+  async exportContestStandingsCsv(slug: string): Promise<{ filename: string; blob: Blob }> {
+    const res = await apiFetch(
+      `${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/standings/export`,
+      { headers: this.authHeaders() }
+    );
+    if (!res.ok) throw await this.extractError(res, 'Không thể tải kết quả kỳ thi');
+    const match = /filename="?([^";]+)"?/i.exec(res.headers.get('Content-Disposition') ?? '');
+    return { filename: match?.[1] ?? `KetQua_${slug}.csv`, blob: await res.blob() };
   }
 
   subscribeContestStandings(
@@ -1639,7 +1663,7 @@ export class AxumApiDataProvider implements DataProvider {
     const connect = async (): Promise<void> => {
       let retry = true;
       try {
-        const response = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/stream`, {
+        const response = await apiFetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}/stream`, {
           headers: this.authHeaders(),
           signal: controller.signal,
         });
@@ -1677,7 +1701,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getClassrooms(): Promise<Classroom[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Không thể tải danh sách lớp');
@@ -1685,7 +1709,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getClassroomByCode(code: string): Promise<Classroom | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(code)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(code)}`, {
       headers: this.authHeaders(),
     });
     if (res.status === 404) return null;
@@ -1694,7 +1718,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async createClassroom(input: CreateClassInput): Promise<Classroom> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1704,7 +1728,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async updateClassroom(classCode: string, input: UpdateClassInput): Promise<Classroom> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}`, {
       method: 'PUT',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1714,7 +1738,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async deleteClassroom(classCode: string): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}`, {
       method: 'DELETE',
       headers: this.authHeaders(),
     });
@@ -1723,7 +1747,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async regenerateClassInviteCode(classCode: string): Promise<{ invite_code: string }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/invite-code/regenerate`,
       {
         method: 'POST',
@@ -1735,7 +1759,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async joinClassroom(inviteCode: string): Promise<JoinClassResult> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/join`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes/join`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify({ code: inviteCode }),
@@ -1748,7 +1772,7 @@ export class AxumApiDataProvider implements DataProvider {
     classCode: string,
     memberId: number | 'me'
   ): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/members/${encodeURIComponent(String(memberId))}`,
       {
         method: 'DELETE',
@@ -1760,7 +1784,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async createAssignment(classCode: string, input: CreateAssignmentInput): Promise<ClassroomAssignment> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/assignments`,
       {
         method: 'POST',
@@ -1777,7 +1801,7 @@ export class AxumApiDataProvider implements DataProvider {
     assignmentId: number,
     input: CreateAssignmentInput
   ): Promise<ClassroomAssignment> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/assignments/${assignmentId}`,
       {
         method: 'PUT',
@@ -1793,7 +1817,7 @@ export class AxumApiDataProvider implements DataProvider {
     classCode: string,
     assignmentId: number
   ): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/assignments/${assignmentId}`,
       {
         method: 'DELETE',
@@ -1805,7 +1829,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getStudentGrades(classCode: string): Promise<StudentGrade[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/grades`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/classes/${encodeURIComponent(classCode)}/grades`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Không thể tải bảng điểm');
@@ -1813,7 +1837,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async exportClassroomGradebookCsv(classId: number): Promise<{ filename: string; blob: Blob }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/subadmin/classes/${classId}/gradebook/export`,
       { headers: this.authHeaders() }
     );
@@ -1833,7 +1857,7 @@ export class AxumApiDataProvider implements DataProvider {
     if (opts?.user) params.set('user', opts.user);
     if (opts?.problem) params.set('problem', opts.problem);
     if (opts?.contest) params.set('contest', opts.contest);
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions?${params.toString()}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/submissions?${params.toString()}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch submissions');
@@ -1841,7 +1865,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getSubmissionById(id: number): Promise<Submission | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/submissions/${id}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/submissions/${id}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) return null;
@@ -1850,7 +1874,7 @@ export class AxumApiDataProvider implements DataProvider {
 
   async getUsers(search?: string): Promise<UserProfile[]> {
     const params = search ? `?search=${encodeURIComponent(search)}` : '';
-    const res = await fetch(`${this.baseUrl}/api/v1/users${params}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/users${params}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch users');
@@ -1858,7 +1882,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getUserByUsername(username: string): Promise<UserProfile | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/users/${username}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/users/${username}`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) return null;
@@ -1870,7 +1894,7 @@ export class AxumApiDataProvider implements DataProvider {
     newRole: UserRole,
     reason?: string
   ): Promise<{ success: boolean; previousRole: string; newRole: string }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/admin/users/${userId}/role`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/admin/users/${userId}/role`, {
       method: 'PATCH',
       headers: this.authHeaders(true),
       body: JSON.stringify({ new_role: newRole, reason }),
@@ -1885,7 +1909,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getRoleAuditLogs(): Promise<RoleAuditEntry[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/admin/audit-logs`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/admin/audit-logs`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch audit logs');
@@ -1893,7 +1917,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async createContest(input: CreateContestInput): Promise<{ contestId: number; slug: string }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1903,7 +1927,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async updateContest(slug: string, input: UpdateContestInput): Promise<void> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
       method: 'PUT',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1912,7 +1936,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async deleteContest(slug: string): Promise<{ action: 'deleted' | 'hidden' }> {
-    const res = await fetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/contests/${encodeURIComponent(slug)}`, {
       method: 'DELETE',
       headers: this.authHeaders(),
     });
@@ -1921,13 +1945,13 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getTags(): Promise<Tag[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/tags`);
+    const res = await apiFetch(`${this.baseUrl}/api/v1/tags`);
     if (!res.ok) throw await this.extractError(res, 'Không tải được danh mục chủ đề');
     return res.json();
   }
 
   async getEnvironments(): Promise<EnvironmentSummary[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/environments`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/environments`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Failed to fetch environments');
@@ -1935,7 +1959,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getEnvironmentForEditor(slug: string): Promise<EnvironmentEditorDetail | null> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/subadmin/environments/${encodeURIComponent(slug)}`,
       { headers: this.authHeaders() }
     );
@@ -1945,7 +1969,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async saveEnvironment(input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/environments`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/environments`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1955,7 +1979,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async updateEnvironment(slug: string, input: SaveEnvironmentInput): Promise<EnvironmentSummary> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/subadmin/environments/${encodeURIComponent(slug)}`,
       {
         method: 'PUT',
@@ -1968,7 +1992,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getEditableProblems(): Promise<EditableProblemSummary[]> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
       headers: this.authHeaders(),
     });
     if (!res.ok) throw await this.extractError(res, 'Không tải được danh sách đề của giáo viên');
@@ -1976,7 +2000,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async getProblemForEditor(slug: string): Promise<ProblemEditorDetail | null> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
       headers: this.authHeaders(),
     });
     if (res.status === 404) return null;
@@ -1985,7 +2009,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async verifyProblemDraft(input: ProblemDraftInput): Promise<ProblemVerifyResult> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/verify`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems/verify`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -1995,7 +2019,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async createProblem(input: ProblemDraftInput): Promise<ProblemEditorDetail> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -2005,7 +2029,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async updateProblem(slug: string, input: ProblemDraftInput): Promise<ProblemEditorDetail> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}`, {
       method: 'PUT',
       headers: this.authHeaders(true),
       body: JSON.stringify(input),
@@ -2018,7 +2042,7 @@ export class AxumApiDataProvider implements DataProvider {
     slug: string,
     isVisible: boolean
   ): Promise<{ slug: string; is_visible: boolean }> {
-    const res = await fetch(
+    const res = await apiFetch(
       `${this.baseUrl}/api/v1/subadmin/problems/${encodeURIComponent(slug)}/visibility`,
       {
         method: 'PATCH',
@@ -2031,7 +2055,7 @@ export class AxumApiDataProvider implements DataProvider {
   }
 
   async createErProblem(input: ErProblemDraftInput): Promise<ErProblem> {
-    const res = await fetch(`${this.baseUrl}/api/v1/subadmin/er-problems`, {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/er-problems`, {
       method: 'POST',
       headers: this.authHeaders(true),
       body: JSON.stringify({

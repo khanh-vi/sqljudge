@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { ChevronDown, Database, PenSquare, Plus, Search, Table, Trophy, X } from 'lucide-react';
+import { ChevronDown, Database, PenSquare, Search, Table, Trophy, X } from 'lucide-react';
 import type { Problem, ProblemDifficulty, Tag } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { DIFFICULTY_LABEL, contestStatus, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
@@ -157,11 +157,6 @@ function ProblemList() {
           <h1>Luyện SQL qua <span className="grad-text">{problems.length} đề</span> có chấm tự động</h1>
           <p className="subtitle muted" style={{ margin: 0 }}>Chọn một đề, viết câu SQL và nộp để chấm trên các bộ test ẩn.</p>
         </div>
-        {teacher && (
-          <Link href="/problems/editor" className="btn btn-primary">
-            <Plus /> Soạn đề &amp; Testcase
-          </Link>
-        )}
       </div>
 
       <div className="banners">

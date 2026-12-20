@@ -8,12 +8,14 @@
     "prebuild": "node scripts/copy-monaco.mjs",
     "dev": "next dev",
     "typecheck": "tsc --noEmit",
-    "test": "npx tsx tests/qa-verification.ts && npx tsx tests/relalg.test.ts && npx tsx tests/fd.test.ts && npx tsx tests/er.test.ts && npx tsx tests/er-edit.test.ts && npx tsx tests/assignment-deadline.test.ts && npx tsx tests/submission-retry.test.ts && npx tsx tests/live-standings.test.ts",
+    "test": "npx tsx tests/qa-verification.ts && npx tsx tests/relalg.test.ts && npx tsx tests/fd.test.ts && npx tsx tests/er.test.ts && npx tsx tests/er-edit.test.ts && npx tsx tests/assignment-deadline.test.ts && npx tsx tests/submission-retry.test.ts && npx tsx tests/live-standings.test.ts && npx tsx tests/api-fetch.test.ts",
     "build": "next build",
     "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
+    "@fontsource/be-vietnam-pro": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@monaco-editor/react": "^4.7.0",
     "@neondatabase/serverless": "^1.2.0",
     "lucide-react": "^0.475.0",

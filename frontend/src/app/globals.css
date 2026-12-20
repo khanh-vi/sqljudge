@@ -6,8 +6,8 @@
    ========================================================================== */
 
 :root {
-  --font-sans: var(--font-body), "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: var(--font-code), "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
 
   --bg: #f6f7fb;
   --surface: #ffffff;
@@ -977,6 +977,7 @@ a.class-card:hover { border-color: color-mix(in srgb, var(--tint) 55%, transpare
 
 /* ---------- Ôn thi lý thuyết ---------- */
 .nav-link[data-tone="violet"] { --tone: var(--c-violet); }
+.nav-link[data-tone="cyan"] { --tone: var(--c-cyan); }
 .onthi-bar { display: flex; align-items: center; gap: 1rem; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .onthi-switch { display: inline-flex; gap: .2rem; padding: 3px; border-radius: 10px; background: var(--surface-2); }
 .onthi-switch a { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .8rem; border-radius: 8px; font-size: .88rem; font-weight: 500; color: var(--muted); }
@@ -1000,6 +1001,8 @@ body.is-resizing iframe, body.is-resizing .monaco-editor { pointer-events: none;
 /* chọn bài */
 .ra-picker { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: 1.1rem; }
 .ra-pick { display: inline-flex; align-items: center; gap: .3rem; height: 30px; padding: 0 .65rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: 600 .8rem var(--font-mono); cursor: pointer; }
+/* Tên CSDL đứng trước các bài của nó, vì hai CSDL đều đánh số từ 01. */
+.ra-group { flex-basis: 100%; margin-top: .35rem; color: var(--muted); font: 600 .74rem var(--font-mono); }
 .ra-pick:first-child { font-family: var(--font-sans); }
 .ra-pick:hover { border-color: var(--border-strong); color: var(--text); }
 .ra-pick.active { border-color: var(--c-violet); color: var(--text); background: color-mix(in srgb, var(--c-violet) 10%, var(--surface)); }

@@ -957,7 +957,7 @@ pub fn compute_ast_fingerprint_from_stmt(stmt: &Statement) -> u64 {
 pub fn compute_ast_fingerprint(sql: &str, dialect: Dialect) -> u64 {
     let sanitized = crate::pre_lexer::sanitize_sql(sql);
     let parser_dialect = get_parser_dialect(dialect);
-    match sqlparser::parser::Parser::parse_sql(&*parser_dialect, &sanitized) {
+    match crate::parse::parse_sql(&*parser_dialect, &sanitized) {
         Ok(stmts) => {
             if let Some(first) = stmts.first() {
                 compute_ast_fingerprint_from_stmt(first)

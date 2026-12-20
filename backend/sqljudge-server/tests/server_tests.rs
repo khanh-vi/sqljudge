@@ -2750,7 +2750,7 @@ async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_pos
     assert_eq!(qlbh_env["is_bank"], true);
     assert_eq!(qlbh_env["is_custom"], false);
 
-    // 1. Creating a problem inside a problem-bank environment (`qlbh`) -> 409
+    // 1. Teachers may write their own problem on a problem-bank environment (`qlbh`)
     let bank_draft = serde_json::json!({
         "code": "QLBH-99",
         "slug": "qlbh-99-custom",
@@ -2769,8 +2769,31 @@ async fn teacher_problem_editor_protects_bank_problems_and_rejects_duplicate_pos
         Some(bank_draft),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(json["error_code"], "BANK_PROBLEM_PROTECTED");
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    assert_eq!(json["is_bank"], false);
+    let (status, json) = send_json(
+        &app,
+        "PATCH",
+        "/api/v1/subadmin/problems/qlbh-99-custom/visibility",
+        &token,
+        Some(serde_json::json!({ "is_visible": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (_, listed) = send_json(&app, "GET", "/api/v1/problems", &token, None).await;
+    let is_bank = |slug: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["slug"] == slug)
+            .map(|p| p["is_bank"].clone())
+    };
+    assert_eq!(is_bank("qlbh-99-custom"), Some(serde_json::json!(false)));
+    assert_eq!(
+        is_bank("qlbh-01-san-pham-trung-quoc"),
+        Some(serde_json::json!(true))
+    );
 
     // 2. Updating a `problem-bank/` problem (`qlbh-01-...`) -> 409 (both on qlbh and custom env)
     let edit_bank = serde_json::json!({
@@ -3077,6 +3100,156 @@ async fn draft_problems_default_hidden_toggle_visibility_and_redact_editorial() 
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(updated["is_visible"], false);
+}
+
+#[tokio::test]
+async fn drafts_are_usable_only_by_their_author_in_contests_and_assignments() {
+    let app = setup_test_app();
+    let teacher_a = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let teacher_b = create_jwt(10, "teacher_b", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/environments",
+        &teacher_a,
+        Some(serde_json::json!({
+            "slug": "owner-env",
+            "name": "Moi truong rieng",
+            "schema_sql": "CREATE TABLE KHACHHANG (MAKH CHAR(4) PRIMARY KEY, HOTEN VARCHAR(40));",
+            "data_sql": "INSERT INTO KHACHHANG (MAKH, HOTEN) VALUES ('KH01', 'Nguyen Van A');"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, draft) = send_json(
+        &app,
+        "POST",
+        "/api/v1/subadmin/problems",
+        &teacher_a,
+        Some(serde_json::json!({
+            "code": "OWNER-01",
+            "slug": "owner-01",
+            "title": "De nhap cua A",
+            "environment_slug": "owner-env",
+            "difficulty": "easy",
+            "mode": "query_only",
+            "statement_md": "Liet ke MAKH.",
+            "solution_sql": "SELECT MAKH FROM KHACHHANG;"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(draft["is_visible"], false);
+    let draft_id = draft["id"].as_i64().unwrap();
+
+    // Contests: the author and admins may use the draft, another teacher may not.
+    for (slug, token, expected) in [
+        ("draft-contest-b", &teacher_b, StatusCode::BAD_REQUEST),
+        ("draft-contest-a", &teacher_a, StatusCode::CREATED),
+        ("draft-contest-admin", &admin, StatusCode::CREATED),
+    ] {
+        let mut payload = running_contest_payload(slug);
+        payload["problem_ids"] = serde_json::json!([draft_id]);
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("problem_customizations");
+        let (status, json) =
+            send_json(&app, "POST", "/api/v1/contests", token, Some(payload)).await;
+        if expected == StatusCode::BAD_REQUEST {
+            assert_eq!(status, expected, "{slug}: {json}");
+            assert_eq!(json["error_code"], "UNKNOWN_PROBLEM");
+        } else {
+            assert!(status.is_success(), "{slug}: {json}");
+        }
+    }
+
+    // Assignments: same rule, but a draft an admin attached stays when its teacher edits the rest.
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/classes",
+        &teacher_b,
+        Some(serde_json::json!({
+            "code": "IT004.DRAFT", "name": "Lop cua B", "semester": "HK1-2026"
+        })),
+    )
+    .await;
+    assert!(status.is_success(), "{json}");
+    let assignment = |title: &str| {
+        serde_json::json!({
+            "title": title,
+            "deadline": (chrono::Utc::now() + chrono::Duration::days(3)).to_rfc3339(),
+            "allow_late": false,
+            "late_penalty_pct": 0,
+            "problem_ids": [draft_id]
+        })
+    };
+    let path = "/api/v1/classes/IT004.DRAFT/assignments";
+    let (status, _) = send_json(&app, "POST", path, &teacher_b, Some(assignment("B"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, json) = send_json(&app, "POST", path, &admin, Some(assignment("Admin"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{json}");
+    let (status, json) = send_json(
+        &app,
+        "PUT",
+        &format!("{path}/{}", json["id"]),
+        &teacher_b,
+        Some(assignment("Doi ten")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+}
+
+#[tokio::test]
+async fn drafts_stay_open_to_contest_participants_after_the_end() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let participant = create_jwt(101, "sv_thi", UserRole::Member).unwrap();
+    let outsider = create_jwt(102, "sv_khac", UserRole::Member).unwrap();
+
+    let mut payload = running_contest_payload("draft-after-end");
+    payload["problem_ids"] = serde_json::json!([1]);
+    let (status, json) = send_json(&app, "POST", "/api/v1/contests", &teacher, Some(payload)).await;
+    assert!(status.is_success(), "{json}");
+    let (status, json) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/draft-after-end/join",
+        &participant,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let slug = {
+        let mut problems = state.problems.write().unwrap();
+        let problem = problems.values_mut().find(|p| p.id == 1).unwrap();
+        problem.is_visible = false;
+        problem.slug.clone()
+    };
+    let path = format!("/api/v1/problems/{slug}");
+
+    let hour = chrono::Duration::hours(1);
+    for (start, end, expected) in [
+        (hour, hour * 2, StatusCode::NOT_FOUND),
+        (-hour, hour, StatusCode::OK),
+        (-hour * 2, -hour, StatusCode::OK),
+    ] {
+        {
+            let now = chrono::Utc::now();
+            let mut contests = state.contests.write().unwrap();
+            let contest = contests.get_mut("draft-after-end").unwrap();
+            contest.start_time = now + start;
+            contest.end_time = now + end;
+        }
+        let (status, json) = send_json(&app, "GET", &path, &participant, None).await;
+        assert_eq!(status, expected, "start {start}: {json}");
+        let (status, _) = send_json(&app, "GET", &path, &outsider, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "start {start}");
+    }
 }
 
 #[tokio::test]
@@ -5520,4 +5693,62 @@ async fn exam_problems_are_locked_for_practice_until_the_exam_ends() {
         .end_time = chrono::Utc::now() - chrono::Duration::minutes(1);
     let (_, json) = send_json(&app, "POST", &run_url, &sitting, Some(body(None))).await;
     assert_ne!(json["error_code"], "PROBLEM_LOCKED_FOR_EXAM", "{json}");
+}
+
+#[tokio::test]
+async fn contest_results_export_is_for_the_organizer_and_lists_absent_students() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(820, "other_teacher", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    create_contest_at(&app, &teacher, "export-demo", -1, 3, None).await;
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/contests/export-demo/join",
+        &student,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    state.contest_standings.write().unwrap().insert(
+        "export-demo".to_string(),
+        vec![standing_row(810, "=sb_fast", Some(600))],
+    );
+
+    let export = |token: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri("/api/v1/contests/export-demo/standings/export")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(export(student).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(export(other_teacher).await.status(), StatusCode::FORBIDDEN);
+
+    let response = export(teacher).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"KetQua_export-demo.csv\""
+    );
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let csv = String::from_utf8(bytes.to_vec()).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert!(lines[0].starts_with("\u{FEFF}Hạng,MSSV,Tên đăng nhập,Họ và tên,Số bài đúng,"));
+    assert!(lines[0].ends_with(",Ghi chú"));
+    // A name that looks like a formula is neutralised.
+    assert!(lines[1].starts_with("1,,'=sb_fast,"), "{csv}");
+    assert!(lines[1].contains("Đúng - phút 10 - 1 lần nộp"), "{csv}");
+    assert!(lines[2].contains("student_baryuh"), "{csv}");
+    assert!(lines[2].ends_with("Không nộp bài"), "{csv}");
+    assert_eq!(lines.len(), 3, "{csv}");
 }

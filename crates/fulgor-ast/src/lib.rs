@@ -4,6 +4,7 @@
 //! and namespace rewriting engine for Fulgor SQL Online Judge.
 
 pub mod firewall;
+mod parse;
 pub mod pre_lexer;
 pub mod rewriter;
 pub mod similarity;

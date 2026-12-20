@@ -61,6 +61,11 @@ function buildProblemToml(d: ProblemDraftInput): string {
   return lines.join('\n');
 }
 
+/** CSDL soạn đề được: của giảng viên trước, rồi tới CSDL chung của môn (QLBH, QLGV). */
+function usableEnvironments(environments: EnvironmentSummary[]): EnvironmentSummary[] {
+  return [...environments.filter((e) => e.is_custom), ...environments.filter((e) => e.is_bank && !e.is_custom)];
+}
+
 export default function ProblemEditorPage() {
   return (
     <div className="container wide">
@@ -230,11 +235,9 @@ function ProblemEditorInner() {
         setEnvironments(envs);
         setProblems(probs);
         setCatalogTags(tagsData);
-        const customEnvs = envs.filter((e) => Boolean(e.is_custom));
-        if (customEnvs.length > 0) {
-          setEnvironmentSlug((prev) =>
-            customEnvs.some((e) => e.slug === prev) ? prev : customEnvs[0].slug
-          );
+        const usable = usableEnvironments(envs);
+        if (usable.length > 0) {
+          setEnvironmentSlug((prev) => (usable.some((e) => e.slug === prev) ? prev : usable[0].slug));
         }
         if (initialSlug) {
           await loadProblemIntoForm(initialSlug);
@@ -272,9 +275,9 @@ function ProblemEditorInner() {
 
   React.useEffect(() => {
     if (editingSlug) return;
-    const customEnvs = environments.filter((e) => Boolean(e.is_custom));
-    if (environmentSlug && customEnvs.some((e) => e.slug === environmentSlug)) return;
-    const next = customEnvs[0]?.slug ?? '';
+    const usable = usableEnvironments(environments);
+    if (environmentSlug && usable.some((e) => e.slug === environmentSlug)) return;
+    const next = usable[0]?.slug ?? '';
     if (next !== environmentSlug) {
       setEnvironmentSlug(next);
     }
@@ -431,7 +434,7 @@ function ProblemEditorInner() {
         ok: true,
         text: res.is_visible
           ? 'Đã công khai đề trên trang Luyện tập.'
-          : 'Đã chuyển đề về trạng thái Nháp (sinh viên không thấy ngoài trang Luyện tập).',
+          : 'Đã chuyển đề về trạng thái Nháp. Đề không còn ở trang Luyện tập, lớp và kỳ thi đang dùng đề này vẫn làm được.',
       });
     } catch (err) {
       setStatusMsg({
@@ -549,14 +552,14 @@ function ProblemEditorInner() {
     setTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
   };
 
-  const customEnvironments = environments.filter((e) => Boolean(e.is_custom));
+  const problemEnvironments = usableEnvironments(environments);
   const editableProblems = problems.filter((p) => !p.is_bank);
   const selectedEnv = environments.find((e) => e.slug === environmentSlug);
 
   return (
     <>
       <nav className="breadcrumb">
-        <Link href="/problems">Luyện tập</Link>
+        <Link href="/ngan-hang-de">Ngân hàng đề</Link>
         <span className="sep">/</span>
         <span>Soạn đề &amp; Testcase</span>
       </nav>
@@ -717,18 +720,13 @@ function ProblemEditorInner() {
                         required
                       >
                         <option value="">
-                          {customEnvironments.length === 0
-                            ? '-- Chưa có môi trường tùy chỉnh --'
+                          {problemEnvironments.length === 0
+                            ? '-- Chưa có môi trường nào --'
                             : '-- Chọn môi trường CSDL --'}
                         </option>
-                        {editingIsBank && selectedEnv && !selectedEnv.is_custom && (
-                          <option value={selectedEnv.slug}>
-                            {selectedEnv.slug} – {selectedEnv.name} (ngân hàng đề)
-                          </option>
-                        )}
-                        {customEnvironments.map((env) => (
+                        {problemEnvironments.map((env) => (
                           <option key={env.id} value={env.slug}>
-                            {env.slug} – {env.name} ({env.dataset_count} bộ)
+                            {env.slug} – {env.name} ({env.is_bank ? 'CSDL chung, ' : ''}{env.dataset_count} bộ)
                           </option>
                         ))}
                       </select>
@@ -736,14 +734,10 @@ function ProblemEditorInner() {
                         + Môi trường
                       </button>
                     </div>
-                    {!editingIsBank && customEnvironments.length === 0 && (
-                      <span className="helptext" style={{ color: 'var(--bad)' }}>
-                        Chưa có môi trường CSDL tùy chỉnh (<code>custom_</code>). Môi trường{' '}
-                        <code>qlbh</code>, <code>qlgv</code> chỉ đọc nên cần{' '}
-                        <button type="button" className="link" onClick={() => setTab('env')}>
-                          tạo môi trường tùy chỉnh trước
-                        </button>
-                        .
+                    {!editingIsBank && selectedEnv?.is_bank && (
+                      <span className="helptext">
+                        CSDL chung của môn: soạn đề trên dữ liệu có sẵn. Cần bảng hoặc dữ liệu khác thì{' '}
+                        <button type="button" className="link" onClick={() => setTab('env')}>tạo môi trường riêng</button>.
                       </span>
                     )}
                     {selectedEnv && (

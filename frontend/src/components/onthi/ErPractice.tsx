@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { CircleCheck, CircleX, Diamond, FileText, CircleHelp, LayoutGrid, ListChecks, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { ErCanvas, type ErSelection } from '@/components/ErCanvas';
 import { Markdown } from '@/components/Markdown';
@@ -43,7 +43,6 @@ function readDraft(key: string): ErModel | null {
 type Sel = ErSelection;
 
 export function ErPractice() {
-  const router = useRouter();
   const params = useSearchParams();
   const [exercises, setExercises] = React.useState<ErProblem[]>([]);
   const [requestError, setRequestError] = React.useState<string | null>(null);
@@ -160,7 +159,7 @@ export function ErPractice() {
   const issues = React.useMemo(() => validateEr(model), [model]);
   const relational = React.useMemo(() => toRelational(model), [model]);
 
-  const go = (s: string | null) => router.replace(s ? `/on-thi?phan=er&de=${s}` : '/on-thi?phan=er', { scroll: false });
+  const go = (s: string | null) => window.history.replaceState(null, '', s ? `/on-thi?phan=er&de=${s}` : '/on-thi?phan=er');
 
   /* ------------------------------ thao tác ------------------------------ */
 

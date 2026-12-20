@@ -4,12 +4,12 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { Check, Clock, Download, LogOut, Pencil, Plus, Printer, RefreshCw, Trash2, UserMinus, Users } from 'lucide-react';
-import type { Classroom, ClassroomAssignment, Problem, StudentGrade } from '@/types/fulgor';
+import type { Classroom, ClassroomAssignment, StudentGrade } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
 import { ClassPractice } from '@/components/classes/ClassPractice';
 import {
-  DIFFICULTY_LABEL,
+  downloadBlob,
   formatDateTime,
   formatShort,
   isOrganizer,
@@ -24,6 +24,7 @@ import {
   parseVietnamDateTimeLocal,
 } from '@/lib/assignment-deadline';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
+import { ProblemChoices, loadPickableProblems, type PickableProblem } from '@/components/ProblemChoices';
 
 interface LoadedClassState {
   cls: Classroom | null;
@@ -84,7 +85,7 @@ export default function ClassDetailPage() {
   const [allowLate, setAllowLate] = React.useState(true);
   const [latePenaltyPct, setLatePenaltyPct] = React.useState(20);
   const [pickedProblemIds, setPickedProblemIds] = React.useState<number[]>([]);
-  const [availableProblems, setAvailableProblems] = React.useState<Problem[] | null>(null);
+  const [availableProblems, setAvailableProblems] = React.useState<PickableProblem[] | null>(null);
   const [loadingProblems, setLoadingProblems] = React.useState(false);
   const [assignSaving, setAssignSaving] = React.useState(false);
   const [deletingAssignmentId, setDeletingAssignmentId] = React.useState<number | null>(null);
@@ -138,8 +139,7 @@ export default function ClassDetailPage() {
     if (!isClassInstructor || !showAssignForm || availableProblems !== null) return;
     let alive = true;
     setLoadingProblems(true);
-    provider
-      .getProblems()
+    loadPickableProblems(sessionUserId)
       .then((list) => {
         if (alive) setAvailableProblems(list);
       })
@@ -154,7 +154,7 @@ export default function ClassDetailPage() {
     return () => {
       alive = false;
     };
-  }, [isClassInstructor, showAssignForm, availableProblems, provider]);
+  }, [isClassInstructor, showAssignForm, availableProblems, sessionUserId]);
 
   const handleQuickJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -244,12 +244,7 @@ export default function ClassDetailPage() {
     setActionMsg(null);
     try {
       const { filename, blob } = await provider.exportClassroomGradebookCsv(cls.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(filename, blob);
     } catch (err) {
       setActionMsg({
         ok: false,
@@ -526,6 +521,14 @@ export default function ClassDetailPage() {
     (myCode ? grades.find((g) => g.student_code === myCode) : undefined) ??
     (!isInstructor && grades.length === 1 ? grades[0] : undefined);
   const detailColumns = grades[0]?.problem_details ?? [];
+  const problemSlugs = new Map(
+    cls.assignments.flatMap((a) => a.problems ?? []).map((p) => [p.problem_id, p.slug] as const)
+  );
+  const studentWorkHref = (username: string, problem?: string) => {
+    const params = new URLSearchParams({ user: username, class: cls.code });
+    if (problem) params.set('problem', problem);
+    return `/submissions?${params.toString()}`;
+  };
   const hasDueAssignments = grades.some((g) => (g.due_total_problems ?? 0) > 0);
 
   return (
@@ -734,29 +737,19 @@ export default function ClassDetailPage() {
                 {loadingProblems ? (
                   <Loading text="Đang tải ngân hàng đề…" />
                 ) : (
-                  <div className="choices">
-                    {(availableProblems ?? []).map((p) => (
-                      <label key={p.id} style={{ gap: '.5rem' }}>
-                        <input
-                          type="checkbox"
-                          checked={pickedProblemIds.includes(p.id)}
-                          onChange={() => toggleProblemPick(p.id)}
-                        />
-                        <span style={{ flex: 1, minWidth: 0 }}>
-                          <span className="mono small" style={{ marginRight: '.4rem' }}>{p.code}</span>
-                          {p.title}
-                        </span>
-                        <span className="muted small">
-                          {DIFFICULTY_LABEL[p.difficulty] ?? p.difficulty}
-                        </span>
-                      </label>
-                    ))}
+                  <>
+                    <ProblemChoices
+                      problems={availableProblems ?? []}
+                      isPicked={(id) => pickedProblemIds.includes(id)}
+                      onToggle={toggleProblemPick}
+                    />
                     {availableProblems && availableProblems.length === 0 && (
                       <div className="muted small" style={{ padding: '.4rem' }}>
                         Chưa có đề nào khả dụng.
                       </div>
                     )}
-                  </div>
+                    <span className="helptext">Đề Nháp không hiện ở Luyện tập, chỉ thành viên lớp được giao mới làm được.</span>
+                  </>
                 )}
               </div>
 
@@ -783,8 +776,6 @@ export default function ClassDetailPage() {
           </div>
         </div>
       )}
-
-      <ClassPractice code={cls.code} />
 
       <div className="two-col">
         <div>
@@ -906,10 +897,11 @@ export default function ClassDetailPage() {
                 <h2>Bảng điểm</h2>
                 <p className="muted small" style={{ margin: '.2rem 0 0' }}>
                   Điểm hệ 10 tính trên toàn bộ bài tập đã giao; cột &ldquo;Điểm đến hạn&rdquo; chỉ tính các bài đã quá hạn nộp.
+                  {isInstructor && ' Bấm tên sinh viên để xem các bài đã nộp.'}
                 </p>
               </div>
               <span className="muted small">
-                {isInstructor ? `${grades.length} học sinh` : me ? 'Kết quả của bạn' : `${grades.length} học sinh`}
+                {isInstructor ? `${grades.length} sinh viên` : me ? 'Kết quả của bạn' : `${grades.length} sinh viên`}
               </span>
             </div>
             {gradesError ? (
@@ -921,7 +913,7 @@ export default function ClassDetailPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Học sinh</th>
+                      <th>Sinh viên</th>
                       <th>MSSV</th>
                       <th className="num">Đã giải</th>
                       <th className="num">Điểm hệ 10</th>
@@ -947,7 +939,13 @@ export default function ClassDetailPage() {
                           <td>
                             <div className="user-cell">
                               <Avatar name={g.full_name} />
-                              <span>{g.full_name}</span>
+                              {isInstructor && g.username ? (
+                                <Link href={studentWorkHref(g.username)} title="Xem các bài đã nộp">
+                                  {g.full_name}
+                                </Link>
+                              ) : (
+                                <span>{g.full_name}</span>
+                              )}
                               {isMine && <span className="badge badge-accent">Bạn</span>}
                             </div>
                           </td>
@@ -1013,6 +1011,7 @@ export default function ClassDetailPage() {
                   <h2>Chi tiết tiến độ từng đề</h2>
                   <p className="muted small" style={{ margin: '.2rem 0 0' }}>
                     Trạng thái của từng sinh viên trên từng đề bài được giao (Đúng hạn / Muộn / Chưa giải).
+                    {isInstructor && ' Bấm vào một ô để xem các bài sinh viên đã nộp cho đề đó.'}
                   </p>
                 </div>
                 <span className="muted small">{detailColumns.length} mục</span>
@@ -1021,7 +1020,7 @@ export default function ClassDetailPage() {
                 <table className="table">
                   <thead>
                     <tr>
-                      <th>Học sinh</th>
+                      <th>Sinh viên</th>
                       {detailColumns.map((col) => (
                         <th key={`${col.assignment_id}-${col.problem_id}`} className="num" title={col.assignment_title}>
                           <div className="mono">{col.problem_code}</div>
@@ -1046,9 +1045,9 @@ export default function ClassDetailPage() {
                             (d) => d.assignment_id === col.assignment_id && d.problem_id === col.problem_id
                           );
                           const status = cell?.status ?? 'unsolved';
-                          return (
-                            <td key={`${g.student_code}-${col.assignment_id}-${col.problem_id}`} className="num">
-                              {status === 'solved' ? (
+                          const slug = problemSlugs.get(col.problem_id);
+                          const badge =
+                            status === 'solved' ? (
                                 <span className="badge badge-ok" title={`${cell?.earned_points ?? 0}/${col.max_points}đ`}>
                                   Đúng hạn
                                 </span>
@@ -1058,6 +1057,18 @@ export default function ClassDetailPage() {
                                 </span>
                               ) : (
                                 <span className="muted small">Chưa</span>
+                              );
+                          return (
+                            <td key={`${g.student_code}-${col.assignment_id}-${col.problem_id}`} className="num">
+                              {isInstructor && g.username && slug ? (
+                                <Link
+                                  href={studentWorkHref(g.username, slug)}
+                                  aria-label={`Bài nộp của ${g.full_name} cho đề ${col.problem_code}`}
+                                >
+                                  {badge}
+                                </Link>
+                              ) : (
+                                badge
                               )}
                             </td>
                           );
@@ -1162,6 +1173,8 @@ export default function ClassDetailPage() {
           </div>
         </aside>
       </div>
+
+      <ClassPractice code={cls.code} />
     </div>
   );
 }

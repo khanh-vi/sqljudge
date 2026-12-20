@@ -73,6 +73,8 @@ fn build_cors_layer() -> CorsLayer {
             Method::OPTIONS,
         ])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        // The frontend reads the CSV file name from this header.
+        .expose_headers([header::CONTENT_DISPOSITION])
         .allow_credentials(true)
 }
 
@@ -154,6 +156,10 @@ pub fn create_app(state: AppState) -> Router {
         .route(
             "/api/v1/contests/:slug/standings",
             get(routes::contests::get_contest_standings),
+        )
+        .route(
+            "/api/v1/contests/:slug/standings/export",
+            get(routes::contests::export_contest_standings),
         )
         .route(
             "/api/v1/contests/:slug/stream",

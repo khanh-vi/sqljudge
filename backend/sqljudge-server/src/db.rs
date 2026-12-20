@@ -41,6 +41,8 @@ const SUBMISSION_LEASES_SQL: &str = include_str!("../../../migrations/0008_submi
 const RECONCILE_SUBMISSION_COUNTERS_SQL: &str =
     include_str!("../../../migrations/0009_reconcile_submission_counters.sql");
 const CLASS_INVITE_CODE_SQL: &str = include_str!("../../../migrations/0010_class_invite_code.sql");
+const PROBLEM_BANK_MANAGED_SQL: &str =
+    include_str!("../../../migrations/0015_problem_bank_managed.sql");
 
 /// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
 #[must_use]
@@ -479,6 +481,10 @@ impl Database {
             .batch_execute(PRACTICE_SQL)
             .await
             .map_err(|e| format!("Failed to apply practice migration: {e}"))?;
+        client
+            .batch_execute(PROBLEM_BANK_MANAGED_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply problem bank_managed migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -1056,8 +1062,9 @@ impl Database {
 
     /// Upserts the environments, datasets and problems of `problem-bank/` in one transaction.
     ///
-    /// Datasets dropped from the bank are deleted; problems dropped from a bank environment are
-    /// hidden rather than deleted so their submissions stay readable.
+    /// Datasets dropped from the bank are deleted; problems dropped from the bank are hidden rather
+    /// than deleted so their submissions stay readable. Problems that teachers wrote on a bank
+    /// environment (`bank_managed = FALSE`) are left alone.
     pub async fn sync_problem_bank(&self, bank: &ProblemBank) -> Result<(), String> {
         let fail =
             |what: &str, e: tokio_postgres::Error| format!("Problem bank sync ({what}): {e}");
@@ -1152,9 +1159,9 @@ impl Database {
                 .query_one(
                     "INSERT INTO problems (code, slug, title, environment_id, difficulty, mode, statement_md,
                                            strict_order, case_sensitive_cols, float_epsilon, time_limit_ms,
-                                           forbidden_ast_keywords, solution_queries, verification_queries, is_visible, created_by)
+                                           forbidden_ast_keywords, solution_queries, verification_queries, is_visible, created_by, bank_managed)
                      VALUES ($1, $2, $3, $4, $5::text::problem_difficulty, $6::text::problem_mode, $7,
-                             $8, FALSE, $9, $10, $11, $12, $13, TRUE, $14)
+                             $8, FALSE, $9, $10, $11, $12, $13, TRUE, $14, TRUE)
                      ON CONFLICT (slug) DO UPDATE SET
                          code = EXCLUDED.code,
                          title = EXCLUDED.title,
@@ -1170,6 +1177,7 @@ impl Database {
                          solution_queries = EXCLUDED.solution_queries,
                          verification_queries = EXCLUDED.verification_queries,
                          is_visible = TRUE,
+                         bank_managed = TRUE,
                          updated_at = NOW()
                      RETURNING id",
                     &[
@@ -1224,7 +1232,7 @@ impl Database {
         let bank_slugs: Vec<&str> = bank.problems.iter().map(|p| p.slug.as_str()).collect();
         tx.execute(
             "UPDATE problems SET is_visible = FALSE, updated_at = NOW()
-             WHERE environment_id = ANY($1) AND NOT (slug = ANY($2)) AND is_visible",
+             WHERE bank_managed AND environment_id = ANY($1) AND NOT (slug = ANY($2)) AND is_visible",
             &[&bank_env_ids, &bank_slugs],
         )
         .await
@@ -1570,17 +1578,12 @@ impl Database {
             .collect())
     }
 
-    pub async fn list_bank_environment_ids(&self) -> Result<HashSet<i64>, String> {
+    pub async fn list_bank_problem_ids(&self) -> Result<HashSet<i64>, String> {
         let client = self.client().await?;
         let rows = client
-            .query(
-                "SELECT DISTINCT environment_id
-                 FROM environment_datasets
-                 WHERE schema_namespace LIKE 'bank!_%' ESCAPE '!'",
-                &[],
-            )
+            .query("SELECT id FROM problems WHERE bank_managed", &[])
             .await
-            .map_err(|e| format!("Query list_bank_environment_ids failed: {e}"))?;
+            .map_err(|e| format!("Query list_bank_problem_ids failed: {e}"))?;
         Ok(rows.into_iter().map(|r| r.get(0)).collect())
     }
 
@@ -1866,14 +1869,7 @@ impl Database {
         };
         let client = self.client().await?;
         let is_bank: bool = client
-            .query_one(
-                "SELECT EXISTS (
-                     SELECT 1 FROM environment_datasets
-                     WHERE environment_id = $1
-                       AND schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                 )",
-                &[&p.environment_id],
-            )
+            .query_one("SELECT bank_managed FROM problems WHERE id = $1", &[&p.id])
             .await
             .map_err(|e| format!("Failed to inspect problem bank status: {e}"))?
             .get(0);
@@ -1966,14 +1962,7 @@ impl Database {
 
         let env_row = tx
             .query_opt(
-                "SELECT e.id,
-                        EXISTS (
-                            SELECT 1 FROM environment_datasets ed
-                            WHERE ed.environment_id = e.id
-                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                        ) AS is_bank
-                 FROM db_environments e
-                 WHERE e.slug = $1",
+                "SELECT id FROM db_environments WHERE slug = $1",
                 &[&environment_slug],
             )
             .await
@@ -1986,25 +1975,10 @@ impl Database {
             )));
         };
         let env_id: i64 = env_row.get(0);
-        let env_is_bank: bool = env_row.get(1);
-        if env_is_bank {
-            return Ok(Err((
-                409,
-                "BANK_PROBLEM_PROTECTED",
-                format!(
-                    "Môi trường '{environment_slug}' thuộc ngân hàng đề (problem-bank/); hãy tạo và chọn môi trường tùy chỉnh trước."
-                ),
-            )));
-        }
 
         let existing_prob = tx
             .query_opt(
-                "SELECT p.created_by, p.is_visible,
-                        EXISTS (
-                            SELECT 1 FROM environment_datasets ed
-                            WHERE ed.environment_id = p.environment_id
-                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                        ) AS in_bank_env
+                "SELECT p.created_by, p.is_visible, p.bank_managed
                  FROM problems p
                  WHERE p.slug = $1",
                 &[&slug],
@@ -2012,7 +1986,7 @@ impl Database {
             .await
             .map_err(|e| format!("Failed to check problem slug ownership: {e}"))?;
 
-        let (existing_owner, existing_visible, existing_in_bank): (
+        let (existing_owner, existing_visible, existing_bank_managed): (
             Option<i64>,
             Option<bool>,
             Option<bool>,
@@ -2021,7 +1995,7 @@ impl Database {
             None => (None, None, None),
         };
 
-        if is_bank_slug || existing_in_bank == Some(true) {
+        if is_bank_slug || existing_bank_managed == Some(true) {
             return Ok(Err((
                 409,
                 "BANK_PROBLEM_PROTECTED",
@@ -2030,7 +2004,7 @@ impl Database {
                 ),
             )));
         }
-        if !allow_overwrite && existing_in_bank.is_some() {
+        if !allow_overwrite && existing_bank_managed.is_some() {
             return Ok(Err((
                 409,
                 "PROBLEM_SLUG_EXISTS",
@@ -2038,7 +2012,7 @@ impl Database {
             )));
         }
         if allow_overwrite {
-            if existing_in_bank.is_none() {
+            if existing_bank_managed.is_none() {
                 return Ok(Err((
                     404,
                     "PROBLEM_NOT_FOUND",
@@ -2215,12 +2189,7 @@ impl Database {
         let client = self.client().await?;
         let row = client
             .query_opt(
-                "SELECT p.id, p.created_by,
-                        EXISTS (
-                            SELECT 1 FROM environment_datasets ed
-                            WHERE ed.environment_id = p.environment_id
-                              AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                        ) AS in_bank_env
+                "SELECT p.id, p.created_by, p.bank_managed
                  FROM problems p
                  WHERE p.slug = $1",
                 &[&slug],
@@ -2236,8 +2205,8 @@ impl Database {
         };
         let pid: i64 = r.get(0);
         let owner_id: Option<i64> = r.get(1);
-        let in_bank_env: bool = r.get(2);
-        if is_bank_slug || in_bank_env {
+        let bank_managed: bool = r.get(2);
+        if is_bank_slug || bank_managed {
             return Ok(Err((
                 409,
                 "BANK_PROBLEM_PROTECTED",
@@ -2361,7 +2330,9 @@ impl Database {
             .collect())
     }
 
-    /// True if `user_id` is enrolled/instructs a running contest or non-archived class assignment using `problem_id`.
+    /// True if `user_id` takes/organizes a contest that has started, or belongs to/teaches a
+    /// non-archived class with an assignment, using `problem_id`. An ended contest still counts,
+    /// because its page keeps linking to the problems, but joining it after the end does not.
     pub async fn user_has_assigned_access_to_problem(
         &self,
         user_id: i64,
@@ -2377,12 +2348,12 @@ impl Database {
                      JOIN contests c ON c.id = cp.contest_id
                      WHERE cp.problem_id = $2
                        AND c.start_time <= $3
-                       AND $3 < c.end_time
                        AND (
                            c.created_by = $1
                            OR EXISTS (
                                SELECT 1 FROM contest_participants cpart
                                WHERE cpart.contest_id = c.id AND cpart.user_id = $1
+                                 AND cpart.registered_at < c.end_time
                            )
                        )
                  ) OR EXISTS (
@@ -2540,11 +2511,7 @@ impl Database {
                         p.accepted_count, p.submission_count, p.is_visible, p.created_by
                  FROM problems p
                  JOIN db_environments e ON e.id = p.environment_id
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM environment_datasets ed
-                     WHERE ed.environment_id = p.environment_id
-                       AND ed.schema_namespace LIKE 'bank!_%' ESCAPE '!'
-                 )
+                 WHERE NOT p.bank_managed
                    AND ($2 OR p.created_by = $1)
                  ORDER BY p.id DESC",
                 &[&actor_id, &is_admin],
@@ -3357,6 +3324,33 @@ impl Database {
             .collect())
     }
 
+    /// Registered contestants as `(user_id, username, student_code, full_name)`. The contest's
+    /// creator and admins are not contestants (#85).
+    pub async fn list_contestants(
+        &self,
+        contest_id: i64,
+    ) -> Result<Vec<(i64, String, Option<String>, String)>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT u.id, u.username, u.student_code, u.full_name
+                 FROM contest_participants cp
+                 JOIN contests c ON c.id = cp.contest_id
+                 JOIN users u ON u.id = cp.user_id
+                 WHERE cp.contest_id = $1
+                   AND u.id <> c.created_by
+                   AND u.role::text <> 'admin'
+                 ORDER BY u.student_code ASC NULLS LAST, u.username ASC",
+                &[&contest_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_contestants failed: {e}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect())
+    }
+
     pub async fn get_contest_standings(
         &self,
         contest_id: i64,
@@ -4161,8 +4155,9 @@ impl Database {
 
         let valid_problems = tx
             .query(
-                "SELECT id, code, slug, title, difficulty::text FROM problems WHERE id = ANY($1)",
-                &[&problem_ids],
+                "SELECT id, code, slug, title, difficulty::text FROM problems
+                 WHERE id = ANY($1) AND (is_visible OR $2 OR created_by = $3)",
+                &[&problem_ids, &actor_role.is_admin(), &actor_id],
             )
             .await
             .map_err(|e| format!("Failed to verify problem_ids: {e}"))?;
@@ -4175,7 +4170,7 @@ impl Database {
         for pid in problem_ids {
             if !problem_meta.contains_key(pid) {
                 return Ok(Err(ClassActionError::BadRequest(format!(
-                    "Đề bài ID {pid} không tồn tại."
+                    "Đề bài ID {pid} không tồn tại hoặc là đề nháp của giảng viên khác."
                 ))));
             }
         }
@@ -4309,8 +4304,11 @@ impl Database {
 
         let valid_problems = tx
             .query(
-                "SELECT id, code, slug, title, difficulty::text FROM problems WHERE id = ANY($1)",
-                &[&problem_ids],
+                "SELECT id, code, slug, title, difficulty::text FROM problems
+                 WHERE id = ANY($1)
+                   AND (is_visible OR $2 OR created_by = $3
+                        OR id IN (SELECT problem_id FROM assignment_problems WHERE assignment_id = $4))",
+                &[&problem_ids, &actor_role.is_admin(), &actor_id, &assignment_id],
             )
             .await
             .map_err(|e| format!("Failed to verify problem_ids: {e}"))?;
@@ -4321,7 +4319,7 @@ impl Database {
         for pid in problem_ids {
             if !problem_meta.contains_key(pid) {
                 return Ok(Err(ClassActionError::BadRequest(format!(
-                    "Đề bài ID {pid} không tồn tại."
+                    "Đề bài ID {pid} không tồn tại hoặc là đề nháp của giảng viên khác."
                 ))));
             }
         }
@@ -4631,7 +4629,8 @@ impl Database {
 
         let member_rows = client
             .query(
-                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name, cm.joined_at
+                "SELECT u.id, COALESCE(u.student_code, u.username), u.full_name, cm.joined_at,
+                        u.username
                  FROM class_members cm
                  JOIN users u ON u.id = cm.user_id
                  WHERE cm.class_id = $1
@@ -4814,6 +4813,7 @@ impl Database {
             let submissions_count = i32::try_from(submissions_count_usize).unwrap_or(0);
             out.push(StudentGradeDto {
                 user_id: uid,
+                username: r.get(4),
                 student_code: r.get(1),
                 full_name: r.get(2),
                 class_code: canonical_code.clone(),

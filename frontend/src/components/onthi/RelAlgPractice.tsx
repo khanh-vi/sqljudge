@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { BookOpen, Code, Copy, Eye, FileText, ListOrdered, Play, RefreshCw, Send, Sigma, Table } from 'lucide-react';
 import type { Problem, ResultSetDiff, SchemaMetadata } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
@@ -40,6 +40,9 @@ const EXAMPLES: { label: string; code: string }[] = [
     code: `-- Lớp được dạy mọi môn mà giáo viên GV07 dạy\nπ_{MALOP, MAMH}(GIANGDAY) ÷ π_{MAMH}(σ_{MAGV = 'GV07'}(GIANGDAY))`,
   },
 ];
+
+/** CSDL của một đề theo mã đề: QLBH-DS01 thuộc QLBH. */
+const codeGroup = (code?: string) => code?.replace(/-DS.*$/, '');
 
 function readStorage(key: string): string | null {
   try {
@@ -108,7 +111,6 @@ function RunView({ state }: { state: RunState }) {
 
 export function RelAlgPractice() {
   const provider = getDataProvider();
-  const router = useRouter();
   const params = useSearchParams();
   const slug = params.get('de');
   const activeUsername = useCurrentUser()?.username ?? null;
@@ -119,14 +121,22 @@ export function RelAlgPractice() {
     const list = all.filter((p) => p.tags.some((t) => t.slug === RA_TAG)).sort((a, b) => a.code.localeCompare(b.code));
     const env = all.find((p) => /qlgv|giao-vu/.test(p.environment_slug))?.environment_slug ?? list[0]?.environment_slug ?? 'qlgv';
     const runner = all.find((p) => p.environment_slug === env)?.slug ?? null;
-    return { list, env, runner };
+    // Tải sẵn lược đồ của các đề trong danh sách, để đổi đề không phải chờ server.
+    const schemas: Record<string, SchemaMetadata | null> = {};
+    await Promise.all(
+      [...new Set([env, ...list.map((p) => p.environment_slug)])].map(async (name) => {
+        schemas[name] = await provider.getSchemaMetadata(name);
+      }),
+    );
+    return { list, env, runner, schemas };
   }, [activeUsername]);
 
   const select = (next: string | null) => {
     const sp = new URLSearchParams(params.toString());
     if (next) sp.set('de', next);
     else sp.delete('de');
-    router.replace(`/on-thi?${sp.toString()}`, { scroll: false });
+    // Đổi địa chỉ ngay trên trình duyệt: router.replace phải chờ server web trả lời rồi mới đổi đề.
+    window.history.replaceState(null, '', `/on-thi?${sp.toString()}`);
   };
 
   if (base.loading) return <Loading />;
@@ -151,19 +161,35 @@ export function RelAlgPractice() {
   />;
 }
 
-function PracticeSelection({
-  slug,
-  base,
-  onSelect,
-  accepted,
-  onAccepted,
-}: {
+interface PracticeSelectionProps {
   slug: string | null;
-  base: { list: Problem[]; env: string; runner: string | null };
+  base: { list: Problem[]; env: string; runner: string | null; schemas: Record<string, SchemaMetadata | null> };
   onSelect: (slug: string | null) => void;
   accepted: Set<string> | null;
   onAccepted: (slug: string) => void;
-}) {
+}
+
+/** Đề trong danh sách hiện ngay từ dữ liệu đã tải; đề khác (mở bằng đường dẫn) mới gọi server. */
+function PracticeSelection(props: PracticeSelectionProps) {
+  const { slug, base, onSelect, accepted, onAccepted } = props;
+  const problem = slug ? base.list.find((p) => p.slug === slug) ?? null : null;
+  const schema = base.schemas[problem?.environment_slug ?? base.env];
+  if ((slug && !problem) || !schema) return <RemotePracticeSelection {...props} />;
+  return (
+    <RaWorkspace
+      list={base.list}
+      schema={schema}
+      problem={problem}
+      loadingProblem={false}
+      runnerSlug={problem?.slug ?? base.runner}
+      onSelect={onSelect}
+      accepted={accepted}
+      onAccepted={onAccepted}
+    />
+  );
+}
+
+function RemotePracticeSelection({ slug, base, onSelect, accepted, onAccepted }: PracticeSelectionProps) {
   const provider = getDataProvider();
   const current = useAsync(
     () => loadPracticeContext(slug, { environment: base.env, runner: base.runner },
@@ -394,17 +420,19 @@ function RaWorkspace({
                 <button type="button" className={`ra-pick${!problem && !loadingProblem ? ' active' : ''}`} onClick={() => onSelect(null)}>
                   Sân tập
                 </button>
-                {list.map((p) => (
-                  <button
-                    type="button"
-                    key={p.slug}
-                    title={p.title}
-                    className={`ra-pick${problem?.slug === p.slug ? ' active' : ''}`}
-                    onClick={() => onSelect(p.slug)}
-                  >
-                    <StatusIcon state={p.is_solved || accepted?.has(p.slug) || (problem?.slug === p.slug && problem.is_solved) ? 'solved' : null} />
-                    {p.code.replace(/^.*-DS/, '')}
-                  </button>
+                {list.map((p, i) => (
+                  <React.Fragment key={p.slug}>
+                    {codeGroup(p.code) !== codeGroup(list[i - 1]?.code) && <span className="ra-group">{codeGroup(p.code)}</span>}
+                    <button
+                      type="button"
+                      title={p.title}
+                      className={`ra-pick${problem?.slug === p.slug ? ' active' : ''}`}
+                      onClick={() => onSelect(p.slug)}
+                    >
+                      <StatusIcon state={p.is_solved || accepted?.has(p.slug) || (problem?.slug === p.slug && problem.is_solved) ? 'solved' : null} />
+                      {p.code.replace(/^.*-DS/, '')}
+                    </button>
+                  </React.Fragment>
                 ))}
               </nav>
 
