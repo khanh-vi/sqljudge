@@ -7,6 +7,7 @@ import { BookOpen, Code, Copy, Eye, FileText, ListOrdered, Play, RefreshCw, Send
 import type { Problem, ResultSetDiff, SchemaMetadata } from '@/types/fulgor';
 import { getDataProvider } from '@/services/data-provider';
 import { useAsync, useCurrentUser } from '@/lib/ui';
+import { readDraft, writeDraft, type DraftOwner } from '@/lib/practice-draft';
 import { compileRelAlg, loadPracticeContext, schemaFromMetadata, type RelAlgResult } from '@/lib/relalg';
 import { DifficultyBadge, Empty, Loading, StatusIcon, tint } from '@/components/ui-kit';
 import { Splitter, useStoredSize } from '@/components/Splitter';
@@ -43,21 +44,6 @@ const EXAMPLES: { label: string; code: string }[] = [
 
 /** CSDL của một đề theo mã đề: QLBH-DS01 thuộc QLBH. */
 const codeGroup = (code?: string) => code?.replace(/-DS.*$/, '');
-
-function readStorage(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-function writeStorage(key: string, value: string) {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* bỏ qua */
-  }
-}
 
 const rowsOf = (d: ResultSetDiff): Rows => ({ columns: d.actual.columns, rows: d.actual.rows, total: d.actual.total_rows });
 
@@ -109,7 +95,7 @@ function RunView({ state }: { state: RunState }) {
 
 /* ------------------------------------------------------------------------- */
 
-export function RelAlgPractice() {
+export function RelAlgPractice({ owner }: { owner: DraftOwner }) {
   const provider = getDataProvider();
   const params = useSearchParams();
   const slug = params.get('de');
@@ -152,7 +138,7 @@ export function RelAlgPractice() {
     );
   }
 
-  return <PracticeSelection key={slug ?? 'san-tap'} slug={slug} base={base.data} onSelect={select}
+  return <PracticeSelection key={slug ?? 'san-tap'} owner={owner} slug={slug} base={base.data} onSelect={select}
     accepted={accepted.user === activeUsername ? accepted.slugs : null}
     onAccepted={(value) => setAccepted((previous) => ({
       user: activeUsername,
@@ -162,6 +148,7 @@ export function RelAlgPractice() {
 }
 
 interface PracticeSelectionProps {
+  owner: DraftOwner;
   slug: string | null;
   base: { list: Problem[]; env: string; runner: string | null; schemas: Record<string, SchemaMetadata | null> };
   onSelect: (slug: string | null) => void;
@@ -171,12 +158,13 @@ interface PracticeSelectionProps {
 
 /** Đề trong danh sách hiện ngay từ dữ liệu đã tải; đề khác (mở bằng đường dẫn) mới gọi server. */
 function PracticeSelection(props: PracticeSelectionProps) {
-  const { slug, base, onSelect, accepted, onAccepted } = props;
+  const { owner, slug, base, onSelect, accepted, onAccepted } = props;
   const problem = slug ? base.list.find((p) => p.slug === slug) ?? null : null;
   const schema = base.schemas[problem?.environment_slug ?? base.env];
   if ((slug && !problem) || !schema) return <RemotePracticeSelection {...props} />;
   return (
     <RaWorkspace
+      owner={owner}
       list={base.list}
       schema={schema}
       problem={problem}
@@ -189,7 +177,7 @@ function PracticeSelection(props: PracticeSelectionProps) {
   );
 }
 
-function RemotePracticeSelection({ slug, base, onSelect, accepted, onAccepted }: PracticeSelectionProps) {
+function RemotePracticeSelection({ owner, slug, base, onSelect, accepted, onAccepted }: PracticeSelectionProps) {
   const provider = getDataProvider();
   const current = useAsync(
     () => loadPracticeContext(slug, { environment: base.env, runner: base.runner },
@@ -202,6 +190,7 @@ function RemotePracticeSelection({ slug, base, onSelect, accepted, onAccepted }:
   }
   return (
     <RaWorkspace
+      owner={owner}
       list={base.list}
       schema={current.data.schema}
       problem={current.data.problem}
@@ -215,6 +204,7 @@ function RemotePracticeSelection({ slug, base, onSelect, accepted, onAccepted }:
 }
 
 function RaWorkspace({
+  owner,
   list,
   schema,
   problem,
@@ -224,6 +214,7 @@ function RaWorkspace({
   accepted,
   onAccepted,
 }: {
+  owner: DraftOwner;
   list: Problem[];
   schema: SchemaMetadata | null;
   problem: Problem | null;
@@ -239,7 +230,7 @@ function RaWorkspace({
   const [leftW, setLeftW] = useStoredSize('ra-rong-trai');
   const [editorH, setEditorH] = useStoredSize('ra-cao-editor');
   const [outTab, setOutTab] = React.useState<'ket-qua' | 'tung-buoc' | 'sql'>('ket-qua');
-  const draftKey = `ra-draft:${problem?.slug ?? 'san-tap'}`;
+  const draft = `ra-draft:${problem?.slug ?? 'san-tap'}`;
   const [code, setCode] = React.useState('');
   const [ready, setReady] = React.useState(false);
   const [result, setResult] = React.useState<ResultState>({ kind: 'idle' });
@@ -250,13 +241,13 @@ function RaWorkspace({
   const busy = result.kind === 'running' || freeRun.kind === 'running';
 
   React.useEffect(() => {
-    setCode(readStorage(draftKey) ?? '');
+    setCode(readDraft(draft, owner) ?? '');
     setReady(true);
-  }, [draftKey]);
+  }, [draft, owner]);
 
   const update = (v: string) => {
     setCode(v);
-    writeStorage(draftKey, v);
+    writeDraft(draft, owner, v);
   };
 
   const raSchema = React.useMemo(() => (schema ? schemaFromMetadata(schema) : {}), [schema]);
