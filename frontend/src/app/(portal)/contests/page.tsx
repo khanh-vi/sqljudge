@@ -3,13 +3,14 @@
 import Link from 'next/link';
 import { Plus, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
-import { contestStatus, isOrganizer, useAsync, useNow, useRole } from '@/lib/ui';
+import { contestStatus, isOrganizer, useAsync, useCurrentUser, useNow, useRole } from '@/lib/ui';
 import { ContestCard } from '@/components/ContestCard';
 import { Empty, LoadError, Loading, PageIcon } from '@/components/ui-kit';
 
 export default function ContestsPage() {
   const provider = getDataProvider();
   const role = useRole();
+  const user = useCurrentUser();
   const now = useNow(30000);
   const { data: contests, loading, error, reload } = useAsync(() => provider.getContests(), []);
 
@@ -36,6 +37,10 @@ export default function ContestsPage() {
 
       {(loading || now === null) && <Loading />}
       {!loading && error && <div className="card"><LoadError message={error} onRetry={reload} /></div>}
+
+      {!loading && !error && !user && (
+        <p className="muted small"><Link href="/login?next=%2Fcontests">Đăng nhập</Link> để thấy thêm kỳ thi của lớp bạn.</p>
+      )}
 
       {groups.map(([heading, list]) => list && list.length > 0 && (
         <section key={heading}>

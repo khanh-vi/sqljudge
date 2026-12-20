@@ -284,6 +284,17 @@ impl AppState {
         Ok(records)
     }
 
+    /// True when the user is a student of the class or teaches it.
+    pub async fn is_in_class(&self, class_id: i64, user_id: i64) -> Result<bool, String> {
+        if let Some(ref db) = self.db {
+            return db.is_class_member_or_instructor(class_id, user_id).await;
+        }
+        Ok(
+            read_lock(&self.class_members).contains(&(class_id, user_id))
+                || read_lock(&self.class_instructors).get(&class_id) == Some(&user_id),
+        )
+    }
+
     /// True if `viewer` may read/dry-run/submit `problem` (public, author/admin, or assigned in a started contest/class).
     pub async fn can_access_problem(
         &self,

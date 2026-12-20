@@ -9,6 +9,7 @@ import {
   DIALECT_LABEL, contestFreezeAt, contestStatus, formatDateTime, formatDuration, useAsync, useNow,
 } from '@/lib/ui';
 import { ContestStatusBadge } from '@/components/ContestCard';
+import { ContestNotFound } from '@/components/ContestNotFound';
 import { PageNav } from '@/components/PageNav';
 import { Countdown, DifficultyBadge, Empty, Loading, StatusIcon } from '@/components/ui-kit';
 import { Markdown } from '@/components/Markdown';
@@ -62,15 +63,7 @@ export default function ContestDetailPage() {
   if (loading || now === null) return <div className="container"><Loading /></div>;
   const contest = data?.contest;
   if (!contest) {
-    return (
-      <div className="container">
-        <div className="card">
-          <Empty icon={<Trophy />} title="Không tìm thấy kỳ thi">
-            <Link href="/contests">Quay lại danh sách kỳ thi →</Link>
-          </Empty>
-        </div>
-      </div>
-    );
+    return <ContestNotFound path={`/contests/${slug}`} />;
   }
 
   const status = contestStatus(contest, now);

@@ -148,10 +148,40 @@ pub(crate) async fn load_contest_by_id(
     Ok(contests.values().find(|c| c.id == contest_id).cloned())
 }
 
+/// True when `viewer` is outside the class a contest belongs to, so the contest must look as if it
+/// did not exist. Contestants who left the class afterwards still see it. A lookup that fails hides
+/// the contest rather than leaking it.
+pub(crate) async fn outside_contest_class(
+    state: &AppState,
+    contest: &ContestRecord,
+    viewer: Option<&AuthUser>,
+) -> bool {
+    let Some(class_id) = contest.class_id else {
+        return false;
+    };
+    let Some(user) = viewer else {
+        return true;
+    };
+    if is_contest_organizer(contest, user)
+        || state.is_in_class(class_id, user.id).await.unwrap_or(false)
+    {
+        return false;
+    }
+    let is_joined = if let Some(ref db) = state.db {
+        db.is_contest_participant(contest.id, user.id)
+            .await
+            .unwrap_or(false)
+    } else {
+        crate::state::read_lock(&state.contest_participants).contains(&(contest.id, user.id))
+    };
+    !is_joined
+}
+
 /// Who may see the problem list of a contest in the contest APIs (#84).
 ///
 /// Before the start the problems are secret, so only the organizers see them. While the contest
-/// runs, only registered participants do. Once it has ended the problems are open to everyone.
+/// runs, only registered participants do. Once it has ended the problems are open to everyone who
+/// can see the contest (see [`outside_contest_class`]).
 fn viewer_sees_contest_problems(
     contest: &ContestRecord,
     viewer: Option<&AuthUser>,
@@ -252,6 +282,9 @@ pub async fn list_contests(
         if !c.is_published && !can_manage {
             continue; // hidden (deleted) contests are only listed for their organizer
         }
+        if outside_contest_class(&state, &c, user_opt.as_ref()).await {
+            continue;
+        }
         let problems = if viewer_sees_contest_problems(&c, user_opt.as_ref(), is_joined, now) {
             load_contest_problem_dtos(&state, c.id).await
         } else {
@@ -348,7 +381,9 @@ pub async fn get_contest(
     let can_manage = user_opt
         .as_ref()
         .is_some_and(|u| is_contest_organizer(&contest, u));
-    if !contest.is_published && !can_manage {
+    if (!contest.is_published && !can_manage)
+        || outside_contest_class(&state, &contest, user_opt.as_ref()).await
+    {
         return Err(contest_error(
             StatusCode::NOT_FOUND,
             "CONTEST_NOT_FOUND",
@@ -806,22 +841,18 @@ pub async fn join_contest(
 
     if !bypass_pw {
         if let Some(class_id) = contest.class_id {
-            // In-memory mode keeps no class membership list, so only the
-            // database path can enforce this.
-            if let Some(ref db) = state.db {
-                let allowed = db
-                    .is_class_member_or_instructor(class_id, auth_user.id)
-                    .await
-                    .map_err(|e| {
-                        contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
-                    })?;
-                if !allowed {
-                    return Err(contest_error(
-                        StatusCode::FORBIDDEN,
-                        "NOT_IN_CONTEST_CLASS",
-                        "Kỳ thi này chỉ dành cho sinh viên của lớp.",
-                    ));
-                }
+            let allowed = state
+                .is_in_class(class_id, auth_user.id)
+                .await
+                .map_err(|e| {
+                    contest_error(StatusCode::INTERNAL_SERVER_ERROR, "DATABASE_ERROR", &e)
+                })?;
+            if !allowed {
+                return Err(contest_error(
+                    StatusCode::FORBIDDEN,
+                    "NOT_IN_CONTEST_CLASS",
+                    "Kỳ thi này chỉ dành cho sinh viên của lớp.",
+                ));
             }
         }
     }
@@ -873,12 +904,9 @@ async fn verify_contest_access(
     // Once the contest is over its scoreboard is open to every signed-in user, like its
     // problems. A contest of a class stays with the class.
     if now >= contest.end_time {
-        let open = match (contest.class_id, state.db.as_ref()) {
-            (None, _) | (Some(_), None) => true,
-            (Some(class_id), Some(db)) => db
-                .is_class_member_or_instructor(class_id, user.id)
-                .await
-                .unwrap_or(false),
+        let open = match contest.class_id {
+            None => true,
+            Some(class_id) => state.is_in_class(class_id, user.id).await.unwrap_or(false),
         };
         if open {
             return Ok(());
