@@ -5,7 +5,7 @@ import type { FdExerciseKind } from '@/lib/fd';
 import { getAuthSession } from '@/services/auth-session';
 
 /*
- * Bài ôn thi làm dở, lưu trên trình duyệt và tách theo tài khoản để người dùng chung máy
+ * Bài làm dở ở trang làm bài SQL và trang Ôn thi, lưu trên trình duyệt và tách theo tài khoản để người dùng chung máy
  * không thấy bài của nhau. `owner` là tên đăng nhập, null khi chưa đăng nhập.
  */
 export type DraftOwner = string | null;
