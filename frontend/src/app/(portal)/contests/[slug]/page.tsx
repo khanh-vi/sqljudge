@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { Check, Copy, FileText, Pencil, ShieldCheck, Trash2, Trophy } from 'lucide-react';
+import { BarChart3, Check, Copy, FileText, Pencil, ShieldCheck, Trash2, Trophy } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import {
   DIALECT_LABEL, contestFreezeAt, contestStatus, formatDateTime, formatDuration, useAsync, useNow,
@@ -135,6 +135,9 @@ export default function ContestDetailPage() {
           )}
           {(status !== 'upcoming' || organizer) && (
             <Link className="btn" href={`/contests/${contest.slug}/standings`}><Trophy />Bảng xếp hạng</Link>
+          )}
+          {organizer && status !== 'upcoming' && (
+            <Link className="btn" href={`/contests/${contest.slug}/stats`}><BarChart3 />Thống kê</Link>
           )}
           {organizer && contest.enable_plagiarism_detection !== false && (
             <Link className="btn" href={`/contests/${contest.slug}/plagiarism`}><Copy />Bài làm giống nhau</Link>

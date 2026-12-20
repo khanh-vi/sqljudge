@@ -5829,3 +5829,72 @@ async fn teacher_decision_and_deduction_are_saved_and_change_the_scoreboard() {
     assert_eq!(json["standings"][0]["username"], "dd_copier");
     assert_eq!(json["standings"][0]["total_score"], 1);
 }
+
+#[tokio::test]
+async fn contest_stats_count_only_registered_contestants_and_stay_with_the_organizer() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let student = create_jwt(3, "student_baryuh", UserRole::Member).unwrap();
+    let uri = "/api/v1/subadmin/contests/fulgor-national-sql-cup-2026/stats";
+
+    let at = |minutes_after_start: i64| {
+        (chrono::Utc::now() - chrono::Duration::hours(2)
+            + chrono::Duration::minutes(minutes_after_start))
+        .to_rfc3339()
+    };
+    let record = |id: i64, user_id: i64, verdict: &str, minutes: i64| {
+        serde_json::from_value::<sqljudge_server::models::SubmissionRecord>(serde_json::json!({
+            "id": id, "user_id": user_id, "username": format!("u{user_id}"),
+            "problem_id": 1, "problem_code": "QLBH01", "problem_title": "Bai 1",
+            "contest_id": 101, "dialect": "mssql", "source_code": "SELECT 1",
+            "ast_fingerprint": null, "verdict": verdict, "score": 100,
+            "passed_test_count": 1, "total_test_count": 1, "execution_time_ms": null,
+            "error_message": null, "diff_payload": null, "submitter_ip": "10.0.4.12",
+            "created_at": at(minutes)
+        }))
+        .unwrap()
+    };
+    {
+        let mut participants = state.contest_participants.write().unwrap();
+        participants.insert((101, 3));
+        participants.insert((101, 4));
+        let mut subs = state.submissions.write().unwrap();
+        subs.push(record(930_001, 3, "Accepted", 10));
+        subs.push(record(930_002, 4, "WrongAnswer", 12));
+        subs.push(record(930_003, 4, "Accepted", 30));
+        // The teacher trying the problem out is not a contestant.
+        subs.push(record(930_004, 2, "Accepted", 5));
+    }
+
+    let (status, json) = send_json(&app, "GET", uri, &teacher, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["participants"], 2);
+    assert_eq!(json["active_participants"], 2);
+    assert_eq!(json["total_submissions"], 3);
+    assert_eq!(json["accepted_submissions"], 2);
+    let first = json["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["problem_id"] == 1)
+        .expect("problem 1 is in the contest");
+    assert_eq!(first["solvers"], 2);
+    assert_eq!(first["submissions"], 3);
+    assert_eq!(first["fastest_solve_minutes"], 10);
+    assert_eq!(first["median_solve_minutes"], 20);
+    assert_eq!(first["avg_attempts_to_solve"], 1.5);
+
+    // Students cannot read it, and an unknown contest is a 404.
+    let (status, _) = send_json(&app, "GET", uri, &student, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(
+        &app,
+        "GET",
+        "/api/v1/subadmin/contests/no-such-contest/stats",
+        &teacher,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

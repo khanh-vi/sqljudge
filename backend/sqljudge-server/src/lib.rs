@@ -3,6 +3,7 @@
 //! Core modules, security middleware, and router definitions for SQL Judge Axum Server.
 
 pub mod auth;
+pub mod contest_stats;
 pub mod db;
 pub mod diff_builder;
 pub mod er_grader;
@@ -201,6 +202,10 @@ pub fn create_app(state: AppState) -> Router {
         .route(
             "/api/v1/subadmin/contests/:slug/plagiarism",
             get(routes::contests::get_plagiarism_report),
+        )
+        .route(
+            "/api/v1/subadmin/contests/:slug/stats",
+            get(routes::contests::get_contest_stats),
         )
         .route(
             "/api/v1/subadmin/contests/:slug/case-decisions",

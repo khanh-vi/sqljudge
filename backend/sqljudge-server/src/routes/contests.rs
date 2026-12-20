@@ -13,12 +13,13 @@ use chrono::{DateTime, Utc};
 use fulgor_core::{Dialect, ScoringRule};
 use futures_util::stream::Stream;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
 use crate::auth::jwt::verify_jwt;
 use crate::auth::{hash_password, verify_password, AuthError, AuthUser, SubadminUser};
+use crate::contest_stats::{compute_stats, ContestStats, StatsProblem};
 use crate::models::{
     ContestRecord, ContestStandingRecord, ProblemScoreboardCell, SubmissionRecord,
 };
@@ -1532,6 +1533,75 @@ pub async fn set_contest_deduction(
         }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// GET /api/v1/subadmin/contests/:slug/stats: post-contest statistics for the organizer.
+///
+/// Counts only registered contestants. Like the plagiarism report it is limited to the contest's
+/// creator and admins, and it works while the contest runs too (the page says it is still open).
+pub async fn get_contest_stats(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+) -> Result<Json<ContestStats>, (StatusCode, Json<serde_json::Value>)> {
+    let contest = find_contest_by_slug(&state, &slug).await?;
+    require_contest_organizer(&contest, &subadmin.0)?;
+
+    let problems: Vec<StatsProblem> = load_contest_problem_dtos(&state, contest.id)
+        .await
+        .into_iter()
+        .map(|p| StatsProblem {
+            problem_id: p.problem_id,
+            label: p.display_label,
+            title: p.title,
+            points: p.points,
+        })
+        .collect();
+
+    let (submissions, participants): (Vec<SubmissionRecord>, HashSet<i64>) =
+        if let Some(ref db) = state.db {
+            let rows = db
+                .list_contest_submissions(contest.id)
+                .await
+                .map_err(contest_db_error)?;
+            let contestants = db
+                .list_contestants(contest.id)
+                .await
+                .map_err(contest_db_error)?;
+            (
+                rows.into_iter().map(|(s, _)| s).collect(),
+                contestants.into_iter().map(|(id, ..)| id).collect(),
+            )
+        } else {
+            let subs = crate::state::read_lock(&state.submissions)
+                .iter()
+                .filter(|s| s.contest_id == Some(contest.id))
+                .cloned()
+                .collect();
+            let registered: Vec<i64> = crate::state::read_lock(&state.contest_participants)
+                .iter()
+                .filter(|(cid, _)| *cid == contest.id)
+                .map(|(_, uid)| *uid)
+                .collect();
+            let users = crate::state::read_lock(&state.users);
+            let contestants = registered
+                .into_iter()
+                .filter(|uid| {
+                    *uid != contest.created_by && users.get(uid).is_some_and(|u| !u.role.is_admin())
+                })
+                .collect();
+            (subs, contestants)
+        };
+
+    let status = compute_contest_status(&contest, Utc::now());
+    Ok(Json(compute_stats(
+        &contest.slug,
+        &status,
+        contest.start_time,
+        &problems,
+        &participants,
+        &submissions,
+    )))
 }
 
 /// GET /api/v1/subadmin/contests/:slug/plagiarism — groups of near-identical submissions.

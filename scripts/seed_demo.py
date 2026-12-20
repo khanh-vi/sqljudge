@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import random
 import sys
 import time
 import urllib.error
@@ -419,6 +420,169 @@ def ensure_class(
               f"{row.get('solved_problems')}/{row.get('total_problems')} đề, {row.get('grade_10')} điểm")
 
 
+# ---------------------------------------------------------------------------------------------
+# Thêm các kỳ thi nhỏ để trang "Thống kê sau thi" có số liệu khác nhau để xem.
+# ---------------------------------------------------------------------------------------------
+# Mỗi kỳ thi: (hậu tố slug, tên, luật chấm, các đề SELECT trong problem-bank). Nhãn đề là A, B, C...
+EXTRA_CONTESTS = [
+    ("02", "IT004 - Kiểm tra 15 phút, tuần 2 (demo)", "icpc",
+     ["qlbh-01-san-pham-trung-quoc", "qlbh-02-hoa-don-thang-1-2007", "qlbh-03-hoa-don-vang-lai"]),
+    ("03", "IT004 - Kiểm tra giữa kỳ, QLBH (demo)", "icpc",
+     ["qlbh-05-nuoc-co-3-muc-gia", "qlbh-06-san-pham-chua-ban-2006", "qlbh-07-doanh-thu-theo-nam", "qlbh-08-hoa-don-mua-du-singapore"]),
+    ("04", "IT004 - Kiểm tra giữa kỳ, QLGV (demo)", "icpc",
+     ["qlgv-01-lop-truong", "qlgv-02-giao-vien-khong-phan-cong", "qlgv-03-khoa-thanh-lap-som-nhat", "qlgv-05-diem-csdl-lan-thi-sau-cung"]),
+    ("05", "IT004 - Luyện tập GROUP BY, tuần 5 (demo)", "ioi",
+     ["qlbh-09-khach-hang-nhieu-hoa-don", "qlbh-ds01-san-pham-gia-cao", "qlbh-ds02-khach-mua-ngay"]),
+    ("06", "IT004 - Truy vấn lồng, tuần 6 (demo)", "icpc",
+     ["qlbh-ds03-san-pham-chua-ban", "qlbh-ds04-khach-mua-hai-nam", "qlbh-ds05-mua-tat-ca-san-pham-singapore"]),
+    ("07", "IT004 - Thi thử cuối kỳ, đợt 1 (demo)", "ioi",
+     ["qlgv-06-khoa-du-giao-vien-day", "qlgv-07-khoa-it-nhat-hai-gv-nu", "qlgv-08-hoc-vien-rot-nhieu-lan", "qlgv-ds01-hoc-vien-nu-k12-k13"]),
+    ("08", "IT004 - Thi thử cuối kỳ, đợt 2 (demo)", "icpc",
+     ["qlgv-ds02-giao-vien-tien-si", "qlgv-ds03-truong-khoa-neu-co", "qlgv-ds04-chua-dat-csdl", "qlgv-ds05-so-hoc-vien-du-thi", "qlgv-ds06-dat-moi-mon-da-thi"]),
+    ("09", "IT004 - Kiểm tra nhanh JOIN (demo)", "icpc",
+     ["qlbh-01-san-pham-trung-quoc", "qlgv-01-lop-truong", "qlbh-ds06-gia-cao-nhat-theo-nuoc"]),
+    ("10", "IT004 - Tổng kết thực hành (demo)", "ioi",
+     ["qlgv-ds07-diem-thap-nhat-thdc", "qlgv-ds08-giao-vien-chua-day", "qlgv-ds09-so-mon-moi-khoa", "qlbh-03-hoa-don-vang-lai"]),
+]
+
+# Sinh viên làm các kỳ thi trên: 6 bạn có sẵn và 2 bạn thêm. Số trong ngoặc là trình độ (0 đến 1).
+EXTRA_STUDENT_ACCOUNTS = [
+    ("sv_demo_07", "Bùi Thanh Tùng", "23520007"),
+    ("sv_demo_08", "Hồ Ngọc Lan", "23520008"),
+]
+STUDENT_SKILL = {
+    "sv_demo_01": 0.95, "sv_demo_02": 0.80, "sv_demo_03": 0.60, "sv_demo_04": 0.85,
+    "sv_demo_05": 0.35, "sv_demo_06": 0.50, "sv_demo_07": 0.70, "sv_demo_08": 0.25,
+}
+EXTRA_START_AGO_MIN = 30
+
+
+def wrong_variants(slug: str) -> list[str]:
+    folder = BANK / slug / "wrong"
+    return sorted(p.stem for p in folder.glob("*.sql")) if folder.exists() else []
+
+
+def plan_extra_submissions(slug: str, problems: list[str]) -> list[tuple[str, str, str]]:
+    """Kế hoạch nộp bài (tên đăng nhập, nhãn đề, biến thể), cố định theo slug nên chạy lại vẫn ra đúng kế hoạch cũ.
+
+    Mỗi bạn nộp theo thứ tự đề; đề càng về sau càng khó. Bạn giỏi đúng ngay lần đầu, bạn yếu sai vài lần
+    rồi bỏ. Các bạn xen kẽ nhau để thời điểm nộp không dồn theo từng người.
+    """
+    rng = random.Random(slug)
+    per_student: dict[str, list[tuple[str, str]]] = {}
+    for username, skill in STUDENT_SKILL.items():
+        seq: list[tuple[str, str]] = []
+        for i, problem in enumerate(problems):
+            label = chr(ord("A") + i)
+            chance = min(0.97, max(0.05, skill - 0.12 * i + 0.30))
+            if rng.random() > 0.55 + 0.45 * skill:
+                continue  # bỏ qua đề này
+            wrongs = wrong_variants(problem)
+            solved = rng.random() < chance
+            tries = rng.choice([0, 0, 0, 1, 1]) if solved else rng.choice([1, 1, 2])
+            for t in range(tries):
+                if wrongs:
+                    seq.append((label, wrongs[(t + i) % len(wrongs)]))
+            if solved:
+                seq.append((label, "ok"))
+        per_student[username] = seq
+    plan: list[tuple[str, str, str]] = []
+    longest = max((len(s) for s in per_student.values()), default=0)
+    for step in range(longest):
+        order = sorted(per_student)
+        rng.shuffle(order)
+        for username in order:
+            if step < len(per_student[username]):
+                label, variant = per_student[username][step]
+                plan.append((username, label, variant))
+    return plan
+
+
+def seed_extra_contests(
+    api: Api, admin_token: str, student_password: str, by_slug: dict[str, dict], minutes_left: int,
+) -> None:
+    tokens: dict[str, str] = {}
+    for username, full_name, code in EXTRA_STUDENT_ACCOUNTS:
+        tokens[username] = ensure_student(api, username, full_name, code, student_password)["token"]
+    for username, full_name, code, _ in STUDENTS:
+        tokens[username] = ensure_student(api, username, full_name, code, student_password)["token"]
+
+    for suffix, title, rule, problems in EXTRA_CONTESTS:
+        slug = f"it004-thuc-hanh-demo-{suffix}"
+        print(f"\n--- {slug}: {title} ({rule.upper()}, {len(problems)} đề)")
+        missing = [p for p in problems if p not in by_slug]
+        if missing:
+            print(f"  Bỏ qua: server chưa có đề {', '.join(missing)}.")
+            continue
+        ids = [by_slug[p]["id"] for p in problems]
+        status, existing = api.call("GET", f"/api/v1/contests/{slug}", admin_token)
+        if status == 200 and isinstance(existing, dict):
+            contest_id = int(existing["id"])
+            print(f"  Kỳ thi đã có (id {contest_id}).")
+        else:
+            now = datetime.now(timezone.utc)
+            body = {
+                "title": title,
+                "slug": slug,
+                "description_md": "Kỳ thi mẫu để xem trang thống kê sau thi. Bài nộp do `scripts/seed_demo.py` tạo.",
+                "rule_type": rule,
+                "allowed_dialects": ["mssql"],
+                "start_time": (now - timedelta(minutes=EXTRA_START_AGO_MIN)).isoformat(),
+                "end_time": (now + timedelta(minutes=minutes_left)).isoformat(),
+                "freeze_time": None,
+                "penalty_minutes": 20,
+                "problem_ids": ids,
+                "access_password": None,
+                "problem_customizations": {
+                    str(pid): {"label": chr(ord("A") + i), "points": 100} for i, pid in enumerate(ids)
+                },
+            }
+            status, data = api.call_retry("POST", "/api/v1/contests", admin_token, body)
+            if status not in (200, 201):
+                print(f"  Tạo kỳ thi thất bại (HTTP {status}): {data}")
+                continue
+            contest_id = int(data.get("contestId"))
+            print(f"  Đã tạo kỳ thi (id {contest_id}), còn {minutes_left} phút.")
+
+        for username in tokens:
+            status, data = api.call_retry("POST", f"/api/v1/contests/{slug}/join", tokens[username], {})
+            if status not in (200, 201, 409):
+                print(f"  {username} không tham gia được (HTTP {status}): {data}")
+
+        done: dict[str, set[str]] = {}
+        for username, token in tokens.items():
+            status, data = api.call_retry("GET", f"/api/v1/submissions?mine=true&contest={slug}&limit=200", token)
+            done[username] = (
+                {normalize_source(s.get("source_code") or "") for s in data}
+                if status == 200 and isinstance(data, list) else set()
+            )
+
+        sent = skipped = 0
+        for username, label, variant in plan_extra_submissions(slug, problems):
+            problem = problems[ord(label) - ord("A")]
+            source = source_for(problem, variant)
+            if normalize_source(source) in done[username]:
+                skipped += 1
+                continue
+            status, data = api.call_retry("POST", "/api/v1/submissions", tokens[username], {
+                "problem_id": by_slug[problem]["id"],
+                "contest_id": contest_id,
+                "dialect": "mssql",
+                "source_code": source,
+            })
+            if status not in (200, 201, 202) or not isinstance(data, dict):
+                print(f"  {username} {label} {variant}: không nộp được (HTTP {status}): {data}")
+                if status in (403, 409):
+                    print("  Kỳ thi có vẻ đã đóng, bỏ phần còn lại của kỳ thi này.")
+                    break
+                continue
+            verdict = wait_verdict(api, tokens[username], int(data["submission_id"]))
+            sent += 1
+            print(f"     {username} {label} {variant:<24} -> {verdict}")
+        print(f"  Đã nộp {sent} bài, bỏ qua {skipped} bài đã có.")
+        print(f"  Thống kê: /contests/{slug}/stats")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Tạo dữ liệu demo cho SQL Judge.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
@@ -433,6 +597,10 @@ def main() -> None:
                         help="Bỏ qua bước tạo lớp học và bài tập mẫu")
     parser.add_argument("--resubmit", action="store_true",
                         help="Nộp lại toàn bộ bài dù kỳ thi đã có")
+    parser.add_argument("--skip-extra", action="store_true",
+                        help="Bỏ qua 9 kỳ thi nhỏ dùng để xem trang thống kê sau thi")
+    parser.add_argument("--extra-minutes", type=int, default=60,
+                        help="Số phút còn lại của mỗi kỳ thi nhỏ khi tạo (hết giờ là kỳ thi tự kết thúc)")
     parser.add_argument("--copy-case", action="store_true",
                         help="Chỉ nộp thêm ca chép bài nếu kỳ thi chưa có ca nghi vấn cao")
     args = parser.parse_args()
@@ -526,9 +694,16 @@ def main() -> None:
         print("\n=== 5. Lớp học ===")
         ensure_class(api, admin_token, tokens, problem_ids)
 
+    if args.skip_extra:
+        print("\n=== 6. Kỳ thi nhỏ: bỏ qua (--skip-extra) ===")
+    else:
+        print("\n=== 6. Kỳ thi nhỏ cho trang thống kê ===")
+        seed_extra_contests(api, admin_token, args.student_password, by_slug, args.extra_minutes)
+
     print("\n=== Xong ===")
     print(f"  Kỳ thi:       /contests/{CONTEST_SLUG}  (bảng xếp hạng: /contests/{CONTEST_SLUG}/standings)")
     print(f"  Bài giống nhau: /contests/{CONTEST_SLUG}/plagiarism  (đăng nhập admin hoặc giảng viên)")
+    print(f"  Thống kê:     /contests/{CONTEST_SLUG}/stats  (và 9 kỳ thi it004-thuc-hanh-demo-02 ... -10)")
     print(f"  Lớp học:      /classes/{CLASS_CODE}")
     print(f"  Sinh viên:    sv_demo_01 ... sv_demo_06, mật khẩu {args.student_password}")
 
