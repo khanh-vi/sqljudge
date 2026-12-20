@@ -7,6 +7,7 @@ import { Download, Printer, Snowflake, Trophy } from 'lucide-react';
 import type { Contest, ContestStanding, ProblemStanding } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { contestFreezeAt, contestStatus, downloadBlob, formatTime, useAsync, useCurrentUser, useNow } from '@/lib/ui';
+import { ContestNotFound } from '@/components/ContestNotFound';
 import { PageNav } from '@/components/PageNav';
 import { Avatar, Countdown, Empty, Loading } from '@/components/ui-kit';
 
@@ -82,11 +83,7 @@ export default function StandingsPage() {
   if (loading || now === null) return <div className="container wide"><Loading /></div>;
   const contest = liveContest ?? data?.contest;
   if (!contest) {
-    return (
-      <div className="container">
-        <div className="card"><Empty icon={<Trophy />} title="Không tìm thấy kỳ thi"><Link href="/contests">Quay lại danh sách kỳ thi →</Link></Empty></div>
-      </div>
-    );
+    return <ContestNotFound path={`/contests/${slug}/standings`} />;
   }
 
   const blocked = data?.blocked;

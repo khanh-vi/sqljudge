@@ -7,6 +7,7 @@ import { FileText } from 'lucide-react';
 import { getDataProvider } from '@/services/data-provider';
 import { useAsync, useCurrentUser } from '@/lib/ui';
 import { Empty, Loading } from '@/components/ui-kit';
+import { ContestNotFound } from '@/components/ContestNotFound';
 import { Workspace } from '@/components/Workspace';
 
 export default function ProblemPage() {
@@ -39,27 +40,22 @@ function ProblemLoader() {
   }, [data]);
 
   if (loading) return <Loading />;
+  const path = `/problems/${slug}${contestSlug ? `?contest=${encodeURIComponent(contestSlug)}` : ''}`;
   if (error || !data) {
     return (
       <div className="container">
         <div className="card">
           <Empty icon={<FileText />} title="Không tìm thấy đề">
-            {error ?? <>Đề <span className="mono">{slug}</span> không tồn tại. <Link href="/problems">Quay lại danh sách đề →</Link></>}
+            {error ?? <>Đề <span className="mono">{slug}</span> {activeUsername
+              ? <>không tồn tại. <Link href="/problems">Quay lại danh sách đề →</Link></>
+              : <>không tồn tại hoặc chưa công khai. <Link href={`/login?next=${encodeURIComponent(path)}`}>Đăng nhập →</Link></>}</>}
           </Empty>
         </div>
       </div>
     );
   }
   if (contestSlug && !data.contest) {
-    return (
-      <div className="container">
-        <div className="card">
-          <Empty icon={<FileText />} title="Không thể tải kỳ thi">
-            Không thể xác định ngữ cảnh kỳ thi. Vui lòng thử lại sau.
-          </Empty>
-        </div>
-      </div>
-    );
+    return <ContestNotFound path={path} />;
   }
   return (
     <Workspace
