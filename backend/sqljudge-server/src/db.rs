@@ -43,6 +43,7 @@ const RECONCILE_SUBMISSION_COUNTERS_SQL: &str =
 const CLASS_INVITE_CODE_SQL: &str = include_str!("../../../migrations/0010_class_invite_code.sql");
 const PROBLEM_BANK_MANAGED_SQL: &str =
     include_str!("../../../migrations/0015_problem_bank_managed.sql");
+const CONTEST_REVIEWS_SQL: &str = include_str!("../../../migrations/0016_contest_reviews.sql");
 
 /// Generates a random 8-character uppercase alphanumeric invite code for classroom enrollment.
 #[must_use]
@@ -485,6 +486,10 @@ impl Database {
             .batch_execute(PROBLEM_BANK_MANAGED_SQL)
             .await
             .map_err(|e| format!("Failed to apply problem bank_managed migration: {e}"))?;
+        client
+            .batch_execute(CONTEST_REVIEWS_SQL)
+            .await
+            .map_err(|e| format!("Failed to apply contest reviews migration: {e}"))?;
 
         let admin_hash = hash_password(initial_admin_password)?;
         let demo_pw = if cfg!(debug_assertions) {
@@ -3390,6 +3395,110 @@ impl Database {
             .collect())
     }
 
+    /// Decisions on near-identical cases of a contest: case id -> "meet" | "ok".
+    pub async fn list_case_decisions(
+        &self,
+        contest_id: i64,
+    ) -> Result<HashMap<String, String>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT case_id, decision FROM contest_case_decisions WHERE contest_id = $1",
+                &[&contest_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_case_decisions failed: {e}"))?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Saves a decision, or removes it when `decision` is `None`.
+    pub async fn set_case_decision(
+        &self,
+        contest_id: i64,
+        case_id: &str,
+        decision: Option<&str>,
+        decided_by: i64,
+    ) -> Result<(), String> {
+        let client = self.client().await?;
+        match decision {
+            Some(decision) => client
+                .execute(
+                    "INSERT INTO contest_case_decisions (contest_id, case_id, decision, decided_by)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (contest_id, case_id) DO UPDATE
+                     SET decision = EXCLUDED.decision, decided_by = EXCLUDED.decided_by,
+                         updated_at = NOW()",
+                    &[&contest_id, &case_id, &decision, &decided_by],
+                )
+                .await,
+            None => {
+                client
+                    .execute(
+                        "DELETE FROM contest_case_decisions WHERE contest_id = $1 AND case_id = $2",
+                        &[&contest_id, &case_id],
+                    )
+                    .await
+            }
+        }
+        .map(|_| ())
+        .map_err(|e| format!("Failed to save case decision: {e}"))
+    }
+
+    /// Deductions of a contest as (user id, problem id, percent).
+    pub async fn list_contest_deductions(
+        &self,
+        contest_id: i64,
+    ) -> Result<Vec<(i64, i64, i32)>, String> {
+        let client = self.client().await?;
+        let rows = client
+            .query(
+                "SELECT user_id, problem_id, percent FROM contest_deductions
+                 WHERE contest_id = $1 ORDER BY user_id, problem_id",
+                &[&contest_id],
+            )
+            .await
+            .map_err(|e| format!("Query list_contest_deductions failed: {e}"))?;
+        Ok(rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .collect())
+    }
+
+    /// Saves a deduction, or removes it when `percent` is 0.
+    pub async fn set_contest_deduction(
+        &self,
+        contest_id: i64,
+        user_id: i64,
+        problem_id: i64,
+        percent: i32,
+        decided_by: i64,
+    ) -> Result<(), String> {
+        let client = self.client().await?;
+        if percent == 0 {
+            client
+                .execute(
+                    "DELETE FROM contest_deductions
+                     WHERE contest_id = $1 AND user_id = $2 AND problem_id = $3",
+                    &[&contest_id, &user_id, &problem_id],
+                )
+                .await
+        } else {
+            client
+                .execute(
+                    "INSERT INTO contest_deductions
+                         (contest_id, user_id, problem_id, percent, decided_by)
+                     VALUES ($1, $2, $3, $4, $5)
+                     ON CONFLICT (contest_id, user_id, problem_id) DO UPDATE
+                     SET percent = EXCLUDED.percent, decided_by = EXCLUDED.decided_by,
+                         updated_at = NOW()",
+                    &[&contest_id, &user_id, &problem_id, &percent, &decided_by],
+                )
+                .await
+        }
+        .map(|_| ())
+        .map_err(|e| format!("Failed to save contest deduction: {e}"))
+    }
+
     /// Rebuilds one contestant's row in `contest_standings` from all of their
     /// contest submissions. See [`crate::scoring`] for the rules.
     ///
@@ -4836,6 +4945,81 @@ impl Database {
 #[allow(clippy::expect_used)]
 mod submission_recovery_tests {
     use super::*;
+
+    /// Requires an isolated PostgreSQL database supplied in TEST_DATABASE_URL.
+    #[tokio::test]
+    #[ignore = "requires an isolated PostgreSQL database"]
+    async fn case_decisions_and_deductions_are_saved_replaced_and_removed() {
+        let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+        let db = Database::connect(&url).expect("database configuration");
+        // Every boot runs the migrations again: the second run must not fail.
+        for _ in 0..2 {
+            db.ensure_schema_and_seed("recovery-test-password")
+                .await
+                .expect("schema");
+        }
+        let client = db.client().await.expect("fixture connection");
+        let slug: String = client
+            .query_one("SELECT 'review-' || gen_random_uuid()::text", &[])
+            .await
+            .expect("unique slug")
+            .get(0);
+        let contest: i64 = client
+            .query_one(
+                "INSERT INTO contests (slug, title, start_time, end_time)
+             VALUES ($1, 'Review test', now() - interval '1 hour', now()) RETURNING id",
+                &[&slug],
+            )
+            .await
+            .expect("fixture contest")
+            .get(0);
+        let user: i64 = client
+            .query_one("SELECT MIN(id) FROM users", &[])
+            .await
+            .expect("seeded user")
+            .get(0);
+        let problem: i64 = client
+            .query_one("SELECT MIN(id) FROM problems", &[])
+            .await
+            .expect("seeded problem")
+            .get(0);
+
+        for decision in ["meet", "ok"] {
+            db.set_case_decision(contest, "case-1", Some(decision), user)
+                .await
+                .expect("save decision");
+            let saved = db.list_case_decisions(contest).await.expect("decisions");
+            assert_eq!(saved.get("case-1").map(String::as_str), Some(decision));
+        }
+        db.set_case_decision(contest, "case-1", None, user)
+            .await
+            .expect("remove decision");
+        assert!(db
+            .list_case_decisions(contest)
+            .await
+            .expect("decisions")
+            .is_empty());
+
+        for percent in [25, 100] {
+            db.set_contest_deduction(contest, user, problem, percent, user)
+                .await
+                .expect("save deduction");
+            assert_eq!(
+                db.list_contest_deductions(contest)
+                    .await
+                    .expect("deductions"),
+                vec![(user, problem, percent)]
+            );
+        }
+        db.set_contest_deduction(contest, user, problem, 0, user)
+            .await
+            .expect("remove deduction");
+        assert!(db
+            .list_contest_deductions(contest)
+            .await
+            .expect("deductions")
+            .is_empty());
+    }
 
     /// Requires an isolated PostgreSQL database supplied in TEST_DATABASE_URL.
     #[tokio::test]

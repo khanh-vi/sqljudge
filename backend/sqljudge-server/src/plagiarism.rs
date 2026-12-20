@@ -33,6 +33,7 @@ pub struct PlagiarismReportDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlagiarismCaseDto {
     pub id: String,
+    pub problem_id: i64,
     pub problem_code: String,
     pub problem_title: String,
     /// "high" | "medium" | "low"
@@ -465,6 +466,7 @@ fn build_case(
     let fingerprint = short_id(form);
     PlagiarismCaseDto {
         id: format!("{}-{fingerprint}", first.problem_code),
+        problem_id: first.problem_id,
         problem_code: first.problem_code.clone(),
         problem_title: first.problem_title.clone(),
         level: level.to_string(),

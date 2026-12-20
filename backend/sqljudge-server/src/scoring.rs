@@ -81,7 +81,55 @@ fn empty_cell() -> ProblemScoreboardCell {
         frozen_attempts: None,
         submitted_after_freeze: None,
         pre_freeze_score: None,
+        deducted_percent: None,
     }
+}
+
+fn keep_percent(score: i32, percent: i32) -> i32 {
+    i32::try_from(i64::from(score) * i64::from(percent) / 100).unwrap_or(0)
+}
+
+/// Takes `percent` off one answer and updates the row's totals.
+///
+/// ICPC only knows solved or not, so any deduction voids the solve. IOI keeps the rest of the
+/// points, rounded down.
+pub fn apply_deduction(
+    rule: ScoringRule,
+    row: &mut ContestStandingRecord,
+    label: &str,
+    percent: i32,
+) {
+    let Some(cell) = row.problem_breakdown.get_mut(label) else {
+        return;
+    };
+    let percent = percent.clamp(0, 100);
+    if percent == 0 {
+        return;
+    }
+    cell.deducted_percent = Some(percent);
+    match rule {
+        ScoringRule::Icpc => {
+            if cell.status == "accepted" {
+                cell.status = "rejected".to_string();
+            }
+            cell.score = 0;
+            cell.pre_freeze_score = cell.pre_freeze_score.map(|_| 0);
+            cell.solved_time_sec = None;
+            cell.penalty_minutes = 0;
+        }
+        ScoringRule::Ioi => {
+            cell.score = keep_percent(cell.score, 100 - percent);
+            cell.pre_freeze_score = cell
+                .pre_freeze_score
+                .map(|score| keep_percent(score, 100 - percent));
+            if cell.status == "accepted" {
+                cell.status = "rejected".to_string();
+            }
+        }
+    }
+    let (score, penalty) = totals(rule, &row.problem_breakdown, false);
+    row.total_score = score;
+    row.total_penalty_sec = penalty;
 }
 
 /// IOI score of one submission for a problem worth `points`.
@@ -313,6 +361,42 @@ mod tests {
             },
         );
         m
+    }
+
+    #[test]
+    fn deduction_voids_an_icpc_solve_and_scales_ioi_points() {
+        for (rule, percent, score, penalty) in [
+            (ScoringRule::Icpc, 100, 1, 10 * 60),
+            (ScoringRule::Ioi, 50, 250, 0),
+            (ScoringRule::Ioi, 100, 200, 0),
+        ] {
+            let subs = [
+                sub(1, 1, Verdict::Accepted, 5),
+                sub(2, 2, Verdict::Accepted, 10),
+            ];
+            let breakdown = build_breakdown(&contest(rule, None), &problems(), &subs);
+            let (total_score, total_penalty_sec) = totals(rule, &breakdown, false);
+            let mut row = ContestStandingRecord {
+                rank: 1,
+                user_id: 7,
+                username: "sv".into(),
+                student_code: None,
+                full_name: "SV".into(),
+                total_score,
+                total_penalty_sec,
+                problem_breakdown: breakdown,
+            };
+            let before = row.total_score;
+            apply_deduction(rule, &mut row, "A", 0);
+            apply_deduction(rule, &mut row, "khong-co", 100);
+            assert_eq!(row.total_score, before);
+
+            apply_deduction(rule, &mut row, "A", percent);
+            assert_eq!((row.total_score, row.total_penalty_sec), (score, penalty));
+            assert_eq!(row.problem_breakdown["A"].status, "rejected");
+            assert_eq!(row.problem_breakdown["A"].deducted_percent, Some(percent));
+            assert_eq!(row.problem_breakdown["B"].deducted_percent, None);
+        }
     }
 
     fn sub(id: i64, problem_id: i64, verdict: Verdict, minute: i64) -> ScoredSubmission {

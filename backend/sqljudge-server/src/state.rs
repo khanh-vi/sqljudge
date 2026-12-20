@@ -69,6 +69,8 @@ pub type ContestProblemEntry = (i64, String, String, String, i32);
 
 /// Map from `(class_id, user_id)` to enrollment timestamp for in-memory classroom grading.
 pub type ClassMemberJoinTimes = HashMap<(i64, i64), DateTime<Utc>>;
+/// Percent taken off an answer: (contest, user, problem) -> 1..=100.
+pub type ContestDeductions = HashMap<(i64, i64, i64), i32>;
 
 /// Shared application state across Axum handlers.
 #[derive(Clone, Debug)]
@@ -94,6 +96,9 @@ pub struct AppState {
     pub contest_problems: Arc<RwLock<HashMap<i64, Vec<ContestProblemEntry>>>>,
     pub contest_participants: Arc<RwLock<HashSet<(i64, i64)>>>,
     pub contest_standings: Arc<RwLock<HashMap<String, Vec<ContestStandingRecord>>>>,
+    /// Teacher's decision per near-identical case: (contest, case) -> "meet" | "ok".
+    pub contest_case_decisions: Arc<RwLock<HashMap<(i64, String), String>>>,
+    pub contest_deductions: Arc<RwLock<ContestDeductions>>,
     pub problems: Arc<RwLock<HashMap<String, ProblemRecord>>>,
     pub problem_wrong_solutions: Arc<RwLock<HashMap<i64, Vec<WrongSolutionDto>>>>,
     pub bank_problem_slugs: Arc<RwLock<HashSet<String>>>,
@@ -150,6 +155,8 @@ impl AppState {
             contest_problems: Arc::new(RwLock::new(HashMap::new())),
             contest_participants: Arc::new(RwLock::new(HashSet::new())),
             contest_standings: Arc::new(RwLock::new(HashMap::new())),
+            contest_case_decisions: Arc::new(RwLock::new(HashMap::new())),
+            contest_deductions: Arc::new(RwLock::new(HashMap::new())),
             problems: Arc::new(RwLock::new(HashMap::new())),
             problem_wrong_solutions: Arc::new(RwLock::new(HashMap::new())),
             bank_problem_slugs: Arc::new(RwLock::new(HashSet::new())),
@@ -1105,6 +1112,7 @@ impl AppState {
                     frozen_attempts: None,
                     submitted_after_freeze: Some(false),
                     pre_freeze_score: None,
+                    deducted_percent: None,
                 },
             );
             breakdown_1.insert(
@@ -1119,6 +1127,7 @@ impl AppState {
                     frozen_attempts: Some(1),
                     submitted_after_freeze: Some(true),
                     pre_freeze_score: Some(0),
+                    deducted_percent: None,
                 },
             );
 

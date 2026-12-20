@@ -72,10 +72,10 @@ export const VERDICT_LABEL: Record<SubmissionVerdict, string> = {
 };
 
 export const ROLE_LABEL: Record<UserRole, string> = {
-  member: 'Học sinh',
-  student: 'Học sinh',
-  subadmin: 'Giáo viên',
-  instructor: 'Giáo viên',
+  member: 'Sinh viên',
+  student: 'Sinh viên',
+  subadmin: 'Giảng viên',
+  instructor: 'Giảng viên',
   admin: 'Quản trị',
 };
 

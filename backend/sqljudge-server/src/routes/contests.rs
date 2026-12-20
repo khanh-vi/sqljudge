@@ -1002,6 +1002,23 @@ pub(crate) fn verdicts_hidden_from(
         && !viewer.is_some_and(|u| is_contest_organizer(contest, u))
 }
 
+/// Deductions of a contest as (user id, problem id, percent).
+async fn load_deductions(
+    state: &AppState,
+    contest_id: i64,
+) -> Result<Vec<(i64, i64, i32)>, String> {
+    if let Some(ref db) = state.db {
+        return db.list_contest_deductions(contest_id).await;
+    }
+    let mut list: Vec<_> = crate::state::read_lock(&state.contest_deductions)
+        .iter()
+        .filter(|((cid, _, _), _)| *cid == contest_id)
+        .map(|((_, user_id, problem_id), percent)| (*user_id, *problem_id, *percent))
+        .collect();
+    list.sort_unstable();
+    Ok(list)
+}
+
 async fn compute_standings_for_viewer(
     state: &AppState,
     contest: &ContestRecord,
@@ -1033,6 +1050,29 @@ async fn compute_standings_for_viewer(
     // Rows saved before #85 may still contain the organizer.
     let mut raw_standings = raw_standings;
     raw_standings.retain(|row| row.user_id != contest.created_by);
+
+    // Points the teacher took off come first: the fastest solve, the ranking and the freeze all
+    // work on the result that counts.
+    let deductions = load_deductions(state, contest.id).await?;
+    if !deductions.is_empty() {
+        let labels: HashMap<i64, String> = load_contest_problem_dtos(state, contest.id)
+            .await
+            .into_iter()
+            .map(|p| (p.problem_id, p.display_label))
+            .collect();
+        for (user_id, problem_id, percent) in deductions {
+            let row = raw_standings.iter_mut().find(|r| r.user_id == user_id);
+            if let (Some(row), Some(label)) = (row, labels.get(&problem_id)) {
+                crate::scoring::apply_deduction(contest.rule_type, row, label, percent);
+                // Other students see the new score, not that it was taken off.
+                if !is_god_view && user_id != auth_user.id {
+                    if let Some(cell) = row.problem_breakdown.get_mut(label) {
+                        cell.deducted_percent = None;
+                    }
+                }
+            }
+        }
+    }
 
     // Mark the fastest correct answer of every problem (ICPC). Done on the full rows, so a
     // result hidden by the freeze is never marked for a student who cannot see it.
@@ -1108,7 +1148,13 @@ fn export_cell_text(rule: ScoringRule, cell: Option<&ProblemScoreboardCell>) -> 
         return String::new();
     };
     if rule != ScoringRule::Icpc {
-        return cell.score.to_string();
+        return match cell.deducted_percent {
+            Some(percent) => format!("{} (đã trừ {percent}%)", cell.score),
+            None => cell.score.to_string(),
+        };
+    }
+    if cell.deducted_percent.is_some() {
+        return format!("Huỷ kết quả - {} lần nộp", cell.attempts);
     }
     if cell.status == "accepted" {
         let minute = cell.solved_time_sec.unwrap_or(0) / 60;
@@ -1345,12 +1391,155 @@ pub async fn stream_contest_standings(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
+/// The report plus what the teacher already decided about it.
+#[derive(Debug, Serialize)]
+pub struct PlagiarismReviewDto {
+    #[serde(flatten)]
+    pub report: PlagiarismReportDto,
+    pub rule_type: ScoringRule,
+    /// Case id -> "meet" | "ok".
+    pub decisions: HashMap<String, String>,
+    pub deductions: Vec<DeductionDto>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeductionDto {
+    pub user_id: i64,
+    pub problem_id: i64,
+    pub percent: i32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CaseDecisionRequest {
+    pub case_id: String,
+    /// "meet", "ok", or null to clear the decision.
+    pub decision: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeductionRequest {
+    pub user_id: i64,
+    pub problem_id: i64,
+    /// 0 removes the deduction. ICPC contests only accept 0 and 100.
+    pub percent: i32,
+}
+
+fn contest_db_error(e: impl AsRef<str>) -> (StatusCode, Json<serde_json::Value>) {
+    contest_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "DATABASE_ERROR",
+        e.as_ref(),
+    )
+}
+
+/// PUT /api/v1/subadmin/contests/:slug/case-decisions — what the teacher decided about a case.
+pub async fn set_case_decision(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+    Json(payload): Json<CaseDecisionRequest>,
+) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    let contest = find_contest_by_slug(&state, &slug).await?;
+    require_contest_organizer(&contest, &subadmin.0)?;
+
+    let case_id = payload.case_id.trim();
+    let decision = payload.decision.as_deref();
+    if case_id.is_empty()
+        || case_id.len() > 200
+        || decision.is_some_and(|d| !matches!(d, "meet" | "ok"))
+    {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DECISION",
+            "Kết luận không hợp lệ.",
+        ));
+    }
+
+    if let Some(ref db) = state.db {
+        db.set_case_decision(contest.id, case_id, decision, subadmin.0.id)
+            .await
+            .map_err(contest_db_error)?;
+    } else {
+        let mut decisions = crate::state::write_lock(&state.contest_case_decisions);
+        let key = (contest.id, case_id.to_string());
+        match decision {
+            Some(d) => decisions.insert(key, d.to_string()),
+            None => decisions.remove(&key),
+        };
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// PUT /api/v1/subadmin/contests/:slug/deductions — takes points off one student's answer.
+pub async fn set_contest_deduction(
+    State(state): State<AppState>,
+    subadmin: SubadminUser,
+    Path(slug): Path<String>,
+    Json(payload): Json<DeductionRequest>,
+) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    let contest = find_contest_by_slug(&state, &slug).await?;
+    require_contest_organizer(&contest, &subadmin.0)?;
+
+    let DeductionRequest {
+        user_id,
+        problem_id,
+        percent,
+    } = payload;
+    if !(0..=100).contains(&percent) {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DEDUCTION",
+            "Mức trừ điểm phải từ 0 đến 100%.",
+        ));
+    }
+    if contest.rule_type == ScoringRule::Icpc && !matches!(percent, 0 | 100) {
+        return Err(contest_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_DEDUCTION",
+            "Kỳ thi ICPC chỉ tính đúng hoặc sai, nên chỉ giữ hoặc huỷ kết quả của bài.",
+        ));
+    }
+    let in_contest = load_contest_problem_dtos(&state, contest.id)
+        .await
+        .iter()
+        .any(|p| p.problem_id == problem_id);
+    let is_participant = if let Some(ref db) = state.db {
+        db.is_contest_participant(contest.id, user_id)
+            .await
+            .map_err(contest_db_error)?
+    } else {
+        crate::state::read_lock(&state.contest_participants).contains(&(contest.id, user_id))
+    };
+    if !in_contest || !is_participant {
+        return Err(contest_error(
+            StatusCode::NOT_FOUND,
+            "CONTEST_ANSWER_NOT_FOUND",
+            "Không tìm thấy sinh viên hoặc đề này trong kỳ thi.",
+        ));
+    }
+
+    if let Some(ref db) = state.db {
+        db.set_contest_deduction(contest.id, user_id, problem_id, percent, subadmin.0.id)
+            .await
+            .map_err(contest_db_error)?;
+    } else {
+        let mut deductions = crate::state::write_lock(&state.contest_deductions);
+        let key = (contest.id, user_id, problem_id);
+        if percent == 0 {
+            deductions.remove(&key);
+        } else {
+            deductions.insert(key, percent);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// GET /api/v1/subadmin/contests/:slug/plagiarism — groups of near-identical submissions.
 pub async fn get_plagiarism_report(
     State(state): State<AppState>,
     subadmin: SubadminUser,
     Path(slug): Path<String>,
-) -> Result<Json<PlagiarismReportDto>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Json<PlagiarismReviewDto>, (StatusCode, Json<serde_json::Value>)> {
     let contest = find_contest_by_slug(&state, &slug).await?;
     // Only the teacher who made the contest (or an admin) reads the report: it shows students' code.
     require_contest_organizer(&contest, &subadmin.0)?;
@@ -1402,13 +1591,40 @@ pub async fn get_plagiarism_report(
         }
     }
 
-    Ok(Json(build_report(
-        &contest.slug,
-        &contest.title,
-        &submissions,
-        &student_codes,
-        &references,
-    )))
+    let decisions = if let Some(ref db) = state.db {
+        db.list_case_decisions(contest.id)
+            .await
+            .map_err(contest_db_error)?
+    } else {
+        crate::state::read_lock(&state.contest_case_decisions)
+            .iter()
+            .filter(|((cid, _), _)| *cid == contest.id)
+            .map(|((_, case_id), decision)| (case_id.clone(), decision.clone()))
+            .collect()
+    };
+    let deductions = load_deductions(&state, contest.id)
+        .await
+        .map_err(contest_db_error)?
+        .into_iter()
+        .map(|(user_id, problem_id, percent)| DeductionDto {
+            user_id,
+            problem_id,
+            percent,
+        })
+        .collect();
+
+    Ok(Json(PlagiarismReviewDto {
+        report: build_report(
+            &contest.slug,
+            &contest.title,
+            &submissions,
+            &student_codes,
+            &references,
+        ),
+        rule_type: contest.rule_type,
+        decisions,
+        deductions,
+    }))
 }
 
 // ---------------------------------------------------------------------------
