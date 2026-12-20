@@ -19,7 +19,9 @@ use std::time::Duration;
 use crate::auth::{AuthUser, OptionalAuthUser};
 use crate::errors::source_too_large_error;
 use crate::models::{ContestRecord, SubmissionRecord};
-use crate::routes::contests::{is_contest_organizer, load_contest_by_id, verdicts_hidden_from};
+use crate::routes::contests::{
+    is_contest_organizer, load_contest_by_id, outside_contest_class, verdicts_hidden_from,
+};
 use crate::security::{extract_trusted_client_ip, RateLimitVerdict};
 use crate::state::{AppState, SubmissionJob};
 
@@ -112,12 +114,39 @@ fn redact_submission_for_viewer(
     rec
 }
 
+/// A contest as seen by the viewer of one request.
+struct SeenContest {
+    record: ContestRecord,
+    /// The contest belongs to a class the viewer is not in.
+    outside_class: bool,
+}
+
 /// Contest lookups made while serving one request (`None` = no such contest).
-type ContestCache = HashMap<i64, Option<ContestRecord>>;
+type ContestCache = HashMap<i64, Option<SeenContest>>;
+
+async fn cached_contest<'a>(
+    state: &AppState,
+    contest_id: i64,
+    viewer: Option<&AuthUser>,
+    cache: &'a mut ContestCache,
+) -> Result<Option<&'a SeenContest>, String> {
+    if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(contest_id) {
+        let seen = match load_contest_by_id(state, contest_id).await? {
+            Some(record) => Some(SeenContest {
+                outside_class: outside_contest_class(state, &record, viewer).await,
+                record,
+            }),
+            None => None,
+        };
+        slot.insert(seen);
+    }
+    Ok(cache.get(&contest_id).and_then(Option::as_ref))
+}
 
 /// True when `viewer` must not see `rec` because it was submitted in a contest that has not ended
 /// (#79). Otherwise anyone could read results during the contest and the scoreboard freeze would
 /// be pointless. Only the author, the contest's teacher and admins may see them until it ends.
+/// Submissions of a class contest stay hidden from people outside the class even after it ends.
 /// A lookup that fails hides the submission rather than leaking it.
 async fn is_hidden_contest_submission(
     state: &AppState,
@@ -131,21 +160,14 @@ async fn is_hidden_contest_submission(
     if viewer.is_some_and(|u| u.id == rec.user_id) {
         return false;
     }
-    if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(contest_id) {
-        match load_contest_by_id(state, contest_id).await {
-            Ok(found) => {
-                slot.insert(found);
-            }
-            Err(_) => return true,
-        }
-    }
-    match cache.get(&contest_id).and_then(Option::as_ref) {
-        Some(contest) => {
-            Utc::now() < contest.end_time
-                && !viewer.is_some_and(|u| is_contest_organizer(contest, u))
-        }
-        None => false,
-    }
+    let Ok(found) = cached_contest(state, contest_id, viewer, cache).await else {
+        return true;
+    };
+    found.is_some_and(|contest| {
+        contest.outside_class
+            || (Utc::now() < contest.record.end_time
+                && !viewer.is_some_and(|u| is_contest_organizer(&contest.record, u)))
+    })
 }
 
 /// True when the contest of `rec` hides its verdict from `viewer` right now (#105). A lookup that
@@ -159,18 +181,10 @@ async fn verdict_hidden_for_viewer(
     let Some(contest_id) = rec.contest_id else {
         return false;
     };
-    if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(contest_id) {
-        match load_contest_by_id(state, contest_id).await {
-            Ok(found) => {
-                slot.insert(found);
-            }
-            Err(_) => return true,
-        }
-    }
-    cache
-        .get(&contest_id)
-        .and_then(Option::as_ref)
-        .is_some_and(|contest| verdicts_hidden_from(contest, viewer, Utc::now()))
+    let Ok(found) = cached_contest(state, contest_id, viewer, cache).await else {
+        return true;
+    };
+    found.is_some_and(|contest| verdicts_hidden_from(&contest.record, viewer, Utc::now()))
 }
 
 /// POST /api/v1/submissions — formal submission evaluated against public + hidden testcases.

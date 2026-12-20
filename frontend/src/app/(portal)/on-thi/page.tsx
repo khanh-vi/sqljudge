@@ -8,6 +8,7 @@ import { Loading } from '@/components/ui-kit';
 import { RelAlgPractice } from '@/components/onthi/RelAlgPractice';
 import { FdPractice } from '@/components/onthi/FdPractice';
 import { ErPractice } from '@/components/onthi/ErPractice';
+import { useDraftOwner } from '@/lib/practice-draft';
 
 const TITLES = { dsqh: 'Đại số quan hệ', pth: 'Phụ thuộc hàm', er: 'Sơ đồ ER' } as const;
 
@@ -24,6 +25,9 @@ function OnThi() {
   const phan = params.get('phan');
   // Đổi đề sẽ thay địa chỉ, nên nhớ lại lớp đã mở bộ đề này từ đầu.
   const [classCode] = React.useState(() => params.get('class'));
+  const owner = useDraftOwner();
+  // Đổi tài khoản thì mở lại từ đầu với bài của tài khoản mới.
+  const account = owner ?? '';
   const part: keyof typeof TITLES = phan === 'pth' || phan === 'er' ? phan : 'dsqh';
 
   React.useEffect(() => {
@@ -51,7 +55,10 @@ function OnThi() {
           </Link>
         </nav>
       </div>
-      {part === 'pth' ? <FdPractice /> : part === 'er' ? <ErPractice /> : <RelAlgPractice />}
+      {owner === undefined ? <Loading />
+        : part === 'pth' ? <FdPractice key={account} owner={owner} />
+        : part === 'er' ? <ErPractice key={account} owner={owner} />
+        : <RelAlgPractice key={account} owner={owner} />}
     </>
   );
 }

@@ -7,6 +7,7 @@ import { Clock, Code, Copy, Database, FileText, History, LogIn, PenSquare, Refre
 import type { Contest, Problem, SchemaMetadata, SqlDialect, Submission, TableMetadata } from '@/types/fulgor';
 import { ApiHttpError, getDataProvider } from '@/services/data-provider';
 import { isLiveApiMode } from '@/services/auth-session';
+import { draftKey, readDraft, writeDraft } from '@/lib/practice-draft';
 import { useSqlValidator } from '@/workers/use-sql-validator';
 import {
   DEFAULT_DIALECT,
@@ -126,10 +127,11 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   const userEditedRef = React.useRef(false);
   const autoRestoredKeyRef = React.useRef<string | null>(null);
 
-  const draftKey = `draft:${contest ? `c-${contest.slug}:` : ''}${problem.slug}:${dialect}`;
+  const draft = `draft:${contest ? `c-${contest.slug}:` : ''}${problem.slug}:${dialect}`;
+  const draftId = draftKey(draft, activeUsername);
   const starter = problem.starter_queries[dialect] ?? '';
 
-  // Bản nháp chỉ lưu trên trình duyệt này, mỗi đề và mỗi loại SQL một bản.
+  // Bản nháp chỉ lưu trên trình duyệt này, mỗi tài khoản, mỗi đề và mỗi loại SQL một bản.
   React.useEffect(() => {
     const saved = readStorage(DIALECT_KEY) as SqlDialect | null;
     if (saved && DIALECTS.includes(saved)) setPreferredDialect(saved);
@@ -140,9 +142,9 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
     userEditedRef.current = false;
     autoRestoredKeyRef.current = null;
     setRestoredNotice(null);
-    setCode(readStorage(draftKey) ?? starter);
+    setCode(readDraft(draft, activeUsername) ?? starter);
     setCodeVersion((n) => n + 1);
-  }, [ready, draftKey, starter]);
+  }, [ready, draft, activeUsername, starter]);
 
   // Nạp lịch sử bài đã nộp cho đúng đề (và kỳ thi nếu có) từ server (#58).
   React.useEffect(() => {
@@ -183,9 +185,9 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
   // Khi mở đề chưa có bản nháp trên máy: tự nạp bài Accepted gần nhất, hoặc bài nộp gần nhất (#58).
   React.useEffect(() => {
     if (!ready || !subsLoaded || userEditedRef.current) return;
-    if (autoRestoredKeyRef.current === draftKey) return;
-    if (readStorage(draftKey) !== null) {
-      autoRestoredKeyRef.current = draftKey;
+    if (autoRestoredKeyRef.current === draftId) return;
+    if (readDraft(draft, activeUsername) !== null) {
+      autoRestoredKeyRef.current = draftId;
       return;
     }
     const withCode = mySubmissions.filter((s) => s.source_code && s.source_code.trim().length > 0);
@@ -197,7 +199,7 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
       withCode.find((s) => s.dialect === dialect) ??
       withCode[0];
 
-    autoRestoredKeyRef.current = draftKey;
+    autoRestoredKeyRef.current = draftId;
     setCode(picked.source_code);
     setCodeVersion((n) => n + 1);
     const timeStr = formatTime(picked.created_at);
@@ -207,12 +209,12 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
         ? `Đã nạp bài nộp đúng gần nhất lúc ${timeStr}.`
         : `Đã nạp bài nộp lúc ${timeStr} (${label}).`
     );
-  }, [ready, subsLoaded, mySubmissions, draftKey, dialect]);
+  }, [ready, subsLoaded, mySubmissions, draft, draftId, activeUsername, dialect]);
 
   const updateCode = (v: string) => {
     userEditedRef.current = true;
     setCode(v);
-    writeStorage(draftKey, v);
+    writeDraft(draft, activeUsername, v);
   };
   const copySubmissionToEditor = (sub: Submission) => {
     if (!sub.source_code) return;
@@ -262,14 +264,15 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
 
   // Lưu bản nháp ngay khi biết người dùng phải đăng nhập lại: localStorage có thể vừa bị xoá,
   // và sang /login rồi quay lại thì đoạn SQL đang gõ sẽ mất (#111).
-  const keepDraft = () => {
-    if (code.trim()) writeStorage(draftKey, code);
-  };
+  // Câu gợi ý chưa sửa gì thì không lưu: đăng nhập xong nó sẽ thay chỗ bài đã nộp gần nhất.
+  const keepDraft = React.useCallback(() => {
+    if (code.trim() && code !== starter) writeDraft(draft, activeUsername, code);
+  }, [code, starter, draft, activeUsername]);
   // Khi phiên đăng nhập mất giữa chừng, nút Nộp/Chạy thử đổi thành liên kết "Đăng nhập": bấm nó
   // không qua run() hay submit(), nên lưu nháp ngay lúc đó.
   React.useEffect(() => {
-    if (ready && needsLogin && code.trim()) writeStorage(draftKey, code);
-  }, [ready, needsLogin, code, draftKey]);
+    if (ready && needsLogin) keepDraft();
+  }, [ready, needsLogin, keepDraft]);
 
   const run = async () => {
     if (busy) return;

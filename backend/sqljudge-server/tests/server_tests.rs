@@ -5898,3 +5898,101 @@ async fn contest_stats_count_only_registered_contestants_and_stay_with_the_organ
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A contest of a class looks as if it did not exist to everyone outside the class, also after it
+/// ends: no title, no problems, no list of who submitted what.
+#[tokio::test]
+async fn class_contest_is_invisible_outside_the_class() {
+    let state = setup_test_state();
+    let app = create_app(state.clone());
+    let teacher = create_jwt(2, "instructor_khanhvi", UserRole::Subadmin).unwrap();
+    let other_teacher = create_jwt(5, "other_teacher", UserRole::Subadmin).unwrap();
+    let admin = create_jwt(1, "admin", UserRole::Admin).unwrap();
+    let member = create_jwt(830, "class_member", UserRole::Member).unwrap();
+    let left = create_jwt(831, "left_member", UserRole::Member).unwrap();
+    let outsider = create_jwt(832, "outsider", UserRole::Member).unwrap();
+    register_class(&state, 5201, "PRIVATE-CLASS", 2);
+    state.class_members.write().unwrap().insert((5201, 830));
+
+    let contest_id = create_contest_at(&app, &teacher, "class-only", -2, 2, None).await;
+    let uri = "/api/v1/contests/class-only";
+    let attach = serde_json::json!({ "privacy_mode": "classroom", "class_code": "PRIVATE-CLASS" });
+    state
+        .contests
+        .write()
+        .unwrap()
+        .get_mut("class-only")
+        .unwrap()
+        .start_time = chrono::Utc::now() + chrono::Duration::hours(1);
+    let (status, json) = send_json(&app, "PUT", uri, &teacher, Some(attach)).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    // Took part, then left the class.
+    state
+        .contest_participants
+        .write()
+        .unwrap()
+        .insert((contest_id, 831));
+    state
+        .submissions
+        .write()
+        .unwrap()
+        .push(contest_submission_record(
+            9701,
+            830,
+            "class_member",
+            contest_id,
+        ));
+
+    async fn get(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode, String) {
+        let mut builder = Request::builder().uri(uri);
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let res = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        (status, json_body(res).await.to_string())
+    }
+
+    for ended in [false, true] {
+        if ended {
+            let mut contests = state.contests.write().unwrap();
+            let c = contests.get_mut("class-only").unwrap();
+            c.start_time = chrono::Utc::now() - chrono::Duration::hours(2);
+            c.end_time = chrono::Utc::now() - chrono::Duration::hours(1);
+        }
+        for viewer in [None, Some(&outsider), Some(&other_teacher)] {
+            let token = viewer.map(String::as_str);
+            let (_, list) = get(&app, "/api/v1/contests", token).await;
+            assert!(!list.contains("class-only"), "ended={ended} {viewer:?}");
+            let (status, _) = get(&app, uri, token).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "ended={ended} {viewer:?}");
+            for path in [
+                "/api/v1/submissions?contest=class-only",
+                "/api/v1/submissions?practice_only=false",
+            ] {
+                let (_, subs) = get(&app, path, token).await;
+                assert!(!subs.contains("9701"), "ended={ended} {viewer:?} {path}");
+            }
+            let (status, _) = get(&app, "/api/v1/submissions/9701", token).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "ended={ended} {viewer:?}");
+        }
+        for token in [&teacher, &admin, &member, &left] {
+            let (_, list) = get(&app, "/api/v1/contests", Some(token)).await;
+            assert!(list.contains("class-only"), "ended={ended}");
+            let (status, _) = get(&app, uri, Some(token)).await;
+            assert_eq!(status, StatusCode::OK, "ended={ended}");
+        }
+    }
+
+    let (status, _) = get(&app, &format!("{uri}/standings"), Some(&member)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get(&app, &format!("{uri}/standings"), Some(&outsider)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, json) = send_json(&app, "POST", &format!("{uri}/join"), &outsider, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+    assert_eq!(json["error_code"], "NOT_IN_CONTEST_CLASS");
+}
