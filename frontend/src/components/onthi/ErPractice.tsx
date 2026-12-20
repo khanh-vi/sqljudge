@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { useSearchParams } from 'next/navigation';
-import { CircleCheck, CircleX, Diamond, FileText, CircleHelp, LayoutGrid, ListChecks, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
+import { CircleCheck, CircleX, Diamond, FileText, CircleHelp, LayoutGrid, ListChecks, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RectangleHorizontal, Redo2, Table2, Trash2, TriangleAlert, Undo2 } from 'lucide-react';
 import { ErCanvas, type ErSelection } from '@/components/ErCanvas';
 import { Markdown } from '@/components/Markdown';
 import { Splitter, useStoredSize } from '@/components/Splitter';
@@ -77,6 +77,9 @@ export function ErPractice() {
   const requestEdit = (target: ErNameTarget) => setEditReq((r) => ({ target, seq: (r?.seq ?? 0) + 1 }));
   const [leftW, setLeftW] = useStoredSize('er-rong-trai');
   const [rightW, setRightW] = useStoredSize('er-rong-phai');
+  // Ẩn khung hai bên để bảng vẽ rộng hơn: 1 là đang ẩn, null là đang hiện.
+  const [leftOff, setLeftOff] = useStoredSize('er-an-trai');
+  const [rightOff, setRightOff] = useStoredSize('er-an-phai');
 
   // Lịch sử để hoàn tác / làm lại. Giữ trong ref để không phải vẽ lại cả trang mỗi lần ghi;
   // histVer chỉ để nút Hoàn tác / Làm lại cập nhật trạng thái bật / tắt.
@@ -281,7 +284,7 @@ export function ErPractice() {
   const selected = sel ? (sel.kind === 'entity' ? model.entities.find((e) => e.id === sel.id) : model.rels.find((r) => r.id === sel.id)) : undefined;
 
   return (
-    <div className="er-ws" style={{ '--er-left': leftW ? `${leftW}px` : undefined, '--er-right': rightW ? `${rightW}px` : undefined } as React.CSSProperties}>
+    <div className={`er-ws${leftOff ? ' no-left' : ''}${rightOff ? ' no-right' : ''}`} style={{ '--er-left': leftW ? `${leftW}px` : undefined, '--er-right': rightW ? `${rightW}px` : undefined } as React.CSSProperties}>
       <section className="er-left">
         <div className="er-picker" role="tablist" aria-label="Chọn đề">
           <button type="button" className={`ra-pick${!exercise ? ' active' : ''}`} onClick={() => go(null)}>
@@ -329,6 +332,17 @@ export function ErPractice() {
 
       <section className="er-center">
         <div className="er-toolbar">
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost er-icon-btn"
+            onClick={() => setLeftOff(leftOff ? null : 1)}
+            aria-expanded={!leftOff}
+            aria-label={leftOff ? 'Hiện khung đề bài' : 'Ẩn khung đề bài'}
+            title={leftOff ? 'Hiện khung đề bài' : 'Ẩn khung đề bài để bảng vẽ rộng hơn'}
+          >
+            {leftOff ? <><PanelLeftOpen />Đề bài</> : <PanelLeftClose />}
+          </button>
+          <span className="er-sep" />
           <button type="button" className="btn btn-sm" onClick={() => addEntity()}>
             <RectangleHorizontal />
             Thực thể
@@ -370,6 +384,17 @@ export function ErPractice() {
             }}
           >
             <Trash2 />
+          </button>
+          <span className="er-sep" />
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost er-icon-btn"
+            onClick={() => setRightOff(rightOff ? null : 1)}
+            aria-expanded={!rightOff}
+            aria-label={rightOff ? 'Hiện khung kiểm tra' : 'Ẩn khung kiểm tra'}
+            title={rightOff ? 'Hiện khung kiểm tra' : 'Ẩn khung kiểm tra để bảng vẽ rộng hơn'}
+          >
+            {rightOff ? <>Kiểm tra<PanelRightOpen /></> : <PanelRightClose />}
           </button>
         </div>
         <ErCanvas
