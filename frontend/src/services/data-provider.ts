@@ -12,6 +12,7 @@ import {
   Contest,
   ContestStanding,
   PlagiarismReport,
+  ContestStats,
   CaseDecision,
   ContestDeduction,
   Classroom,
@@ -124,6 +125,9 @@ export interface DataProvider {
 
   /** Organizer only: groups of near-identical submissions in a contest. */
   getPlagiarismReport(slug: string): Promise<PlagiarismReport>;
+
+  /** Organizer only: statistics of a contest (solvers per problem, times, verdicts). */
+  getContestStats(slug: string): Promise<ContestStats>;
 
   /** Kết luận của giảng viên cho một ca giống nhau; null để bỏ kết luận. */
   setCaseDecision(slug: string, caseId: string, decision: CaseDecision | null): Promise<void>;
@@ -534,6 +538,50 @@ export class MockDataProvider implements DataProvider {
     await sleep(60);
     this.mockDeductions = this.mockDeductions.filter((d) => d.user_id !== user_id || d.problem_id !== problem_id);
     if (percent > 0) this.mockDeductions.push({ user_id, problem_id, percent });
+  }
+
+  async getContestStats(slug: string): Promise<ContestStats> {
+    await sleep(60);
+    const row = (
+      problem_id: number, label: string, title: string, solvers: number, attempted_by: number,
+      submissions: number, accepted_submissions: number, avg: number | null, fastest: number | null, median: number | null,
+      wrong: number,
+    ) => ({
+      problem_id, label, title, points: 100, submissions, accepted_submissions, attempted_by, solvers,
+      solve_rate: solvers / 30, avg_attempts_to_solve: avg, fastest_solve_minutes: fastest, median_solve_minutes: median,
+      verdicts: [
+        { verdict: 'Accepted', count: accepted_submissions },
+        { verdict: 'WrongAnswer', count: wrong },
+        { verdict: 'SyntaxError', count: submissions - accepted_submissions - wrong },
+      ].filter((v) => v.count > 0),
+    });
+    const problems = [
+      row(1, 'A', 'Sản phẩm Trung Quốc', 28, 29, 41, 33, 1.3, 6, 18, 6),
+      row(2, 'B', 'Hóa đơn vãng lai', 21, 26, 52, 27, 1.9, 14, 39, 20),
+      row(3, 'C', 'Nước có 3 mức giá', 12, 22, 61, 17, 2.8, 25, 61, 36),
+      row(4, 'D', 'Giáo viên không phân công', 17, 24, 47, 22, 2.2, 19, 50, 22),
+      row(5, 'E', 'Điểm lần thi sau cùng', 4, 15, 58, 6, 4.5, 41, 78, 45),
+    ];
+    return {
+      contest_slug: slug,
+      status: 'ENDED',
+      participants: 30,
+      active_participants: 29,
+      total_submissions: problems.reduce((n, p) => n + p.submissions, 0),
+      accepted_submissions: problems.reduce((n, p) => n + p.accepted_submissions, 0),
+      problems,
+      verdicts: [
+        { verdict: 'WrongAnswer', count: 129 },
+        { verdict: 'Accepted', count: 105 },
+        { verdict: 'SyntaxError', count: 25 },
+      ],
+      solved_distribution: [
+        { solved: 0, students: 1 }, { solved: 1, students: 4 }, { solved: 2, students: 7 },
+        { solved: 3, students: 10 }, { solved: 4, students: 6 }, { solved: 5, students: 2 },
+      ],
+      hardest_label: 'E',
+      easiest_label: 'A',
+    };
   }
 
   async getPlagiarismReport(slug: string): Promise<PlagiarismReport> {
@@ -1644,6 +1692,14 @@ export class AxumApiDataProvider implements DataProvider {
       body: JSON.stringify({ access_password: password || undefined }),
     });
     if (!res.ok) throw await this.extractError(res, 'Không đăng ký được kỳ thi');
+    return res.json();
+  }
+
+  async getContestStats(slug: string): Promise<ContestStats> {
+    const res = await apiFetch(`${this.baseUrl}/api/v1/subadmin/contests/${encodeURIComponent(slug)}/stats`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) throw await this.extractError(res, 'Không tải được thống kê kỳ thi');
     return res.json();
   }
 

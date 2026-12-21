@@ -712,3 +712,41 @@ export interface UpdateContestInput {
   /** Chỉ đổi được trước giờ bắt đầu. */
   hide_verdict?: boolean;
 }
+
+/** Thống kê sau kỳ thi (chỉ ban tổ chức xem). */
+export interface ContestVerdictCount {
+  verdict: string;
+  count: number;
+}
+
+export interface ContestProblemStats {
+  problem_id: number;
+  label: string;
+  title: string;
+  points: number;
+  submissions: number;
+  accepted_submissions: number;
+  attempted_by: number;
+  solvers: number;
+  /** 0 đến 1, trên số thí sinh đã đăng ký. */
+  solve_rate: number;
+  avg_attempts_to_solve: number | null;
+  fastest_solve_minutes: number | null;
+  median_solve_minutes: number | null;
+  verdicts: ContestVerdictCount[];
+}
+
+export interface ContestStats {
+  contest_slug: string;
+  /** UPCOMING, RUNNING, FROZEN hoặc ENDED. */
+  status: string;
+  participants: number;
+  active_participants: number;
+  total_submissions: number;
+  accepted_submissions: number;
+  problems: ContestProblemStats[];
+  verdicts: ContestVerdictCount[];
+  solved_distribution: { solved: number; students: number }[];
+  hardest_label: string | null;
+  easiest_label: string | null;
+}

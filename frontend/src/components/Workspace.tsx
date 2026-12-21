@@ -375,6 +375,14 @@ export function Workspace({ problem, schema, contest }: { problem: Problem; sche
             </p>
             <div style={{ display: 'flex', gap: '.6rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <button type="button" className="btn" onClick={() => setEndedDialog(false)}>Tiếp tục (không tính điểm)</button>
+              <Link
+                className="btn"
+                href={`/problems/${problem.slug}`}
+                // Chuyển đoạn SQL đang gõ sang bản nháp của trang Luyện tập (khoá nháp không có tiền tố kỳ thi).
+                onClick={() => { if (code.trim()) writeStorage(`draft:${problem.slug}:${dialect}`, code); }}
+              >
+                Làm tiếp ở Luyện tập
+              </Link>
               <Link className="btn btn-primary" href={`/contests/${contest.slug}/standings`}>Xem bảng xếp hạng</Link>
             </div>
           </div>

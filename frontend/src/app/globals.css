@@ -262,7 +262,7 @@ textarea { min-height: 90px; resize: vertical; }
 /* ---------- Card ---------- */
 .card { background: linear-gradient(180deg, var(--card-sheen), transparent 120px), var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
 .card-body { padding: 1.2rem 1.3rem; }
-.card-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .9rem 1.3rem; border-bottom: 1px solid var(--border); }
+.card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: .9rem 1.3rem; border-bottom: 1px solid var(--border); }
 .card-head h2, .card-head h3 { margin: 0; font-size: 1rem; }
 .card + .card { margin-top: 1rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; }
@@ -271,7 +271,7 @@ a.card { display: block; color: inherit; transition: border-color .15s, transfor
 a.card:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); transform: translateY(-3px); box-shadow: var(--shadow), 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent), 0 18px 40px -18px color-mix(in srgb, var(--accent) 45%, transparent); color: inherit; }
 
 /* ---------- Bảng ---------- */
-.table-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-sm); }
+.table-card { min-width: 0; max-width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow-sm); }
 .table-scroll { overflow-x: auto; }
 .table { width: 100%; border-collapse: collapse; font-size: .93rem; }
 .table th, .table td { padding: .7rem 1rem; text-align: left; border-bottom: 1px solid var(--border); vertical-align: middle; }

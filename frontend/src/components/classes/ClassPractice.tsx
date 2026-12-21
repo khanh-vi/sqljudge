@@ -28,6 +28,7 @@ export function ClassPractice({ code }: { code: string }) {
   const [items, setItems] = React.useState<FdItem[]>([]);
   const [kind, setKind] = React.useState<FdExerciseKind>('closure');
   const [seed, setSeed] = React.useState('');
+  const [seedError, setSeedError] = React.useState<string | null>(null);
 
   const load = React.useCallback(() => {
     if (!canSavePractice()) return;
@@ -43,10 +44,13 @@ export function ClassPractice({ code }: { code: string }) {
   };
   const addItem = () => {
     const n = Number(seed);
-    if (Number.isInteger(n) && n > 0 && n <= 99999) {
-      setItems((list) => [...list, { kind, seed: n }]);
-      setSeed('');
+    if (!Number.isInteger(n) || n < 1 || n > 99999) {
+      setSeedError('Số đề phải là số nguyên từ 1 đến 99999.');
+      return;
     }
+    setSeedError(null);
+    setItems((list) => [...list, { kind, seed: n }]);
+    setSeed('');
   };
 
   return (
@@ -94,7 +98,10 @@ export function ClassPractice({ code }: { code: string }) {
                 inputMode="numeric"
                 style={{ width: '7rem' }}
                 value={seed}
-                onChange={(e) => setSeed(e.target.value.replace(/\D/g, ''))}
+                onChange={(e) => {
+                  setSeed(e.target.value.replace(/\D/g, ''));
+                  setSeedError(null);
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && addItem()}
               />
               <button type="button" className="btn btn-sm" onClick={addItem}><Plus /> Thêm đề</button>
@@ -112,6 +119,7 @@ export function ClassPractice({ code }: { code: string }) {
                 Tạo bộ đề
               </button>
             </div>
+            {seedError && <p className="small" style={{ color: 'var(--bad)', margin: 0 }}>{seedError}</p>}
             {items.length > 0 && (
               <p className="small muted">{items.map((i) => `${KIND_LABEL[i.kind]} #${i.seed}`).join(', ')}</p>
             )}
